@@ -632,8 +632,10 @@ final class Ui {
         GradientDrawable bg;
         int fg;
         if (variant == 0) {
-            bg = round(c[M3.SECONDARY_CONTAINER], 999);
-            fg = M3.ON_SECONDARY_CONTAINER;
+            // 主操作：浅蓝底 + 主色文字。以前用 SECONDARY_CONTAINER，
+            // 浅色主题下是浅灰蓝，看着像禁用态（用户反馈「刷新模型一直灰色」）。
+            bg = round(c[M3.PRIMARY_CONTAINER], 999);
+            fg = M3.ON_PRIMARY_CONTAINER;
         } else if (variant == 2) {
             bg = round(c[M3.PRIMARY], 999);
             fg = M3.ON_PRIMARY;

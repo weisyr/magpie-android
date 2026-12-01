@@ -186,6 +186,16 @@ public class NativeHome extends Activity {
         uiHandler.postDelayed(launchWhatsNew, 1200);
         uiHandler.postDelayed(launchBackgroundGuide, 2500);
         uiHandler.postDelayed(launchFreezeNudge, 3200);
+        // 签到站自动执行：启动后检查一遍，缺什么补什么（仅在「自动」模式）
+        try {
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    WbAuto.onLaunch(NativeHome.this);
+                }
+            }, 6000);
+        } catch (Throwable ignored) {
+        }
         uiHandler.postDelayed(launchAutoCheck, 4000);
         uiHandler.postDelayed(launchShellCheck, 6000);
 

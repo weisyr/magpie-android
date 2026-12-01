@@ -508,6 +508,46 @@ public final class Prefs {
         sp(ctx).edit().putString("bunCompatPath", path == null ? "" : path).apply();
     }
 
+    /** 签到站任务执行记录（JSON 数组字符串）。 */
+    public static String wbLog(Context ctx) {
+        String v = sp(ctx).getString("wbLog", "");
+        return v == null ? "" : v;
+    }
+
+    public static void setWbLog(Context ctx, String json) {
+        sp(ctx).edit().putString("wbLog", json == null ? "" : json).apply();
+    }
+
+    /** 每日自动检查的上次执行日期（yyyyMMdd），避免重复跑。 */
+    public static String wbAutoDay(Context ctx) {
+        String v = sp(ctx).getString("wbAutoDay", "");
+        return v == null ? "" : v;
+    }
+
+    public static void setWbAutoDay(Context ctx, String day) {
+        sp(ctx).edit().putString("wbAutoDay", day == null ? "" : day).apply();
+    }
+
+    /** 签到站模式：true=自动（进页面就跑一轮），false=手动。 */
+    public static boolean wbAuto(Context ctx) {
+        return sp(ctx).getBoolean("wbAuto", false);
+    }
+
+    public static void setWbAuto(Context ctx, boolean v) {
+        sp(ctx).edit().putBoolean("wbAuto", v).apply();
+    }
+
+    /** 签到站当前选中的 WorkBuddy 账号键（workbuddy / workbuddy#xxx）。 */
+    public static String wbAccount(Context ctx) {
+        // 默认「全部账号」：一进来就是汇总视图
+        String v = sp(ctx).getString("wbAccount", "ALL");
+        return v == null || v.isEmpty() ? "ALL" : v;
+    }
+
+    public static void setWbAccount(Context ctx, String key) {
+        sp(ctx).edit().putString("wbAccount", key == null ? "" : key).apply();
+    }
+
     /** 时区自愈是否已执行过（写过就不再碰）。 */
     public static boolean tzFixed(Context ctx) {
         return sp(ctx).getBoolean("tzFixed", false);

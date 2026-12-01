@@ -522,6 +522,13 @@ final class NativePageAccounts extends NativePage {
         slp.leftMargin = ui.dp(6);
         bar.addView(sub, slp);
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
+
+        // 「签到站」入口：塞在这一行原有的空白里，不新增行、不改变卡片高度。
+        TextView wbEntry = ui.text("签到站 ›", 12, M3.PRIMARY, true);
+        wbEntry.setPadding(ui.dp(6), ui.dp(2), ui.dp(12), ui.dp(2));
+        wbEntry.setOnClickListener(v -> WbCenter.show(host, ui));
+        bar.addView(wbEntry);
+
         bar.addView(ui.text("设置 ›", 12, M3.PRIMARY, false));
 
         card.addView(bar);
@@ -694,7 +701,7 @@ final class NativePageAccounts extends NativePage {
         refreshModels.setOnClickListener(v -> refreshModels());
         row.addView(refreshModels);
 
-        LinearLayout allModels = ui.actionButton(R.drawable.ic_layout_dashboard, "全部模型", 1);
+        LinearLayout allModels = ui.actionButton(R.drawable.ic_layout_dashboard, "全部模型", 0);
         LinearLayout.LayoutParams mlp = ui.wrap();
         mlp.leftMargin = ui.dp(8);
         allModels.setOnClickListener(v -> showAllModels());
@@ -702,6 +709,7 @@ final class NativePageAccounts extends NativePage {
 
         // 展开/收起合成一颗切换胶囊，靠 spacer 顶到最右
         row.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
+
 
         boolean anyExpanded = false;
         for (String p : byProvider.keySet()) {
@@ -712,7 +720,7 @@ final class NativePageAccounts extends NativePage {
         }
         final boolean exp = anyExpanded;
         LinearLayout toggle = ui.actionButton(R.drawable.ic_arrow_down_to_line,
-                exp ? "全部收起" : "全部展开", 1);
+                exp ? "全部收起" : "全部展开", 0);
         toggle.setOnClickListener(v -> {
             // 两层都要动：只收 prov: 层的话账号卡还是展开的，看着没反应
             for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
