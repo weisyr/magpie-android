@@ -365,11 +365,33 @@ abstract class NativePage {
         t.setGravity(android.view.Gravity.CENTER);
         box.addView(t);
 
-        TextView s = ui.text("magpie 的内核第一次启动要解压二进制，通常十几秒。",
-                12.5f, M3.ON_SURFACE_VARIANT, false);
+        // 常驻提示：装错包（壳包 <1M）是新手最常见的问题，直接在启动页说清楚
+        boolean k = true;
+        try {
+            k = new java.io.File(GatewayService.rootDir(host), "magpie").isFile()
+                    || new java.io.File(GatewayService.rootDir(host), "magpie.bak").isFile();
+        } catch (Throwable ignored) {
+            k = true;
+        }
+        final boolean hasKernel = k;
+
+        TextView s = ui.text(hasKernel
+                        ? "magpie 的内核第一次启动要解压二进制，通常十几秒。"
+                        : "没有检测到内核文件，当前安装的可能是「壳包」。",
+                12.5f, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
         s.setGravity(android.view.Gravity.CENTER);
         s.setLayoutParams(ui.matchWrap(8));
+        s.setLineSpacing(ui.dp(3), 1f);
         box.addView(s);
+
+        TextView tip = ui.text(
+                "如果网关启动超过三分钟，请检查下载的是否是小于 1M 不带内核安装包；"
+                        + "第一次使用请下载大于等于 98M 带内核的安装包。",
+                12, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
+        tip.setGravity(android.view.Gravity.CENTER);
+        tip.setLineSpacing(ui.dp(4), 1f);
+        tip.setLayoutParams(ui.matchWrap(10));
+        box.addView(tip);
 
         TextView log = ui.pill("看日志", M3.SECONDARY_CONTAINER, M3.ON_SECONDARY_CONTAINER);
         log.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
@@ -407,6 +429,14 @@ abstract class NativePage {
         body.setLineSpacing(ui.dp(3), 1f);
         body.setLayoutParams(ui.matchWrap(8));
         box.addView(body);
+
+        // 密钥/拒绝一类的问题，多数是内核刚换代而壳里还存着旧凭据：
+        // 走一次「菜单 → 控制后台」会重新对齐 key，再回来通常就好了。
+        TextView fix = ui.text("请尝试去 菜单 → 控制后台，然后返回主界面重试。",
+                12, M3.PRIMARY, true);
+        fix.setLineSpacing(ui.dp(3), 1f);
+        fix.setLayoutParams(ui.matchWrap(10));
+        box.addView(fix);
 
         LinearLayout actions = ui.row();
         actions.setLayoutParams(ui.matchWrap(14));

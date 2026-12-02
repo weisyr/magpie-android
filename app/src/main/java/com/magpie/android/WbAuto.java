@@ -36,6 +36,7 @@ final class WbAuto {
             return;
         }
         final Context app = ctx.getApplicationContext();
+        Prefs.setWbLastRun(app, System.currentTimeMillis());
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -46,6 +47,32 @@ final class WbAuto {
                 }
             }
         }, "wb-auto-launch").start();
+    }
+
+    /**
+     * 从后台回到前台时调用。
+     *
+     * <p>手机上 App 常驻后台，不一定会重新走 onCreate；只靠启动那一次的话，
+     * 隔天回前台就什么都不做了。这里在「自动」模式下补一次，但 30 分钟内不重复。
+     */
+    static void onResume(final Context ctx) {
+        if (!Prefs.wbAuto(ctx)) {
+            return;
+        }
+        long last = Prefs.wbLastRun(ctx);
+        if (System.currentTimeMillis() - last < 30 * 60 * 1000L) {
+            return;
+        }
+        Prefs.setWbLastRun(ctx, System.currentTimeMillis());
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (!runOnce(app)) {
+                    scheduleRetry(app);
+                }
+            }
+        }, "wb-auto-resume").start();
     }
 
     private static void scheduleRetry(final Context ctx) {
@@ -85,7 +112,9 @@ final class WbAuto {
             running = true;
         }
         try {
-            List<String> keys = WbApi.activeKeys(ctx);
+            // 自动任务永远跑「全部账号」，不受界面上当前选中的单账号影响。
+            // （用户停在某个账号详情页时，自动任务也必须把所有账号都做一遍）
+            List<String> keys = WbApi.accountKeys(ctx);
             if (keys.isEmpty()) {
                 return true;
             }
@@ -93,10 +122,16 @@ final class WbAuto {
             for (String k : keys) {
                 String name = WbApi.nameFor(ctx, k);
                 try {
+                    // 今天已经成功过的任务不再重复请求，避免无意义的接口调用
+                    // （用户的担心是对的：没次数还硬试会堆出大量失败请求）
+                    boolean signedDone = WbLog.doneToday(ctx, name, "每日签到");
+                    boolean boxDone = WbLog.doneToday(ctx, name, "开启能量盲盒");
+                    boolean drawDone = WbLog.doneToday(ctx, name, "限时抽奖");
+                    boolean travelDone = WbLog.doneToday(ctx, name, "派遣猫猫旅行");
                     JSONObject sign = WbApi.postFor(ctx, k,
                             "/v2/billing/meter/checkin-activity-status", new JSONObject());
                     boolean signed = "true".equals(WbApi.pick(sign, "data", "today_checked_in"));
-                    if (!signed) {
+                    if (!signed && !signedDone) {
                         JSONObject r = WbApi.postFor(ctx, k,
                                 "/v2/billing/meter/daily-checkin", new JSONObject());
                         boolean good = r != null && r.optInt("code", -1) == 0;
@@ -105,6 +140,20 @@ final class WbAuto {
                         if (!good) {
                             allOk = false;
                         }
+                    }
+
+                    // 自动对话：活跃热力图靠它计分，Buddy 领养的前置也是它。
+                    // 必须排在旅行之前 —— 没聊过的话 buddy/first 会被服务端拒。
+                    boolean chatDone = WbLog.doneToday(ctx, name, "自动对话");
+                    if (!chatDone) {
+                        String txt = WbApi.chat(ctx, k, "你好");
+                        boolean good = txt != null && !txt.isEmpty();
+                        WbLog.add(ctx, name, "自动对话", good, 0);
+                        if (!good) {
+                            allOk = false;
+                        }
+                        AppTrace.add("wb", "auto 对话 " + name
+                                + (good ? " 成功" : " 失败"));
                     }
 
                     JSONObject travel = WbApi.getFor(ctx, k,
@@ -121,7 +170,7 @@ final class WbAuto {
                         if (!good) {
                             allOk = false;
                         }
-                    } else if ("idle".equals(st)
+                    } else if ("idle".equals(st) && !travelDone
                             && !"true".equals(WbApi.pick(travel, "data", "daily_limit_reached"))) {
                         String bud = ensureBuddy(ctx, k);
                         if (bud.isEmpty()) {
@@ -153,7 +202,7 @@ final class WbAuto {
                     JSONObject quota = WbApi.getFor(ctx, k,
                             "/v2/activity/growth/buddy/quota");
                     String aff = WbApi.pick(quota, "data", "affordable");
-                    if (!aff.isEmpty() && !"0".equals(aff)) {
+                    if (!boxDone && !aff.isEmpty() && !"0".equals(aff)) {
                         JSONObject b = new JSONObject();
                         b.put("count", 1);
                         JSONObject r = WbApi.postFor(ctx, k,
@@ -168,7 +217,7 @@ final class WbAuto {
                     JSONObject lot = WbApi.getFor(ctx, k,
                             "/v2/activity/growth/lottery/chances");
                     String lb = WbApi.pick(lot, "data", "balance");
-                    if (!lb.isEmpty() && !"0".equals(lb)) {
+                    if (!drawDone && !lb.isEmpty() && !"0".equals(lb)) {
                         JSONObject b = new JSONObject();
                         b.put("client_token", "draw-" + java.util.UUID.randomUUID());
                         JSONObject r = WbApi.postFor(ctx, k,

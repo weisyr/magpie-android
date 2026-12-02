@@ -246,6 +246,8 @@ final class WbCenter {
             public void run() {
                 if (!Prefs.wbAuto(act)) {
                     Prefs.setWbAuto(act, true);
+                    // 刚切到自动：立刻跑一轮，不用等下次启动
+                    WbAuto.onLaunch(act);
                     show(act, ui);
                 }
             }
@@ -629,6 +631,7 @@ final class WbCenter {
     private static void applyAll(Activity act, java.util.List<Snap> list) {
         double sumCredits = 0;
         int signedCount = 0, travelReady = 0, boxReady = 0, drawReady = 0;
+        int travelCapped = 0;
         int todayIn = 0;
         boolean anyCredit = false;
 
@@ -651,8 +654,17 @@ final class WbCenter {
                 } catch (Throwable ignored) {
                 }
             }
-            if ("idle".equals(WbApi.pick(sp.travel, "data", "state"))) {
-                travelReady++;
+            // 可派 = 空闲 **且** 今日次数没用完。只看 idle 会把「已达上限」误报成可派，
+            // 与自动任务的实际判断不一致（自动那边是查了 daily_limit_reached 的）。
+            String tst = WbApi.pick(sp.travel, "data", "state");
+            boolean capped = "true".equals(WbApi.pick(sp.travel, "data",
+                    "daily_limit_reached"));
+            if ("idle".equals(tst)) {
+                if (capped) {
+                    travelCapped++;
+                } else {
+                    travelReady++;
+                }
             }
             String aff = WbApi.pick(sp.quota, "data", "affordable");
             if (!aff.isEmpty() && !"0".equals(aff)) {
@@ -675,11 +687,17 @@ final class WbCenter {
         tvSignSub.setText(signedCount == n ? "今日全部完成" : "点我可一键全签");
         btnSign.setText(signedCount == n ? "今日已全签" : "一键全签");
 
-        tvTravelVal.setText(travelReady + "/" + n + " 可派");
-        if (travelReady == 0) {
-            tvTravelSub.setText("点我检查并领取");
-        } else {
+        if (travelReady > 0) {
+            tvTravelVal.setText(travelReady + "/" + n + " 可派");
             tvTravelSub.setText("点我可一键全部派遣");
+        } else if (travelCapped > 0) {
+            tvTravelVal.setText("已达上限");
+            tvTravelSub.setText(travelCapped == n
+                    ? "全部账号今日已派过 · 明天 0 点重置"
+                    : travelCapped + "/" + n + " 已达上限，其余旅行中或待领取");
+        } else {
+            tvTravelVal.setText("旅行中");
+            tvTravelSub.setText("点我检查并领取");
         }
 
         tvBoxVal.setText(boxReady == 0 ? "不可开" : boxReady + " 个可开");
@@ -753,7 +771,9 @@ final class WbCenter {
         // 旅行：data.state
         String tstate = WbApi.pick(travel, "data", "state");
         String reached = WbApi.pick(travel, "data", "daily_limit_reached");
-        tvTravelVal.setText(stateCn(tstate));
+        boolean reachedNow = "true".equals(reached);
+        tvTravelVal.setText(reachedNow && "idle".equals(tstate)
+                ? "已达上限" : stateCn(tstate));
         tvTravelSub.setText(travel == null ? "点一下重试"
                 : ("idle".equals(tstate)
                     ? ("true".equals(reached) ? "今日已达上限" : "可派遣")
@@ -888,6 +908,18 @@ final class WbCenter {
         return st;
     }
 
+    /** 构造「跳过」结果：code 0 但不计成功，act() 会显示「跳过：原因」。 */
+    private static JSONObject skip(String why) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("code", 0);
+            o.put("_skip", why);
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static int numOr(JSONObject o, String... path) {
         String v = WbApi.pick(o, path);
         try {
@@ -944,6 +976,7 @@ final class WbCenter {
                 java.util.List<String> keys = WbApi.activeKeys(act);
                 int ok = 0, fail = 0;
                 String firstErr = "";
+                String firstSkip = "";
                 for (String k : keys) {
                     boolean good = false;
                     int reward = 0;
@@ -951,6 +984,14 @@ final class WbCenter {
                     try {
                         JSONObject r = job.run(k);
                         good = r != null && r.optInt("code", -1) == 0;
+                        String skipWhy = r == null ? "" : r.optString("_skip", "");
+                        if (good && !skipWhy.isEmpty()) {
+                            // 跳过：既不算成功也不写记录，只告诉用户原因
+                            if (firstSkip.isEmpty()) {
+                                firstSkip = skipWhy;
+                            }
+                            continue;
+                        }
                         if (good) {
                             reward = r.optInt("_reward", 0);
                             ok++;
@@ -971,9 +1012,21 @@ final class WbCenter {
                     }
                     WbLog.add(act, WbApi.nameFor(act, k), name, good, reward);
                 }
-                String msg = keys.size() == 1
-                        ? (ok == 1 ? name + "：成功" : name + "：" + firstErr)
-                        : (name + "：" + ok + " 成功" + (fail > 0 ? " / " + fail + " 失败：" + firstErr : ""));
+                String msg;
+                if (fail == 0 && ok == 0 && !firstSkip.isEmpty()) {
+                    msg = name + "：跳过（" + firstSkip + "）";
+                } else if (keys.size() == 1) {
+                    msg = ok == 1 ? name + "：成功" : name + "：" + firstErr;
+                } else {
+                    StringBuilder mb = new StringBuilder(name + "：" + ok + " 成功");
+                    if (fail > 0) {
+                        mb.append(" / ").append(fail).append(" 失败：").append(firstErr);
+                    }
+                    if (!firstSkip.isEmpty()) {
+                        mb.append(" · 跳过：").append(firstSkip);
+                    }
+                    msg = mb.toString();
+                }
                 final String m = msg;
                 AppTrace.add("wb", "action " + m);
                 new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -1031,11 +1084,11 @@ final class WbCenter {
                     return r;
                 }
                 if (!"idle".equals(state)) {
-                    // traveling 或读不到：不算失败，直接当完成，避免 3 分钟无意义重试
-                    return new JSONObject("{\"code\":0,\"msg\":\"旅行中，跳过\"}");
+                    // traveling 或读不到：不算失败，但也不是「成功」，用 _skip 标记
+                    return skip("旅行中，跳过");
                 }
                 if ("true".equals(WbApi.pick(st, "data", "daily_limit_reached"))) {
-                    return new JSONObject("{\"code\":0,\"msg\":\"今日已达上限\"}");
+                    return skip("今日已达上限");
                 }
                 String bud = ensureBuddy(act, key);
                 if (!bud.isEmpty()) {
@@ -1079,6 +1132,13 @@ final class WbCenter {
         act(act, ui, "开盲盒", new KeyJob() {
             @Override
             public JSONObject run(String key) throws Exception {
+                JSONObject q = WbApi.getFor(act, key,
+                        "/v2/activity/growth/buddy/quota");
+                String aff = WbApi.pick(q, "data", "affordable");
+                if ("0".equals(aff) || aff.isEmpty()) {
+                    String bal = WbApi.pick(q, "data", "balance");
+                    return skip("能量不足（" + (bal.isEmpty() ? "?" : bal) + "/10）");
+                }
                 JSONObject b = new JSONObject();
                 b.put("count", 1);
                 JSONObject r = WbApi.postFor(act, key,
@@ -1095,6 +1155,12 @@ final class WbCenter {
         act(act, ui, "抽奖", new KeyJob() {
             @Override
             public JSONObject run(String key) throws Exception {
+                JSONObject lot = WbApi.getFor(act, key,
+                        "/v2/activity/growth/lottery/chances");
+                String lb = WbApi.pick(lot, "data", "balance");
+                if ("0".equals(lb) || lb.isEmpty()) {
+                    return skip("暂无抽奖次数");
+                }
                 JSONObject b = new JSONObject();
                 b.put("client_token", "draw-" + java.util.UUID.randomUUID());
                 return WbApi.postFor(act, key, "/v2/activity/growth/lottery/draw", b);
@@ -1109,7 +1175,10 @@ final class WbCenter {
                 JSONObject st = WbApi.getFor(act, key, "/v2/activity/growth/streak");
                 String tier = redeemableTier(st);
                 if (tier.isEmpty()) {
-                    throw new Exception("各档位未解锁（需活跃连签满 7 天）");
+                    String d = WbApi.pick(st, "data", "streak", "days");
+                    String r = WbApi.pick(st, "data", "streak", "next_tier_remaining");
+                    return skip("档位未解锁（活跃连签 " + (d.isEmpty() ? "0" : d)
+                            + " 天，还差 " + (r.isEmpty() ? "7" : r) + " 天）");
                 }
                 JSONObject b = new JSONObject();
                 b.put("tier", tier);

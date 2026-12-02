@@ -528,6 +528,15 @@ public final class Prefs {
         sp(ctx).edit().putString("wbAutoDay", day == null ? "" : day).apply();
     }
 
+    /** 上次自动执行的时间戳（毫秒），用于避免回前台时频繁重复跑。 */
+    public static long wbLastRun(Context ctx) {
+        return sp(ctx).getLong("wbLastRun", 0L);
+    }
+
+    public static void setWbLastRun(Context ctx, long ts) {
+        sp(ctx).edit().putLong("wbLastRun", ts).apply();
+    }
+
     /** 签到站模式：true=自动（进页面就跑一轮），false=手动。 */
     public static boolean wbAuto(Context ctx) {
         return sp(ctx).getBoolean("wbAuto", false);
@@ -546,6 +555,15 @@ public final class Prefs {
 
     public static void setWbAccount(Context ctx, String key) {
         sp(ctx).edit().putString("wbAccount", key == null ? "" : key).apply();
+    }
+
+    /** 新手引导（气泡式）是否已看过。 */
+    public static boolean featureGuideSeen(Context ctx) {
+        return sp(ctx).getBoolean("featureGuideSeen", false);
+    }
+
+    public static void setFeatureGuideSeen(Context ctx, boolean v) {
+        sp(ctx).edit().putBoolean("featureGuideSeen", v).apply();
     }
 
     /** 时区自愈是否已执行过（写过就不再碰）。 */

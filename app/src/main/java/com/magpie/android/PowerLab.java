@@ -194,6 +194,13 @@ final class PowerLab {
                         + "MILLET_NO_RESTRICT_APP),com.magpie.android\"";
         root.addView(cmdBlock(act, ui, "把包名加进 MILLET 名单（需 ADB/Shizuku）", fixCmd));
 
+        final String cacheCmd =
+                "device_config put activity_manager cached_apps_freezer disabled\n"
+                        + "device_config put activity_manager max_cached_processes 1000\n"
+                        + "cmd appops set com.magpie.android RUN_ANY_IN_BACKGROUND allow\n"
+                        + "am set-standby-bucket com.magpie.android active";
+        root.addView(cmdBlock(act, ui, "缓存冻结 / 进程上限 / 后台权限（通用，需 ADB/Shizuku）", cacheCmd));
+
         TextView fixNote = ui.text("注意：MILLET 名单只是镜像，真正的开关是 MIUI 省电策略里的"
                         + "「无限制」。上面这条命令不一定生效，只作为没 root 时的尝试。",
                 11, M3.ON_SURFACE_VARIANT, false);
@@ -225,6 +232,14 @@ final class PowerLab {
         LinearLayout.LayoutParams solp = ui.wrap();
         solp.leftMargin = ui.dp(8);
         szBtns.addView(szOpen, solp);
+
+        // 一键执行：用 Shizuku 把上面那几条 adb 指令跑掉，不用自己复制粘贴
+        TextView szRun = ui.pill("一键执行命令", M3.PRIMARY, M3.ON_PRIMARY);
+        szRun.setPadding(ui.dp(14), ui.dp(7), ui.dp(14), ui.dp(7));
+        LinearLayout.LayoutParams srlp = ui.wrap();
+        srlp.leftMargin = ui.dp(8);
+        szRun.setOnClickListener(v -> runAdbCommands(act, ui, szBox));
+        szBtns.addView(szRun, srlp);
         root.addView(szBtns);
 
         // ---- 四、root 一键修复 ----
@@ -237,9 +252,11 @@ final class PowerLab {
         rootHint.setLayoutParams(ui.matchWrap(4));
         root.addView(rootHint);
 
-        TextView fix = ui.pill("设为无限制", M3.PRIMARY_CONTAINER, M3.ON_PRIMARY_CONTAINER);
-        fix.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
+        TextView fix = ui.pill("设为无限制", M3.PRIMARY, M3.ON_PRIMARY);
+        fix.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(12));
         fix.setLayoutParams(ui.matchWrap(10));
+        fix.setClickable(true);
+        fix.setFocusable(true);
         root.addView(fix);
 
         // ---- 四、打开系统设置 ----
@@ -286,7 +303,17 @@ final class PowerLab {
             }
         });
 
-        fix.setOnClickListener(v -> confirmAndFix(act, ui, dlg, statusBox));
+        fix.setOnClickListener(v -> {
+            // 先给即时反馈：万一下一步的对话框因为系统原因没弹出来，
+            // 用户至少能看到「点了有反应」，而不是以为按钮坏了。
+            toast(act, "准备修改省电策略…");
+            try {
+                confirmAndFix(act, ui, dlg, statusBox);
+            } catch (Throwable e) {
+                Log.w(TAG, "打开确认框失败", e);
+                toast(act, "打不开确认框：" + e.getClass().getSimpleName());
+            }
+        });
     }
 
     private static TextView sectionTitle(Activity act, Ui ui, String s) {
@@ -468,6 +495,29 @@ final class PowerLab {
     /** 弹确认，然后写库。 */
     private static void confirmAndFix(final Activity act, final Ui ui,
                                       final AlertDialog parent, final LinearLayout statusBox) {
+        // 先确认权限：没有 su 也没有已授权的 Shizuku，改数据库一定失败，
+        // 与其弹「确认修改」让人白点，不如直接说清楚该走哪条路。
+        boolean canRoot = hasSuOrShizuku();
+        if (!canRoot) {
+            new AlertDialog.Builder(act)
+                    .setTitle("需要 root 或 Shizuku")
+                    .setMessage("一键修改要读写 MIUI 的省电策略数据库，必须有 root 授权"
+                            + "（或已授权且以 root 身份运行的 Shizuku）。\n\n"
+                            + "当前两者都不可用。可以：\n"
+                            + "· 用「Shizuku 授权」装上并授权（以 root 启动最稳）\n"
+                            + "· 或直接点下面「打开系统省电设置」，手动把 Magpie 设为「无限制」\n\n"
+                            + "手动设置的效果和这里一键改完全一样。")
+                    .setPositiveButton("打开系统省电设置", (d, w) -> {
+                        try {
+                            act.startActivity(new Intent(
+                                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        } catch (Throwable ignored) {
+                        }
+                    })
+                    .setNegativeButton("知道了", null)
+                    .show();
+            return;
+        }
         new AlertDialog.Builder(act)
                 .setTitle("修改系统省电策略？")
                 .setMessage("这会直接改写 MIUI 的省电策略数据库：\n\n"
@@ -539,6 +589,156 @@ final class PowerLab {
         }, "magpie-powerlab-fix").start();
     }
 
+    /**
+     * 用 Shizuku（或 su）把「adb / Shizuku 命令」区块里的那几条写操作跑掉。
+     *
+     * <p>为什么单独做这个按钮：这几条命令本来就是给「没有 magpie 自己的 root、
+     * 但有 Shizuku」的用户准备的。既然 Shizuku 已授权（甚至是 root 身份），
+     * 就没必要让人手动复制到终端里粘。
+     */
+    private static void runAdbCommands(final Activity act, final Ui ui,
+                                       final LinearLayout statusBox) {
+        if (!ShizukuShell.available()) {
+            toast(act, "Shizuku 未运行，先安装并启动 Shizuku");
+            ShizukuShell.openApp(act);
+            return;
+        }
+        if (!ShizukuShell.granted()) {
+            toast(act, "请先点「Shizuku 授权」");
+            return;
+        }
+        toast(act, "正在通过 Shizuku 执行…");
+        new Thread(() -> {
+            final String pkg = act.getPackageName();
+            String brand = (Build.BRAND + "/" + Build.MANUFACTURER).toLowerCase(Locale.US);
+            boolean xiaomi = brand.contains("xiaomi") || brand.contains("redmi")
+                    || brand.contains("poco") || brand.contains("mi");
+
+            String millerCmd = "cur=$(settings get system MILLET_NO_RESTRICT_APP); "
+                    + "case \",$cur,\" in *\"," + pkg + ",\"*) echo 已在名单;; "
+                    + "*) settings put system MILLET_NO_RESTRICT_APP \"$cur," + pkg
+                    + "\" && echo 已写入;; esac";
+
+            java.util.List<String[]> cmds = new java.util.ArrayList<String[]>();
+            if (xiaomi) {
+                cmds.add(new String[]{"MILLET 免限制名单", millerCmd});
+            }
+            cmds.add(new String[]{"Doze 白名单", "cmd deviceidle whitelist +" + pkg});
+            cmds.add(new String[]{"允许后台运行", "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow"});
+            cmds.add(new String[]{"允许唤醒锁", "cmd appops set " + pkg + " WAKE_LOCK allow"});
+            cmds.add(new String[]{"设为活跃 bucket", "am set-standby-bucket " + pkg + " active"});
+            cmds.add(new String[]{"关闭缓存冻结", "device_config put activity_manager cached_apps_freezer disabled"});
+            cmds.add(new String[]{"缓存进程上限 1000", "device_config put activity_manager max_cached_processes 1000"});
+
+            java.util.List<String[]> results = new java.util.ArrayList<String[]>();
+            boolean anyFail = false;
+            for (String[] c : cmds) {
+                ShizukuShell.Result r = ShizukuShell.exec(c[1] + " && echo OK");
+                boolean ok = r != null && r.ok();
+                if (!ok) {
+                    anyFail = true;
+                }
+                String detail = "";
+                if (r != null) {
+                    if (r.out != null && !r.out.trim().isEmpty()) {
+                        detail = r.out.trim();
+                    } else if (!ok && r.error != null) {
+                        detail = r.error;
+                    }
+                }
+                results.add(new String[]{c[0], ok ? "1" : "0", detail});
+            }
+            final boolean fail = anyFail;
+            final java.util.List<String[]> fr = results;
+            act.runOnUiThread(() -> {
+                showResultDialog(act, ui, fail ? "部分命令未成功" : "已执行",
+                        fr,
+                        "说明：MILLET 名单只是镜像；真正的开关是各厂商省电策略里的「无限制」。"
+                                + "若仍被冻结，用上面的「设为无限制」或到系统设置里手动改。");
+                loadStatus(act, ui, statusBox);
+            });
+        }, "magpie-powerlab-adb").start();
+    }
+
+    /** 美化的执行结果弹窗：图标 + 标题 + 逐条状态胶囊 + 说明 + 圆角按钮。 */
+    private static void showResultDialog(Activity act, Ui ui, String title,
+                                         java.util.List<String[]> rows, String note) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = ui.dp(20);
+        box.setPadding(p, ui.dp(18), p, ui.dp(6));
+
+        LinearLayout head = ui.row();
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        boolean fail = "部分命令未成功".equals(title);
+        head.addView(ui.icon(fail ? R.drawable.ic_circle_alert : R.drawable.ic_check,
+                fail ? M3.ERROR : M3.TERTIARY, 22));
+        TextView tv = ui.text(title, 18, M3.ON_SURFACE, true);
+        LinearLayout.LayoutParams tvlp = ui.wrap();
+        tvlp.leftMargin = ui.dp(10);
+        head.addView(tv, tvlp);
+        box.addView(head);
+
+        box.addView(ui.spacer(6));
+
+        for (String[] r : rows) {
+            boolean ok = "1".equals(r[1]);
+            LinearLayout row = ui.row();
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(ui.dp(2), ui.dp(9), ui.dp(2), ui.dp(9));
+
+            TextView label = ui.text(r[0], 13.5f, M3.ON_SURFACE, false);
+            row.addView(label, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView chip = ui.pill(ok ? "成功" : "失败",
+                    ok ? M3.TERTIARY_CONTAINER : M3.ERROR_CONTAINER,
+                    ok ? M3.ON_TERTIARY_CONTAINER : M3.ON_ERROR_CONTAINER);
+            chip.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 11.5f));
+            chip.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
+            row.addView(chip);
+            box.addView(row);
+
+            if (r.length > 2 && r[2] != null && !r[2].isEmpty()) {
+                TextView det = ui.text(r[2], 10.5f, M3.ON_SURFACE_VARIANT, false);
+                det.setPadding(ui.dp(2), 0, 0, ui.dp(6));
+                box.addView(det);
+            }
+            box.addView(ui.thinDivider());
+        }
+
+        TextView n = ui.text(note, 11.5f, M3.ON_SURFACE_VARIANT, false);
+        n.setLineSpacing(ui.dp(2), 1f);
+        n.setPadding(ui.dp(2), ui.dp(10), ui.dp(2), 0);
+        box.addView(n);
+
+        final AlertDialog dlg = new AlertDialog.Builder(act)
+                .setView(box)
+                .setPositiveButton("好", null)
+                .create();
+        dlg.setOnShowListener(d -> {
+            try {
+                if (dlg.getWindow() != null) {
+                    dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
+                    dlg.getWindow().setDimAmount(0.5f);
+                }
+                android.widget.Button b =
+                        dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (b != null) {
+                    b.setTextColor(ui.col(M3.PRIMARY));
+                    b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                            Ui.spPxOf(act, 14f));
+                    b.setAllCaps(false);
+                    b.setTypeface(b.getTypeface(), android.graphics.Typeface.BOLD);
+                    b.setPadding(ui.dp(22), ui.dp(10), ui.dp(22), ui.dp(10));
+                    b.setBackground(ui.dialogBtnBg());
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+        dlg.show();
+    }
+
     // ==================================================================
     // su 工具
     // ==================================================================
@@ -583,6 +783,27 @@ final class PowerLab {
     }
 
     /** 跑一条特权命令，只看退出码是否为 0。同样 Shizuku 优先。 */
+    /** 是否有可用的提权通道（su 或已授权 Shizuku）。 */
+    private static boolean hasSuOrShizuku() {
+        try {
+            if (ShizukuShell.available() && ShizukuShell.granted()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        Process p = null;
+        try {
+            p = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+            return p.waitFor() == 0;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (p != null) {
+                p.destroy();
+            }
+        }
+    }
+
     private static boolean execSuOk(String cmd) {
         if (ShizukuShell.available() && ShizukuShell.granted()) {
             ShizukuShell.Result r = ShizukuShell.exec(cmd);

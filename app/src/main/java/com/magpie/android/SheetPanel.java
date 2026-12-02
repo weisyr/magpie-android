@@ -47,13 +47,23 @@ final class SheetPanel {
         root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
                 ui.dp(16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
 
-        // 拖拽条
+        // 拖拽条：整条可点，点一下关闭统一面板
+        android.widget.FrameLayout handleWrap = new android.widget.FrameLayout(act);
+        LinearLayout.LayoutParams hwlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(28));
         View handle = new View(act);
         handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ui.dp(32), ui.dp(4));
-        hlp.gravity = Gravity.CENTER_HORIZONTAL;
-        hlp.bottomMargin = ui.dp(14);
-        root.addView(handle, hlp);
+        android.widget.FrameLayout.LayoutParams hlp =
+                new android.widget.FrameLayout.LayoutParams(ui.dp(32), ui.dp(4));
+        hlp.gravity = Gravity.CENTER;
+        handleWrap.addView(handle, hlp);
+        handleWrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        root.addView(handleWrap);
 
         if (title != null && !title.isEmpty()) {
             TextView t = ui.text(title, 21, M3.ON_SURFACE, true);

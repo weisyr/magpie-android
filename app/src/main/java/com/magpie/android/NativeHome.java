@@ -71,9 +71,28 @@ public class NativeHome extends Activity {
     Ui ui;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    // 新手引导要拿这两个控件做高亮目标
+    View guideAvatar() {
+        return avatar;
+    }
+
+    View guideMenu() {
+        return menuBtn;
+    }
+
+    void uiHandlerPostDelayed(Runnable r, long ms) {
+        uiHandler.postDelayed(r, ms);
+    }
+
+    /** 新手引导第 3 步「去看看」直接打开省电策略实验室。 */
+    void openPowerLabGuide() {
+        PowerLab.show(this, ui);
+    }
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
 
     private ImageView avatar;
+    private TextView menuBtn;
     private TextView stateText;
     private View stateDot;
     private TextView gwPill;
@@ -186,6 +205,14 @@ public class NativeHome extends Activity {
         uiHandler.postDelayed(launchWhatsNew, 1200);
         uiHandler.postDelayed(launchBackgroundGuide, 2500);
         uiHandler.postDelayed(launchFreezeNudge, 3200);
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (resumed && !isFinishing() && !isDestroyed()) {
+                    FeatureGuide.maybeShowOnLaunch(NativeHome.this);
+                }
+            }
+        }, 4200);
         // 签到站自动执行：启动后检查一遍，缺什么补什么（仅在「自动」模式）
         try {
             uiHandler.postDelayed(new Runnable() {
@@ -281,6 +308,11 @@ public class NativeHome extends Activity {
             p.forceRefreshOnReturn();
         } else if (gatewayReady) {
             p.refresh(true);
+        }
+        // 自动模式：回前台补一次检查（30 分钟内不重复）
+        try {
+            WbAuto.onResume(this);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -586,6 +618,7 @@ public class NativeHome extends Activity {
         }
 
         TextView menu = ui.textFixed("\u22EE", 20, M3.ON_SURFACE_VARIANT, true);
+        menuBtn = menu;
         menu.setGravity(Gravity.CENTER);
         menu.setBackgroundResource(selectableItemBackground());
         menu.setOnClickListener(v -> showMenu());
@@ -945,15 +978,15 @@ public class NativeHome extends Activity {
                         "签到状态检查", "设备兼容性"},
                 {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "存储分析"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
-                {"复制网页登录链接", "用浏览器打开", "设置", "关于"},
+                {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
         };
         final String[][] subs = {
                 {"微信赞赏码 + 支付宝收款码；纯属自愿，不构成任何服务承诺",
                         "magpie 自己的完整网页界面：插件、脱敏、同步备份都在这里",
                         "原版 / 玻璃 / 终端 / 墨 四套观感，选完立刻生效",
                         "收集全局现场：日志、插件加载错误、流量归属、外部连接、进程资源，发作者排查",
-                        "整站布局与字号：小 / 适中 / 大 / 自适应，选完立刻生效",
-                        "本机开一个诊断端口，手机上的 AI 软件或电脑都能直接连上来查"},
+                        "本机开一个诊断端口，手机上的 AI 软件或电脑都能直接连上来查",
+                        "整站布局与字号：小 / 适中 / 大 / 自适应，选完立刻生效"},
                 {"先停再起，改过密钥或配置后用得上",
                         "设了无限制仍被系统掐断？加个悬浮球通常就不断了（图标/大小可调）",
                         "网关最后写下的三百行输出", "把 …:3425/v1 复制到剪贴板",
@@ -972,7 +1005,8 @@ public class NativeHome extends Activity {
                 {"带 k= 的完整网页地址，粘到浏览器里直接登进去（绕过登录页）",
                         "交给系统浏览器，方便用电脑上的工具看",
                         "端口、局域网访问、外观与开机启动",
-                        "官方仓库、移植作者与许可证"},
+                        "官方仓库、移植作者与许可证",
+                        "看一遍怎么用：长按图标自定义顶栏、打开控制后台"},
         };
         final int[][] icons = {
                 // 控制台：赞赏 / 控制后台 / 界面主题 / 错误诊断 / AI 排查端口
@@ -992,7 +1026,7 @@ public class NativeHome extends Activity {
                         R.drawable.ic_settings_2},
                 // 其他：复制登录链接 / 浏览器 / 设置 / 关于
                 {R.drawable.ic_link, R.drawable.ic_external_link,
-                        R.drawable.ic_settings, R.drawable.ic_info},
+                        R.drawable.ic_settings, R.drawable.ic_info, R.drawable.ic_hand_heart},
         };
 
         // 「隐藏最近任务」的说明随开关状态动态显示（菜单一次性构建时读一次 Prefs）
@@ -1011,14 +1045,19 @@ public class NativeHome extends Activity {
         root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
                 ui.dp(16) + MainActivity.barHeightOf(this, "navigation_bar_height"));
 
-        // 拖拽条
+        // 拖拽条：整条可点，点一下关闭（用户反馈「小横条应该能关弹窗」）
+        FrameLayout handleWrap = new FrameLayout(this);
+        LinearLayout.LayoutParams hwlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(28));
+        handleWrap.setLayoutParams(hwlp);
         View handle = new View(this);
         GradientDrawable hb = ui.round(ui.col(M3.OUTLINE_VARIANT), 2);
         handle.setBackground(hb);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ui.dp(32), ui.dp(4));
-        hlp.gravity = Gravity.CENTER_HORIZONTAL;
-        hlp.bottomMargin = ui.dp(14);
-        root.addView(handle, hlp);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(ui.dp(32), ui.dp(4));
+        hlp.gravity = Gravity.CENTER;
+        handleWrap.addView(handle, hlp);
+        handleWrap.setOnClickListener(v -> dialog.dismiss());
+        root.addView(handleWrap);
 
         TextView title = ui.text("菜单", 21, M3.ON_SURFACE, true);
         title.setPadding(ui.dp(4), 0, 0, ui.dp(4));
@@ -1255,8 +1294,11 @@ public class NativeHome extends Activity {
                     case 2:
                         openSettings();
                         break;
-                    default:
+                    case 3:
                         showAbout();
+                        break;
+                    default:
+                        FeatureGuide.showManually(this);
                         break;
                 }
                 break;

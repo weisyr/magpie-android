@@ -255,7 +255,16 @@ final class WbApi {
                 if (raw instanceof Boolean) {
                     return String.valueOf(raw);
                 }
-                return String.valueOf(raw);
+                // 服务端有时把数字写成字符串（"1069.9800000001"），
+                // 直接返回会带着浮点噪声。能解析成数字就按两位小数格式化。
+                String sv = String.valueOf(raw);
+                if (sv.matches("-?\\d+(\\.\\d+)?")) {
+                    try {
+                        return fmt(Double.parseDouble(sv));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return sv;
             }
             JSONObject next = cur.optJSONObject(keys[i]);
             if (next == null) {
