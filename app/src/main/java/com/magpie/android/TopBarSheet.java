@@ -57,7 +57,7 @@ final class TopBarSheet {
                                 Prefs.setTopbarMask(act,
                                         Prefs.TOP_COMPACT | Prefs.TOP_PLUGIN | Prefs.TOP_LAN);
                                 if (act instanceof NativeHome) {
-                                    ((NativeHome) act).refreshHeader();
+                                    ((NativeHome) act).rebuildHeader();
                                 }
                                 for (Runnable r : refreshers) {
                                     r.run();
@@ -149,7 +149,7 @@ final class TopBarSheet {
                 // 不关面板、不重建 Activity：只把顶栏和所有开关按钮就地刷新。
                 // 用户要求「切换后由自己手动关闭」，这样连点几项也不用反复打开。
                 if (act instanceof NativeHome) {
-                    ((NativeHome) act).refreshHeader();
+                    ((NativeHome) act).rebuildHeader();
                 }
                 for (Runnable r : refreshers) {
                     r.run();

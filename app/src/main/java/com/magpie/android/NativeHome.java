@@ -191,6 +191,9 @@ public class NativeHome extends Activity {
         applyHideFromRecents(this, Prefs.hideFromRecents(this));
         startGateway();
         pollGateway();
+        // WorkBuddy 登录保活：token 剩不到 20 天时主动续期。
+        // 放在 startGateway 之后：先让网关起来，保活走后台线程不挡启动。
+        WbKeepalive.maybeRun(this);
         if (savedInstanceState != null) {
             tab = savedInstanceState.getInt("tab", TAB_OVERVIEW);
         } else {
@@ -428,7 +431,14 @@ public class NativeHome extends Activity {
         shell.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        shell.addView(buildHeader());
+        // 顶栏放进一个可替换的槽位：自定义顶栏切换后要能整块重建
+        // （胶囊的 add/remove 只在 buildHeader 里做一次，光改文字刷不出来）
+        headerSlot = new LinearLayout(this);
+        headerSlot.setOrientation(LinearLayout.VERTICAL);
+        headerSlot.addView(buildHeader(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        shell.addView(headerSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         pageHost = new FrameLayout(this);
         shell.addView(pageHost, new LinearLayout.LayoutParams(
@@ -606,13 +616,14 @@ public class NativeHome extends Activity {
             header.addView(lanPill, llp);
         }
 
-        // 「控制后台」胶囊（默认隐藏，用户可在长按图标里打开）
+        // 「后台」胶囊（默认隐藏，用户可在长按图标里打开）
+        // 文案只用两个字：顶栏四个胶囊并排，四个字会把「局域网」挤出去。
+        // 配色和另外三个一致（pastelPill + 色相），不用旧的灰底灰字。
         if (Prefs.topbarOn(this, Prefs.TOP_CONSOLE)) {
-            TextView consolePill = ui.textFixed("控制后台", 11.5f,
-                    M3.ON_SECONDARY_CONTAINER, false);
-            consolePill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
-                    999, ui.col(M3.SECONDARY_CONTAINER), 0));
-            consolePill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
+            TextView consolePill = ui.textFixed("后台", 11.5f,
+                    M3.ON_SURFACE_VARIANT, false);
+            ui.pastelPill(consolePill, R.drawable.ic_monitor_cog, Pastel.SAND);
+            consolePill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
             consolePill.setGravity(Gravity.CENTER);
             consolePill.setOnClickListener(v -> openWebUi());
             LinearLayout.LayoutParams clp = ui.wrap();
@@ -913,8 +924,32 @@ public class NativeHome extends Activity {
         refreshHeader(false);
     }
 
+    /**
+     * 整块重建顶栏。
+     *
+     * <p>{@link #refreshHeader()} 只更新已有胶囊的文字，**不能增删胶囊**——
+     * 「自定义顶栏」里勾选/取消的项，add/remove 只在 {@code buildHeader()} 里
+     * 执行一次。所以切换显示项后必须走这个方法重建，而不是只刷文字。
+     * 面板保持打开，用户点完就能看到顶栏实时变化。
+     */
+    void rebuildHeader() {
+        if (headerSlot == null) {
+            return;
+        }
+        headerSlot.removeAllViews();
+        headerSlot.addView(buildHeader(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 清掉缓存，让 refreshHeader 认为所有值都变了，强制刷一遍
+        headerGw = null;
+        headerLan = null;
+        headerState = -1;
+        refreshHeader(true);
+    }
+
     private int headerState = -1;
     private String headerGw, headerLan;
+    /** 顶栏槽位：切换「自定义顶栏」后整块重建，让胶囊实时增删。 */
+    private LinearLayout headerSlot;
 
     private void refreshHeader(boolean force) {
         boolean alive = GatewayService.isAlive() || gatewayReady;
@@ -973,7 +1008,7 @@ public class NativeHome extends Activity {
                         "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "查看日志", "复制网关地址", "省电策略实验室",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
-                        "签到状态检查", "设备兼容性", "自定义顶栏"},
+                        "设备兼容性", "自定义顶栏"},
                 {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "存储分析"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
@@ -992,7 +1027,6 @@ public class NativeHome extends Activity {
                         "给 Antigravity 供应商装 CLI（下载约65MB，约 200MB 磁盘占用）；装好后去供应商页点重试登录",
                         "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
                         "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
-                        "看今天谁还没签，一点补签",
                         "看本机能不能跑插件运行时，不能的话给出原因",
                         "选顶栏显示哪几个胶囊：精简网关 / 插件 / 局域网 / 控制后台"},
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
@@ -1015,7 +1049,7 @@ public class NativeHome extends Activity {
                 // 网关：重启 / 悬浮球 / 日志 / 复制地址 / 省电实验室 / 安装 Antigravity CLI / 固定K
                 {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
                         R.drawable.ic_file_text, R.drawable.ic_copy, R.drawable.ic_flask_conical,
-                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture, R.drawable.ic_check,
+                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture,
                         R.drawable.ic_battery, R.drawable.ic_layout_dashboard},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 缓存清理
                 {R.drawable.ic_folder, R.drawable.ic_link, R.drawable.ic_folder_open,
@@ -1243,14 +1277,11 @@ public class NativeHome extends Activity {
                     case 7:
                         toggleHideRecents();
                         break;
-                    case 10:
-                        TopBarSheet.show(this, ui);
-                        break;
                     case 8:
-                        CheckinPanel.show(this);
+                        DeviceCompatSheet.show(this, ui);
                         break;
                     case 9:
-                        DeviceCompatSheet.show(this, ui);
+                        TopBarSheet.show(this, ui);
                         break;
                     default:
                         PowerLab.show(this, ui);
