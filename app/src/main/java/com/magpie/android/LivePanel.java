@@ -76,8 +76,8 @@ final class LivePanel {
 
         LinearLayout head = ui.row();
         head.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(2));
-        head.addView(ui.text("实时 · 网关正在做的决定", 14, M3.ON_SURFACE, true),
-                ui.weight(1));
+        head.addView(Pastel.sectionHeader(host, ui, R.drawable.ic_route,
+                "实时 · 网关正在做的决定", Pastel.TEAL, null), ui.weight(1));
         root.addView(head, wrapLp());
 
         // 顶部只保留标题；「请求/改道/错误」计数与提示语都移到面板底部（见 syncBody/renderEmpty）。
@@ -383,9 +383,8 @@ final class LivePanel {
     /** 网页样式的 Agent 卡：● 名称 + 模型（等宽小字），圆角居中，无抬头。 */
     private LinearLayout agentCard(String name, String model) {
         LinearLayout box = ui.column();
-        GradientDrawable bg = ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOW), 14,
-                ui.col(M3.OUTLINE_VARIANT), 1f);
-        box.setBackground(bg);
+        // 和全站卡片统一：白底 + 发丝边 + 大圆角
+        box.setBackground(ui.card(18));
         box.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
         box.setGravity(Gravity.CENTER_HORIZONTAL);
 
@@ -571,9 +570,7 @@ final class LivePanel {
 
         LinearLayout head = ui.row();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable hbg = ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOW), 12,
-                ui.col(M3.OUTLINE_VARIANT), 1f);
-        ui.clickable(head, hbg);
+        ui.clickable(head, ui.card(16));
         head.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
 
         int icon = ProviderIcons.of(host, NativeData.str(w0, "icon", ""),
@@ -1098,15 +1095,20 @@ final class LivePanel {
         int req = lastTotals == null ? 0 : NativeData.num(lastTotals, "requests");
         int rer = lastTotals == null ? 0 : NativeData.num(lastTotals, "rerouted");
         int err = lastTotals == null ? 0 : NativeData.num(lastTotals, "errors");
-        row.addView(counterCell2("请求", req, M3.ON_SURFACE), ui.weight(1));
-        row.addView(counterCell2("改道", rer, M3.ON_SURFACE), ui.weight(1));
-        row.addView(counterCell2("错误", err, M3.ERROR), ui.weight(1));
+        row.addView(counterCell2("请求", req, Pastel.fg(host, Pastel.SKY)), ui.weight(1));
+        row.addView(counterCell2("改道", rer, Pastel.fg(host, Pastel.SAND)), ui.weight(1));
+        // err==0 时用 ui.col() 把令牌转成颜色值——counterCell2 收的是 ARGB，
+        // 直接传 M3.ON_SURFACE_VARIANT(下标19) 会被当成 0x13 的近乎全透明色，数字就看不见了。
+        row.addView(counterCell2("错误", err,
+                err > 0 ? Pastel.fg(host, Pastel.ROSE) : ui.col(M3.ON_SURFACE_VARIANT)),
+                ui.weight(1));
         return row;
     }
 
-    private LinearLayout counterCell2(String label, int value, int valueRole) {
+    /** 统计格：数值用直接给的颜色（不走令牌下标，避免 c[大数] 越界）。 */
+    private LinearLayout counterCell2(String label, int value, int argb) {
         LinearLayout box = ui.column();
-        TextView v = ui.text(String.valueOf(value), 22, valueRole, true);
+        TextView v = ui.textColor(String.valueOf(value), 22, argb, true);
         v.setFontFeatureSettings("tnum");
         box.addView(v);
         box.addView(ui.text(label, 11, M3.ON_SURFACE_VARIANT, false));

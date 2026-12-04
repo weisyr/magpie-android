@@ -201,6 +201,11 @@ with zipfile.ZipFile(base) as zin, zipfile.ZipFile(out, 'w') as zout:
     # 随 APK 保留上游 magpie 的 MIT 版权与许可声明。
     with open(os.path.join(root, 'app/src/main/assets/MAGPIE_LICENSE.txt'), 'rb') as f:
         zout.writestr(zipfile.ZipInfo('assets/MAGPIE_LICENSE.txt', (2026, 1, 1, 0, 0, 0)), f.read(), zipfile.ZIP_DEFLATED)
+    # 图标许可（Lucide / ISC）—— 再分发时保留版权声明是许可要求
+    icons_lic = os.path.join(root, 'app/src/main/assets/ICONS_LICENSE.txt')
+    if os.path.exists(icons_lic):
+        with open(icons_lic, 'rb') as f:
+            zout.writestr(zipfile.ZipInfo('assets/ICONS_LICENSE.txt', (2026, 1, 1, 0, 0, 0)), f.read(), zipfile.ZIP_DEFLATED)
     # 二进制：不压缩，首启是拷贝而不是解压（aaptOptions noCompress "bin" 同义）
     # SKIP_KERNEL=1（壳子包）时不写内核——手机上已装的内核不会被覆盖
     skip_kernel = os.environ.get('SKIP_KERNEL', '0') == '1'

@@ -419,7 +419,7 @@ public class NativeHome extends Activity {
         FrameLayout root = new FrameLayout(this);
         // 根布局不铺实色：页面自己在 shell 里铺底色，底栏悬浮在外面，
         // 它那圈空隙就透出系统壁纸（酷安那种观感）。
-        root.setBackgroundColor(ui.col(M3.SURFACE));
+        root.setBackgroundColor(ui.pageBg());
 
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -551,8 +551,7 @@ public class NativeHome extends Activity {
         titles.addView(stateRow);
 
         gwPill = ui.textFixed("", 11.5f, M3.ON_SURFACE_VARIANT, false);
-        gwPill.setBackground(ui.glowStroke(ui.col(M3.SURFACE),
-                999, ui.col(M3.OUTLINE_VARIANT), 1));
+        ui.pastelPill(gwPill, R.drawable.ic_gauge, Pastel.SKY);
         gwPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
         gwPill.setGravity(Gravity.CENTER);
         gwPill.setSingleLine(true);
@@ -573,16 +572,21 @@ public class NativeHome extends Activity {
         });
         LinearLayout.LayoutParams glp = ui.wrap();
         glp.rightMargin = ui.dp(4);
-        if (Prefs.topbarOn(this, Prefs.TOP_ADDR)) {
+        // 胶囊是否显示 = 「网关地址」或「精简网关」任一开着。
+        // 这两个位控制的是**同一个胶囊**：ADDR 决定文案用完整地址，COMPACT 决定
+        // 文案用「网关」两个字。只判 ADDR 的话，用户切成精简后整个胶囊会消失
+        // （用户实测「网关两个字都不显示了」）。
+        if (Prefs.topbarOn(this, Prefs.TOP_ADDR)
+                || Prefs.topbarOn(this, Prefs.TOP_COMPACT)) {
             header.addView(gwPill, glp);
         }
 
         // 中间的「插件」胶囊：和「局域网」同一套样式，点一下直接开网页的
         // 插件页（插件安装、登录、开关都在那里，原生做不完）。
-        pluginPill = ui.textFixed("插件", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
-        pluginPill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
-                999, ui.col(M3.SECONDARY_CONTAINER), 0));
-        pluginPill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
+        // 与「网关」胶囊同款：SURFACE 底 + OUTLINE_VARIANT 描边，三个按钮颜色一致
+        pluginPill = ui.textFixed("插件", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        ui.pastelPill(pluginPill, R.drawable.ic_plug, Pastel.VIOLET);
+        pluginPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
         pluginPill.setGravity(Gravity.CENTER);
         pluginPill.setOnClickListener(v -> openWebView("plugins"));
         LinearLayout.LayoutParams plp = ui.wrap();
@@ -591,10 +595,9 @@ public class NativeHome extends Activity {
             header.addView(pluginPill, plp);
         }
 
-        lanPill = ui.textFixed("", 11.5f, M3.ON_SECONDARY_CONTAINER, false);
-        lanPill.setBackground(ui.glowStroke(ui.col(M3.SECONDARY_CONTAINER),
-                999, ui.col(M3.SECONDARY_CONTAINER), 0));
-        lanPill.setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5));
+        lanPill = ui.textFixed("", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        ui.pastelPill(lanPill, R.drawable.ic_radio, Pastel.MINT);
+        lanPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
         lanPill.setGravity(Gravity.CENTER);
         lanPill.setOnClickListener(v -> showLanDialog());
         LinearLayout.LayoutParams llp = ui.wrap();
@@ -774,27 +777,22 @@ public class NativeHome extends Activity {
     void selectTab(int which, boolean refresh) {
         tab = Math.max(0, Math.min(4, which));
         // 设计稿：选中态用青色文字 + 青色图标，无胶囊背景，更克制
-        int onFg = ui.design ? M3.PRIMARY : M3.ON_SECONDARY_CONTAINER;
+        // 每个 tab 一个固定色相（概览蓝 / 用量金 / 账号紫 / 脱敏绿 / 路由青）：
+        // 选中＝饱和色 + 淡色胶囊底，未选中＝灰。靠色相形成肌肉记忆。
         for (int i = 0; i < tabViews.size(); i++) {
             boolean on = i == tab;
+            int hue = Pastel.tabHue(i);
             TextView t = tabViews.get(i);
-            t.setTextColor(on ? ui.col(onFg) : ui.col(M3.ON_SURFACE_VARIANT));
+            t.setTextColor(on ? Pastel.fg(this, hue) : ui.col(M3.ON_SURFACE_VARIANT));
             if (i < tabGlyphs.size()) {
                 tabGlyphs.get(i).setColorFilter(on
-                        ? ui.col(onFg) : ui.col(M3.ON_SURFACE_VARIANT));
-                tabGlyphs.get(i).setAlpha(on ? 1f : 0.75f);
+                        ? Pastel.fg(this, hue) : ui.col(M3.ON_SURFACE_VARIANT));
+                tabGlyphs.get(i).setAlpha(on ? 1f : 0.72f);
             }
             if (i < tabItems.size()) {
-                if (ui.design) {
-                    // 设计稿：无胶囊底，保持透明
-                    tabItems.get(i).setBackground(null);
-                } else {
-                    // 选中那颗带一层很淡的底：玻璃胶囊本身已经是亮的，再叠一块
-                    // 实心的 secondaryContainer 会糊成一坨。用 22% 的主题色。
-                    int tint = ui.col(M3.SECONDARY_CONTAINER);
-                    int soft = (tint & 0x00FFFFFF) | 0x38000000;
-                    tabItems.get(i).setBackground(on ? ui.round(soft, 999) : null);
-                }
+                // 选中：该 tab 色相的 18% 淡底胶囊；未选中：透明
+                tabItems.get(i).setBackground(on
+                        ? ui.round(Pastel.fill(this, hue, 0x4A), 999) : null);
             }
         }
         // 上一个页如果挂着常驻轮询，先收掉，别在后台空转；
@@ -975,7 +973,7 @@ public class NativeHome extends Activity {
                         "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "查看日志", "复制网关地址", "省电策略实验室",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
-                        "签到状态检查", "设备兼容性"},
+                        "签到状态检查", "设备兼容性", "自定义顶栏"},
                 {"导入本地插件", "粘贴 Marvis 登录回调", "文件管理器", "存储分析"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
@@ -995,7 +993,8 @@ public class NativeHome extends Activity {
                         "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
                         "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
                         "看今天谁还没签，一点补签",
-                        "看本机能不能跑插件运行时，不能的话给出原因"},
+                        "看本机能不能跑插件运行时，不能的话给出原因",
+                        "选顶栏显示哪几个胶囊：精简网关 / 插件 / 局域网 / 控制后台"},
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
                         "浏览器里登录完，把地址栏整条 URL 贴进来",
                         "浏览、导入、删除、复制 magpie HOME 目录里的文件",
@@ -1017,7 +1016,7 @@ public class NativeHome extends Activity {
                 {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
                         R.drawable.ic_file_text, R.drawable.ic_copy, R.drawable.ic_flask_conical,
                         R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture, R.drawable.ic_check,
-                        R.drawable.ic_battery},
+                        R.drawable.ic_battery, R.drawable.ic_layout_dashboard},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 缓存清理
                 {R.drawable.ic_folder, R.drawable.ic_link, R.drawable.ic_folder_open,
                         R.drawable.ic_trash_2},
@@ -1038,7 +1037,7 @@ public class NativeHome extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ui.col(M3.SURFACE_CONTAINER_LOW));
+        bg.setColor(ui.pageBg());
         float r = ui.dp(28);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
@@ -1141,26 +1140,23 @@ public class NativeHome extends Activity {
     /** 菜单行；trailing 非空时放在最右侧（如「隐藏最近任务」的开关）。 */
     private View menuCard(int iconRes, String title, String sub, Runnable action, View trailing) {
         LinearLayout row = ui.row();
-        GradientDrawable cardBg = ui.glowStroke(ui.col(M3.SURFACE_CONTAINER), 16,
-                ui.col(M3.OUTLINE_VARIANT), 1);
+        // 卡片：近白底 + 22dp 圆角 + 不描边（浅色主题），靠明度和阴影分层
+        GradientDrawable cardBg = ui.card(22);
         ui.clickable(row, cardBg);
         if (ui.style.elevationDp > 0) {
             row.setElevation(ui.dp(ui.style.elevationDp));
         } else {
-            row.setElevation(0);
+            row.setElevation(ui.dp(1));
         }
-        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        row.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = ui.dp(7);
+        rlp.bottomMargin = ui.dp(9);
         row.setLayoutParams(rlp);
 
-        // 图标底块：secondary 容器圆形底 + Lucide 矢量图标（按 M3 染色）
-        LinearLayout iconBox = new LinearLayout(this);
-        iconBox.setGravity(Gravity.CENTER);
-        iconBox.setBackground(ui.round(ui.col(M3.SECONDARY_CONTAINER), 12));
-        iconBox.addView(ui.icon(iconRes, M3.ON_SECONDARY_CONTAINER, 20));
-        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
+        // 图标：柔和马卡龙渐变圆底 + 同色相单色符号（按功能语义分配色相）
+        View iconBox = Pastel.iconBox(this, ui, iconRes, Pastel.hueFor(title), 40, 20);
+        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
 
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
@@ -1168,13 +1164,13 @@ public class NativeHome extends Activity {
         tlp.leftMargin = ui.dp(12);
         row.addView(texts, tlp);
 
-        TextView t = ui.text(title, 14.5f, M3.ON_SURFACE, true);
+        TextView t = ui.text(title, 15.5f, M3.ON_SURFACE, true);
         t.setSingleLine(true);
         texts.addView(t);
 
-        TextView st = ui.text(sub, 11.5f, M3.ON_SURFACE_VARIANT, false);
-        st.setLineSpacing(ui.dp(1), 1f);
-        st.setLayoutParams(ui.matchWrap(2));
+        TextView st = ui.text(sub, 12.5f, M3.ON_SURFACE_VARIANT, false);
+        st.setLineSpacing(ui.dp(1.5f), 1f);
+        st.setLayoutParams(ui.matchWrap(3));
         texts.addView(st);
 
         if (trailing != null) {
@@ -1189,6 +1185,10 @@ public class NativeHome extends Activity {
         return row;
     }
 
+    /**
+     * 卡片底：浅色主题用「比页面更亮」的近白底、不描边，靠明度差分层；
+     * 深色主题反过来——页面已经很暗，卡片再亮就没有层次，所以保留一圈极淡描边。
+     */
     /** 菜单动作表：和 {@link #showMenu()} 里的 titles 一一对应。 */
     private void runMenuAction(int group, int index, String title) {
         switch (group) {
@@ -1242,6 +1242,9 @@ public class NativeHome extends Activity {
                         break;
                     case 7:
                         toggleHideRecents();
+                        break;
+                    case 10:
+                        TopBarSheet.show(this, ui);
                         break;
                     case 8:
                         CheckinPanel.show(this);
@@ -1722,7 +1725,7 @@ public class NativeHome extends Activity {
 
         android.app.Dialog dlg = new android.app.Dialog(this, R.style.Theme_Magpie_Sheet);
         close.setTag(dlg);
-        GradientDrawable bg = ui.round(ui.col(M3.SURFACE_CONTAINER_LOW), 28);
+        GradientDrawable bg = ui.round(ui.pageBg(), 28);
         bg.setCornerRadii(new float[]{
                 ui.dp(28), ui.dp(28), ui.dp(28), ui.dp(28), 0, 0, 0, 0});
         box.setBackground(bg);
