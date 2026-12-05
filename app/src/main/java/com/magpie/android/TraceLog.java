@@ -403,7 +403,7 @@ final class TraceLog {
         }
         box.addView(line);
 
-        // 点一行看上下文窗口（网页上也是点开的）
+        // 点一行看上下文窗口（网页上也是点开的；请求条不挂内联展开器）
         box.setClickable(true);
         box.setFocusable(true);
         box.setOnClickListener(v -> {
