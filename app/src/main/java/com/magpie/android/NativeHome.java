@@ -294,7 +294,9 @@ public class NativeHome extends Activity {
         if (since < 24L * 60 * 60 * 1000) {
             String known = Prefs.knownLatest(this);
             if (known != null && known.length() > 0) {
-                toast("magpie " + known + " 可以更新了（⋮ → 检查 magpie 更新）");
+                if (Prefs.kernelUpdateTip(this)) {
+                    toast("magpie " + known + " 可以更新了（⋮ → 检查 magpie 更新）");
+                }
             }
             return;
         }
@@ -309,7 +311,11 @@ public class NativeHome extends Activity {
                 Prefs.noteChecked(this, newer ? rel.version : "");
                 if (newer && !Updater.isRunning()) {
                     final String v = rel.version;
-                    post(() -> toast("magpie " + v + " 可以更新了（⋮ → 检查 magpie 更新）"));
+                    post(() -> {
+                        if (Prefs.kernelUpdateTip(this)) {
+                            toast("magpie " + v + " 可以更新了（⋮ → 检查 magpie 更新）");
+                        }
+                    });
                 }
             } catch (Exception e) {
                 Log.i(TAG, "静默检查更新没成功: " + e.getMessage());
@@ -1068,6 +1074,11 @@ public class NativeHome extends Activity {
      * 深色主题反过来——页面已经很暗，卡片再亮就没有层次，所以保留一圈极淡描边。
      */
     /** 菜单动作表：和 {@link #showMenu()} 里的 titles 一一对应。 */
+    /** 打开网页界面并落到「供应商」页（账号页的「添加供应商」按钮用）。 */
+    void openProvidersPage() {
+        openWebView("providers");
+    }
+
     /** 打开壳内 WebView 网页登录（E2Sci / ChatExcel）。 */
     void openWebLogin(String url) {
         String provider = url != null && url.contains("chatexcel") ? "chatexcel" : "e2sci";
