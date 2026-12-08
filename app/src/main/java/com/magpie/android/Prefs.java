@@ -814,6 +814,24 @@ public final class Prefs {
         sp(ctx).edit().putBoolean("hide_recents", on).apply();
     }
 
+    /** 端口冲突的 Toast 是否已提示过（每个 App 进程提示一次）。 */
+    public static boolean portConflictToastShown(Context ctx) {
+        return sp(ctx).getBoolean("port_conflict_toast", false);
+    }
+
+    public static void setPortConflictToastShown(Context ctx, boolean on) {
+        sp(ctx).edit().putBoolean("port_conflict_toast", on).apply();
+    }
+
+    /** 用户已「知道了」的冲突端口（同端口不再显示横幅；换端口后重新提示）。默认 0。 */
+    public static int portConflictDismissedPort(Context ctx) {
+        return sp(ctx).getInt("port_conflict_dismissed", 0);
+    }
+
+    public static void setPortConflictDismissedPort(Context ctx, int port) {
+        sp(ctx).edit().putInt("port_conflict_dismissed", port).apply();
+    }
+
     /** 内核有新版时是否弹提示（toast）。默认开。 */
     public static boolean kernelUpdateTip(Context ctx) {
         return sp(ctx).getBoolean("kernel_update_tip", true);

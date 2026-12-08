@@ -79,6 +79,8 @@ public class GatewayService extends Service {
     private static boolean starting;
     private static int exitCode = -1;
     private static String bootError = "";
+    /** 检测到的端口冲突（0 = 没冲突）。只用于提示，不改端口。 */
+    static volatile int portConflict = 0;
     private static final StringBuilder tail = new StringBuilder();
 
     private static volatile PowerManager.WakeLock wakeLock;
@@ -403,6 +405,17 @@ public class GatewayService extends Service {
         int gwPort = gatewayPort(ctx);
         int web = webPort(ctx);
 
+        // 端口冲突检测（只提示，不改端口）：若 3425/3430 已被别的进程 listen，我们绑不上=被占。
+        // 用户可能装了另一款 magpie 类应用在跑，占住端口 → 我们起不来但软件仍往别人端口发请求 → 401。
+        portConflict = 0;
+        try {
+            if (portBusy(gwPort) || portBusy(web)) {
+                portConflict = portBusy(gwPort) ? gwPort : web;
+                appendLog("端口被占用：" + portConflict + "（可能装了另一款 magpie 类应用）");
+            }
+        } catch (Throwable ignored) {
+        }
+
         // magpie 是 CGO 关掉的静态 Go：域名解析读 /etc/resolv.conf，读不到就去连
         // 127.0.0.1:53 / ::1:53（Android 上没人监听）。把它的出站 HTTP 交给本机
         // 代理，域名由 Java 走 netd 解析 —— 见 LocalProxy 的注释。
@@ -537,6 +550,18 @@ public class GatewayService extends Service {
                 }
                 retries.set(0);
                 notifyReady(ctx);
+                // 端口有人 listen 不等于「是我们的网关」（可能连到别人的 magpie）。
+                // 只有用我们自己的 web key 打到 200 才清误报；否则确认是别人的占用，保持 portConflict。
+                if (portConflict != 0) {
+                    if (gatewayIsOurs(ctx, webPort)) {
+                        portConflict = 0;
+                        appendLog("端口冲突误报已清除（确认是我们自己的网关）");
+                    } else {
+                        appendLog("端口 " + portConflict
+                                + " 上运行的不是本软件的网关（可能被其他应用占用）");
+                        // portConflict 保持不变，让横幅继续显示
+                    }
+                }
                 TimezoneFix.ensureAsync(ctx);
                 break;
             }
@@ -971,6 +996,58 @@ public class GatewayService extends Service {
             return true;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * 这个端口现在能不能被我们绑上？用 SO_REUSEADDR 避开 TIME_WAIT 的误判：
+     * 另一个进程正在 listen 时仍然会失败，所以「绑不上」就等于「有别的进程在占用」。
+     */
+    /**
+     * 端口上跑的到底是不是我们自己的 magpie？用我们自己的 web key 打一次轻量接口才知道。
+     *
+     * <p><b>绝不能用 MagpieApi</b>：它的 get() 带 401 自愈会调 restart()，会造成递归重启。
+     * 这里用裸 HttpURLConnection，且无论结果如何都不 restart。
+     */
+    private static boolean gatewayIsOurs(Context ctx, int webPort) {
+        java.net.HttpURLConnection c = null;
+        try {
+            java.net.URL url = new java.net.URL(
+                    "http://127.0.0.1:" + webPort + "/api/state?last=1");
+            c = (java.net.HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(1200);
+            c.setReadTimeout(2500);
+            c.setRequestProperty("Cookie",
+                    "magpie_web_" + webPort + "=" + Prefs.webKey(ctx));
+            return c.getResponseCode() == 200;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try {
+                if (c != null) {
+                    c.disconnect();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static boolean portBusy(int port) {
+        java.net.ServerSocket s = null;
+        try {
+            s = new java.net.ServerSocket();
+            s.setReuseAddress(true);
+            s.bind(new java.net.InetSocketAddress("127.0.0.1", port), 1);
+            return false; // 绑上了 = 空闲
+        } catch (Throwable t) {
+            return true;  // 绑不上 = 被占
+        } finally {
+            try {
+                if (s != null) {
+                    s.close();
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 
