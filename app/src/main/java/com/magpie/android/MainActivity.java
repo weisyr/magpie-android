@@ -145,7 +145,7 @@ public class MainActivity extends Activity implements MenuSheet.Host {
 
         statusBody.setMovementMethod(new ScrollingMovementMethod());
 
-        setupImmersive();
+        setupWindowLayout();
         applyTheme();
 
         setupWebView(savedInstanceState);
@@ -159,25 +159,25 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     }
 
     // ------------------------------------------------------------------
-    // 沉浸：状态栏/导航栏透明，内容铺到屏幕边
+    // 透明系统栏：WebView 绘到屏幕边缘。新版网页带 viewport-fit=cover，
+    // 会自己用 env(safe-area-inset-*) 留安全区；老版网页不认，才由壳补。
+    // 壳只负责：边缘绘制 + 把留白/状态栏染成网页主题色 + 图标明暗。
     // ------------------------------------------------------------------
 
-    private void setupImmersive() {
+    private void setupWindowLayout() {
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        // 透明：状态栏/导航栏露出的是 WebView 画出来的网页背景色。
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
         applySystemBars(M3.current(this)[M3.SURFACE]);
-
-        // 没有壳顶栏了：WebView 直接让出状态栏。底部也要让出导航条，
-        // 否则 magpie 自己的底栏（会话/资源库/供应商/路由/更多）会被
-        // 系统手势条压住一截。
-        int sb = barHeight("status_bar_height");
-        int nav = barHeight("navigation_bar_height");
+        // 默认不覆盖：网页自己处理安全区（避免双份留白）。老 WebView 不支持
+        // env() 时，WebLayout 会回调 setWebHandlesSafeArea(false) 改走壳留白。
         if (webCard != null) {
-            webCard.setPadding(0, sb, 0, nav);
+            webCard.setPadding(0, 0, 0, 0);
         }
-        overlay.setPadding(0, sb, 0, nav);
+        // 错误页是原生内容，本身不认 env()，始终由壳留安全区。
+        overlay.setPadding(0, barHeight("status_bar_height"), 0, barHeight("navigation_bar_height"));
     }
 
     /** 系统栏高度（给别的界面复用，避免各自反射一遍）。 */
@@ -187,13 +187,13 @@ public class MainActivity extends Activity implements MenuSheet.Host {
                 : Math.round(24 * ctx.getResources().getDisplayMetrics().density);
     }
 
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
     private int barHeight(String name) {
         int id = getResources().getIdentifier(name, "dimen", "android");
         return id > 0 ? getResources().getDimensionPixelSize(id) : dp(24);
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     // ------------------------------------------------------------------
@@ -238,12 +238,14 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     private void applyTheme() {
         int[] s = M3.current(this);
         int surface = s[M3.SURFACE];
+        // 网页已上报主题色时用它，避免 onResume 重写主题后状态栏跳回壳底色。
+        int page = webThemeColor != 0 ? webThemeColor : surface;
 
-        findViewById(R.id.root).setBackgroundColor(surface);
+        findViewById(R.id.root).setBackgroundColor(page);
         if (webCard != null) {
-            webCard.setBackgroundColor(surface);
+            webCard.setBackgroundColor(page);
         }
-        overlay.setBackgroundColor(surface);
+        overlay.setBackgroundColor(page);
 
         statusTitle.setTextColor(s[M3.ON_SURFACE]);
         statusBody.setTextColor(s[M3.ON_SURFACE_VARIANT]);
@@ -251,7 +253,7 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         tonalButton(showLog, s);
         tonalButton(statusSettings, s);
 
-        applySystemBars(surface);
+        applySystemBars(page);
     }
 
     private static String hex(int c) {
@@ -261,7 +263,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
 
 
 
-    /** 状态栏/导航栏透明，图标颜色按背景深浅翻。 */
+    /**
+     * 只管图标明暗：系统栏本身透明，颜色由网页 --bg 透过 WebView 决定。
+     * 网页主题变化时 WebLayout 会回调 setWebThemeColor 更新这里的明暗。
+     */
     private void applySystemBars(int pageColor) {
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
@@ -274,6 +279,55 @@ public class MainActivity extends Activity implements MenuSheet.Host {
             flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
         getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
+
+    /** JS 桥：网页主题（--bg 实际取色）变化时，同步壳背景 + 状态栏/导航栏图标明暗。 */
+    private void applyWebThemeIcons(String cssColor) {
+        int color = parseCssColor(cssColor);
+        if (color == 0) {
+            return;
+        }
+        webThemeColor = color;
+        // 让 WebView 背后的壳与网页同色：滚动回弹/ overscroll 时不会露出异色边。
+        findViewById(R.id.root).setBackgroundColor(color);
+        if (webCard != null) {
+            webCard.setBackgroundColor(color);
+        }
+        overlay.setBackgroundColor(color);
+        applySystemBars(color);
+    }
+
+    /** 网页最近一次上报的 --bg；主题切换/onResume 都用它，避免状态栏跳回壳底色。 */
+    private int webThemeColor = 0;
+
+    /** 解析 #rgb / #rrggbb / rgb(r,g,b)，失败返回 0（不改变图标）。 */
+    private static int parseCssColor(String s) {
+        if (s == null) {
+            return 0;
+        }
+        s = s.trim();
+        try {
+            if (s.startsWith("#")) {
+                String h = s.substring(1);
+                if (h.length() == 3) {
+                    h = "" + h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1)
+                            + h.charAt(2) + h.charAt(2);
+                }
+                return h.length() == 6
+                        ? Color.rgb(Integer.parseInt(h.substring(0, 2), 16),
+                                    Integer.parseInt(h.substring(2, 4), 16),
+                                    Integer.parseInt(h.substring(4, 6), 16)) : 0;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)")
+                    .matcher(s);
+            if (m.find()) {
+                return Color.rgb(Integer.parseInt(m.group(1)),
+                                 Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
     }
 
 
@@ -462,6 +516,38 @@ public class MainActivity extends Activity implements MenuSheet.Host {
                     @Override
                     public void run() {
                         openE2SciLoginFromWeb();
+                    }
+                });
+            }
+
+            /** 网页 --bg 取色变化 → 翻转系统栏图标明暗（内部页才可，和其他桥一样）。 */
+            @android.webkit.JavascriptInterface
+            public void setWebThemeColor(final String cssColor) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (lastInternal) {
+                            applyWebThemeIcons(cssColor);
+                        }
+                    }
+                });
+            }
+
+            /** 网页是否自带 env(safe-area-inset-*) 安全区：是就不重复留白。 */
+            @android.webkit.JavascriptInterface
+            public void setWebHandlesSafeArea(final boolean handles) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!lastInternal || webCard == null) {
+                            return;
+                        }
+                        if (handles) {
+                            webCard.setPadding(0, 0, 0, 0);
+                        } else {
+                            webCard.setPadding(0, barHeight("status_bar_height"),
+                                    0, barHeight("navigation_bar_height"));
+                        }
                     }
                 });
             }
@@ -700,8 +786,9 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         });
 
         web.setPadding(0, 0, 0, 0);
-        web.setScrollBarStyle(WebView.SCROLLBARS_OUTSIDE_OVERLAY);
-        web.setVerticalScrollBarEnabled(true);
+        // 只隐藏滚动条，不禁用网页及其嵌套列表的滚动。重建 WebView 也会执行。
+        web.setVerticalScrollBarEnabled(false);
+        web.setHorizontalScrollBarEnabled(false);
         WebView.setWebContentsDebuggingEnabled(true); // adb forward tcp:9222 tcp:9222, then chrome://inspect
 
         if (saved != null && saved.containsKey("magpie_web_state")) {
@@ -842,25 +929,13 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         return port == GatewayService.webPort(this) || port == GatewayService.gatewayPort(this);
     }
 
-    /** 在网页左上角 logo 右侧注入「原生菜单」按钮（单击弹原生菜单；幂等）。 */
+    /** logo 区域的透明菜单入口与视口修复；只注入内部页，不改变网页业务逻辑。 */
     private void injectNativeMenuButton() {
-        if (web == null) {
+        if (web == null || !lastInternal || !isInternal(web.getUrl())) {
             return;
         }
-        String js = "(function(){if(document.getElementById('magpie-native-menu-btn'))return;"
-                + "var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;"
-                + "var b=document.createElement('div');b.id='magpie-native-menu-btn';b.textContent='\u539f\u751f\u83dc\u5355';"
-                + "b.style.cssText=['position:fixed','top:6px','left:72px','z-index:2147483647',"
-                + "'padding:5px 10px','border-radius:999px',"
-                + "'background:'+(d?'rgba(125,211,192,0.16)':'rgba(52,152,219,0.14)'),"
-                + "'color:'+(d?'#7DD3C0':'#2b7cb8'),"
-                + "'font-size:12px','font-weight:600','line-height:1.4',"
-                + "'border:1px solid '+(d?'rgba(125,211,192,0.45)':'rgba(52,152,219,0.35)'),"
-                + "'font-family:-apple-system,system-ui,sans-serif','cursor:pointer','user-select:none','-webkit-tap-highlight-color:transparent'].join(';');"
-                + "b.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();try{MagpieAndroid.openNativeMenu();}catch(_){ }});"
-                + "document.body.appendChild(b);})();";
         try {
-            web.evaluateJavascript(js, null);
+            web.evaluateJavascript(WebLayout.script(), null);
         } catch (Throwable ignored) {
         }
     }
