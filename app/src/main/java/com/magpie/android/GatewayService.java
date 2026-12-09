@@ -81,6 +81,8 @@ public class GatewayService extends Service {
     private static String bootError = "";
     /** 检测到的端口冲突（0 = 没冲突）。只用于提示，不改端口。 */
     static volatile int portConflict = 0;
+    /** 端口占用者的显示名（空 = 我们自己的残留 或 未知）。 */
+    static volatile String portConflictOwner = "";
     private static final StringBuilder tail = new StringBuilder();
 
     private static volatile PowerManager.WakeLock wakeLock;
@@ -220,6 +222,14 @@ public class GatewayService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel(this);
+        // 静音音频保活（用户开启时才起；默认关）
+        try {
+            if (Prefs.silentAudio(this)) {
+                SilentAudio.start(this);
+            }
+        } catch (Throwable t) {
+            appendLog("静音音频保活启动失败：" + t);
+        }
     }
 
     @Override
@@ -242,11 +252,8 @@ public class GatewayService extends Service {
                 postState(this, ST_RUNNING);
                 return START_STICKY;
             }
-            // 端口已经在监听 = 内核确实在跑（可能是上一个实例的进程，或服务被系统重建但内核还在）。
-            // 别再起第二个（会抢 3425 又退出），直接把通知端正。
-            if (st == ST_RUNNING) {
-                return START_STICKY;
-            }
+            // 注意：不再根据 st==ST_RUNNING 早退——st 可能被错误的判断弄脏；
+            // 真正「已在运行」的判断交给后台 boot() 里的 gatewayIsOurs()，这里只靠 starting 防重入。
             if (starting) {
                 return START_STICKY;
             }
@@ -300,14 +307,44 @@ public class GatewayService extends Service {
             // 后台线程里先探端口：服务被系统重建但旧内核还在监听时，跳过重复启动并把通知端正
             // （这是「不在主线程 portOpen」的替代，见 #41）。
             if (portOpen(Prefs.browserHost(this), webPort(this))) {
-                synchronized (LOCK) {
-                    ready = true;
-                    starting = false;
+                // 端口开着≠是我们的网关：用我们的 key 打一次 /api/state 才能确认
+                if (gatewayIsOurs(this, webPort(this))) {
+                    synchronized (LOCK) {
+                        ready = true;
+                        starting = false;
+                    }
+                    postState(this, ST_RUNNING);
+                    portConflict = 0;
+                    portConflictOwner = "";
+                    appendLog("网关已在运行（确认是我们的），跳过重复启动");
+                    TimezoneFix.ensureAsync(this);
+                    return;
                 }
-                postState(this, ST_RUNNING);
-                appendLog("网关已在运行，跳过重复启动");
-                TimezoneFix.ensureAsync(this);
-                return;
+                // 端口开着但不是我们的 key —— 区分是我们自己的残留还是别的 App
+                int ownerUid = listeningUid(webPort(this));
+                if (ownerUid == android.os.Process.myUid()) {
+                    // 我们自己的残留（升级前旧进程/旧 key）→ 自动清理，用户无感
+                    appendLog("端口 " + webPort(this) + " 被上次残留的 magpie 进程占用，自动清理");
+                    int n = killStaleMagpie(this);
+                    appendLog("已清理 " + n + " 个残留进程，等待端口释放");
+                    for (int i = 0; i < 20 && portBusy(webPort(this)); i++) {
+                        try {
+                            Thread.sleep(150);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    portConflict = portBusy(webPort(this)) ? webPort(this) : 0;
+                    portConflictOwner = "";
+                } else {
+                    // 别人的 App 占着 → 杀不掉，但告诉用户是谁
+                    portConflict = webPort(this);
+                    portConflictOwner = appNameForUid(this, ownerUid);
+                    appendLog("端口 " + webPort(this) + " 被其他应用占用："
+                            + (portConflictOwner.isEmpty() ? "未知" : portConflictOwner)
+                            + "（uid=" + ownerUid + "）");
+                }
             }
             patchPlugins(this);
             File bin = ensureBinary(this);
@@ -441,6 +478,8 @@ public class GatewayService extends Service {
         env.put("PATH", bin.getParentFile().getAbsolutePath() + ":" + safePath());
         env.put("MAGPIE_ADDR", gwHost + ":" + gwPort);
         env.put("MAGPIE_WEB_KEY", Prefs.webKey(ctx));
+        appendLog("webkey 就绪：" + fp(Prefs.webKey(ctx))
+                + "（已固定=" + Prefs.isWebKeyLocked(ctx) + "）");
         env.put("MAGPIE_UPDATE_FEED", Prefs.updateFeed(ctx));
         env.put("MAGPIE_TRUST_PROXY", "");
         if (proxyUrl.length() > 0) {
@@ -524,6 +563,15 @@ public class GatewayService extends Service {
         return p == null ? "/system/bin:/system/xbin:/vendor/bin" : p;
     }
 
+    /** 从 magpie 启动横幅里抓真实 web key：● magpie web on http://127.0.0.1:3430/?k=&lt;32hex&gt; */
+    private static final java.util.regex.Pattern KEY_LINE =
+            java.util.regex.Pattern.compile("magpie web on\\s+http://[^\\s]*[?&]k=([0-9a-fA-F]{32})");
+
+    /** 只打前 8 位，别把完整 key 写进日志。 */
+    private static String fp(String k) {
+        return (k == null || k.length() < 8) ? "?" : k.substring(0, 8) + "…";
+    }
+
     /** Reads magpie's own output into the log ring and Logcat, then waits. */
     private void pumpLog(Context ctx, Process p) {
         try (BufferedReader r = new BufferedReader(
@@ -535,10 +583,39 @@ public class GatewayService extends Service {
                 ensureWakeLockForActivity(ctx);
                 appendLog(line);
                 Log.i(TAG, line);
+                syncKeyFromLine(ctx, line); // magpie 启动横幅带真实 key：抓到就对齐本地
             }
         } catch (Exception ignored) {
         }
         appendLog("— magpie 的输出结束 —");
+    }
+
+    /** magpie 启动横幅带真实 key：抓到就对齐本地，避免 key 不同步导致全站 401。 */
+    private void syncKeyFromLine(Context ctx, String line) {
+        try {
+            if (line == null || line.indexOf("magpie web on") < 0) {
+                return;
+            }
+            java.util.regex.Matcher m = KEY_LINE.matcher(line);
+            if (!m.find()) {
+                return;
+            }
+            String real = m.group(1);
+            String local = Prefs.webKey(ctx);
+            if (real.equalsIgnoreCase(local)) {
+                appendLog("webkey 校验通过：" + fp(real));
+                return;
+            }
+            Prefs.setWebKey(ctx, real);
+            appendLog("检测到 magpie 实际 key 与本地不一致，已自动对齐：" + fp(local) + " → " + fp(real));
+            // 让 WebView 自动重载（复用 401 自愈那套：MainActivity.onResume 看 webHealAt）
+            MagpieApi.webHealAt = System.currentTimeMillis();
+            // 既然拿到了我们的 key，说明网关是我们自己的 → 清端口冲突误报
+            portConflict = 0;
+            portConflictOwner = "";
+        } catch (Throwable t) {
+            appendLog("解析 magpie key 失败：" + t);
+        }
     }
 
     /** Waits for the gateway to answer, then for it to go away. */
@@ -555,6 +632,7 @@ public class GatewayService extends Service {
                 if (portConflict != 0) {
                     if (gatewayIsOurs(ctx, webPort)) {
                         portConflict = 0;
+                        portConflictOwner = "";
                         appendLog("端口冲突误报已清除（确认是我们自己的网关）");
                     } else {
                         appendLog("端口 " + portConflict
@@ -659,7 +737,7 @@ public class GatewayService extends Service {
         rt.start();
     }
 
-    /** 结束当前 magpie 进程，等它真的退出（最多 5s），不行就强行结束。 */
+    /** 结束当前 magpie 进程，等它真的退出（最多 5s），不行就强行结束（destroForcibly 后二次确认）。 */
     private void killProcess() {
         Process p;
         synchronized (LOCK) {
@@ -675,12 +753,42 @@ public class GatewayService extends Service {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            // 二次确认：destroyForcibly 之后还活着（Android 17 上可能出现），按 pid 强杀
+            if (p.isAlive()) {
+                int pid = pidOf(p);
+                appendLog("旧内核进程仍在（pid=" + pid + "），强制 SIGKILL");
+                if (pid > 0) {
+                    try {
+                        android.os.Process.killProcess(pid);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        android.os.Process.sendSignal(pid, 9);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
         }
         synchronized (LOCK) {
             process = null;
             ready = false;
         }
         LocalProxy.stop();
+    }
+
+    /** 反射拿 java.lang.Process 的 pid（Android 没有公开 API）。拿不到返回 -1。 */
+    private static int pidOf(Process p) {
+        try {
+            java.lang.reflect.Field f = p.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            return (Integer) f.get(p);
+        } catch (Throwable t) {
+            return -1;
+        }
     }
 
     /** 等旧进程把 3425/3430 放开，别让新进程 bind 失败。 */
@@ -721,6 +829,7 @@ public class GatewayService extends Service {
         }
         DiagServer.stop();
         LocalProxy.stop();
+        SilentAudio.stop(this);
         stopWakeSleeper(this);
         releaseWakeLock();
     }
@@ -1029,6 +1138,131 @@ public class GatewayService extends Service {
                 }
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    /**
+     * 谁在 listen 这个端口？返回 uid；查不到返回 -1。
+     * 解析 /proc/net/tcp 与 /proc/net/tcp6（st=0A LISTEN，第 8 列是 uid）。
+     */
+    static int listeningUid(int port) {
+        String hexPort = String.format("%04X", port);
+        for (String f : new String[]{"/proc/net/tcp", "/proc/net/tcp6"}) {
+            java.io.BufferedReader r = null;
+            try {
+                r = new java.io.BufferedReader(new java.io.FileReader(f));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String[] t = line.trim().split("\\s+");
+                    if (t.length < 8) {
+                        continue;
+                    }
+                    if (!"0A".equals(t[3])) {
+                        continue; // LISTEN
+                    }
+                    String local = t[1]; // 0100007F:0D61
+                    int c = local.lastIndexOf(':');
+                    if (c < 0) {
+                        continue;
+                    }
+                    if (!hexPort.equalsIgnoreCase(local.substring(c + 1))) {
+                        continue;
+                    }
+                    try {
+                        return Integer.parseInt(t[7]);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try {
+                    if (r != null) {
+                        r.close();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 我们自己的 magpie 可执行文件绝对路径（唯一标识，别的 App 不会有这个路径）。 */
+    private static String ourMagpiePath(Context ctx) {
+        return binary(ctx).getAbsolutePath();
+    }
+
+    /**
+     * 杀掉所有 cmdline 指向我们 magpie 二进制的进程（同 uid 才有权限，hidepid=2 下也只看得见同 uid）。
+     * 返回杀掉的个数。调用方必须已确认「端口监听者是我们自己」。
+     */
+    static int killStaleMagpie(Context ctx) {
+        int killed = 0;
+        String bin = ourMagpiePath(ctx);
+        File[] all = new File("/proc").listFiles();
+        if (all == null) {
+            return 0;
+        }
+        int myPid = android.os.Process.myPid();
+        for (File d : all) {
+            String n = d.getName();
+            if (n.isEmpty() || !Character.isDigit(n.charAt(0))) {
+                continue;
+            }
+            int pid;
+            try {
+                pid = Integer.parseInt(n);
+            } catch (Exception e) {
+                continue;
+            }
+            if (pid == myPid) {
+                continue;
+            }
+            String cmd;
+            try {
+                byte[] b = new byte[512];
+                java.io.FileInputStream in = new java.io.FileInputStream(new File(d, "cmdline"));
+                int len = in.read(b);
+                in.close();
+                if (len <= 0) {
+                    continue;
+                }
+                cmd = new String(b, 0, len, "UTF-8").replace('\0', ' ').trim();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (!cmd.contains(bin)) {
+                continue; // 只杀 cmdline 含我们自己 magpie 路径的，绝不碰别人
+            }
+            appendLog("清理残留 magpie 进程 pid=" + pid);
+            try {
+                android.os.Process.killProcess(pid);
+                killed++;
+            } catch (Throwable ignored) {
+            }
+            try {
+                android.os.Process.sendSignal(pid, 9);
+            } catch (Throwable ignored) {
+            }
+        }
+        return killed;
+    }
+
+    /** uid → 应用显示名；查不到返回 ""。getPackagesForUid 是公开 API，不需要权限。 */
+    static String appNameForUid(Context ctx, int uid) {
+        if (uid <= 0) {
+            return "";
+        }
+        try {
+            String[] pkgs = ctx.getPackageManager().getPackagesForUid(uid);
+            if (pkgs == null || pkgs.length == 0) {
+                return "";
+            }
+            android.content.pm.ApplicationInfo ai =
+                    ctx.getPackageManager().getApplicationInfo(pkgs[0], 0);
+            CharSequence label = ctx.getPackageManager().getApplicationLabel(ai);
+            return label == null ? pkgs[0] : label.toString();
+        } catch (Throwable t) {
+            return "";
         }
     }
 

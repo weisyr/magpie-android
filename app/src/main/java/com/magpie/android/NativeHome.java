@@ -1057,10 +1057,20 @@ public class NativeHome extends Activity {
         clp.setMargins(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(6));
         card.setLayoutParams(clp);
 
-        TextView title = ui.text("⚠ 端口 " + port + " 被其他程序占用", 13, M3.ON_ERROR_CONTAINER, true);
+        String owner = GatewayService.portConflictOwner;
+        String titleText;
+        String bodyText;
+        if (owner == null || owner.isEmpty()) {
+            // 我们自己的残留（一般已被自动清理；到这里说明清理失败）或未知
+            titleText = "⚠ 端口 " + port + " 被占用";
+            bodyText = "上次运行的 magpie 进程还没退出。请点「重启网关」或重启手机。";
+        } else {
+            titleText = "⚠ 端口 " + port + " 被「" + owner + "」占用";
+            bodyText = "请先关闭「" + owner + "」，或在设置里换一个端口。";
+        }
+        TextView title = ui.text(titleText, 13, M3.ON_ERROR_CONTAINER, true);
         card.addView(title);
-        TextView body = ui.text("可能是另一款 magpie 类应用正在运行。请先关闭它，或在设置里换一个端口。",
-                11.5f, M3.ON_ERROR_CONTAINER, false);
+        TextView body = ui.text(bodyText, 11.5f, M3.ON_ERROR_CONTAINER, false);
         body.setLineSpacing(ui.dp(2), 1f);
         body.setLayoutParams(ui.matchWrap(4));
         card.addView(body);

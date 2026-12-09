@@ -33,6 +33,9 @@ final class MagpieApi {
     /** 401 自愈防抖：30 秒内最多自愈一次，避免多页面并发触发连环重启。 */
     private static final java.util.concurrent.atomic.AtomicLong lastHealAt =
             new java.util.concurrent.atomic.AtomicLong(0);
+    /** 连续自愈失败计数：连续 2 次就长退避 5 分钟，避免无限重启。 */
+    private static final java.util.concurrent.atomic.AtomicInteger healFails =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     /** 自愈成功的时间戳；MainActivity 看到它变化就重新加载 WebView（让 ?k= 用上新 key）。 */
     public static volatile long webHealAt;
 
@@ -258,6 +261,10 @@ final class MagpieApi {
         if (r.code != 401) {
             return r;
         }
+        // 端口被别人占着 → 重启自己的网关不可能成功，别再自愈循环
+        if (GatewayService.portConflict != 0) {
+            return r;
+        }
         if (!claimHeal()) {
             return r; // 30 秒防抖内：不再自愈，原结果返回
         }
@@ -295,12 +302,24 @@ final class MagpieApi {
                 if (probe.code == 200) {
                     GatewayService.appendLog("密钥自愈完成");
                     webHealAt = System.currentTimeMillis();
+                    healFails.set(0);
                     return true;
                 }
             }
             GatewayService.appendLog("密钥自愈超时（15 秒）");
         } catch (Throwable t) {
             GatewayService.appendLog("密钥自愈失败：" + t);
+        }
+        try {
+            String lk = Prefs.webKey(ctx);
+            GatewayService.appendLog("密钥自愈失败，本地 key="
+                    + (lk != null && lk.length() >= 8 ? lk.substring(0, 8) + "…" : "?"));
+        } catch (Throwable ignored) {
+        }
+        // 连续失败 2 次 → 长退避 5 分钟，避免无限重启循环
+        if (healFails.incrementAndGet() >= 2) {
+            lastHealAt.set(System.currentTimeMillis() + 5 * 60_000L);
+            GatewayService.appendLog("密钥自愈连续失败 2 次，暂停 5 分钟再试");
         }
         return false;
     }
@@ -323,7 +342,7 @@ final class MagpieApi {
 
     static Result post(Context ctx, String path, String json, int readMs) {
         Result r = req(ctx, "POST", path, json, CONNECT_MS, readMs);
-        if (r.code == 401 && claimHeal()) {
+        if (r.code == 401 && GatewayService.portConflict == 0 && claimHeal()) {
             final Context app = ctx.getApplicationContext();
             if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                 new Thread(() -> heal(app), "magpie-key-heal").start();
