@@ -30,7 +30,7 @@ public final class ShellUpdater {
     private static final String TAG = "MagpieShellUpdater";
 
     /** 开源仓库 owner。 */
-    private static final String OWNER = "yqing004-boop";
+    private static final String OWNER = "weisyr";
 
     /** 开源仓库名。 */
     private static final String REPO = "magpie-android";
@@ -71,7 +71,7 @@ public final class ShellUpdater {
 
     /** 测镜像用的固定样例 asset（1.8.52 壳子包，真实存在即可，只为连通性探测）。 */
     static final String SAMPLE_ASSET_URL =
-            "https://github.com/yqing004-boop/magpie-android/releases/download/v1.8.52/"
+            "https://github.com/weisyr/magpie-android/releases/download/v1.8.52/"
                     + "magpie-android-1.8.52-shell.apk";
 
     /** 给 UI 的自定义镜像输入提示。 */

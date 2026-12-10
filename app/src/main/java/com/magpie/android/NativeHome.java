@@ -1322,21 +1322,21 @@ public class NativeHome extends Activity {
 
     void runMenuAction(int group, int index, String title) {
         switch (group) {
-            case 0: // 控制台：赞赏 / 控制后台 / 界面主题 / 错误诊断 / AI 排查端口
+            case 0: // 控制台：控制后台 / 界面主题 / 错误诊断 / AI 排查端口 / 布局字号
                 switch (index) {
                     case 0:
-                        showDonate();
-                        break;
-                    case 1:
                         openWebUi();
                         break;
-                    case 2:
+                    case 1:
                         ThemeSheet.show(this, ui);
                         break;
-                    case 3:
+                    case 2:
                         confirmAndDiagnose();
                         break;
-                    case 5:
+                    case 3:
+                        showDiagPort();
+                        break;
+                    case 4:
                         LayoutScaleSheet.show(this, ui);
                         break;
                     default:
@@ -1882,112 +1882,6 @@ public class NativeHome extends Activity {
     // ==================================================================
 
     /**
-     * 赞赏作者：微信赞赏码 + 支付宝收款码，两张图纵向排列。
-     *
-     * <p>纯属自愿，不构成任何服务承诺。magpie 本体由 yetone 开发，
-     * 本项目只是非官方 Android 移植。
-     */
-    private void showDonate() {
-        LinearLayout box = ui.column();
-        int pad = ui.dp(18);
-        box.setPadding(pad, ui.dp(6), pad, ui.dp(10));
-
-        TextView tip = ui.text("如果这个移植对你有用，可以请我喝杯咖啡。\n"
-                        + "赞赏纯属自愿，不构成任何服务承诺；magpie 本体由 yetone 开发，"
-                        + "本项目只是非官方 Android 移植。",
-                12, M3.ON_SURFACE_VARIANT, false);
-        tip.setLineSpacing(ui.dp(2), 1f);
-        tip.setLayoutParams(ui.matchWrap(8));
-        box.addView(tip);
-
-        // 支付宝一键跳转：收款码的二维码内容就是一个 https 链接，
-        // 点按钮直接拉起支付宝到付款页，不用扫码
-        TextView alipayBtn = ui.pill("用支付宝赞赏（不用扫码）",
-                M3.PRIMARY_CONTAINER, M3.ON_PRIMARY_CONTAINER);
-        alipayBtn.setPadding(ui.dp(18), ui.dp(11), ui.dp(18), ui.dp(11));
-        alipayBtn.setLayoutParams(ui.matchWrap(10));
-        alipayBtn.setOnClickListener(v -> openAlipayDonate());
-        box.addView(alipayBtn);
-
-        // 微信赞赏码
-        box.addView(ui.text("微信", 13, M3.ON_SURFACE, true));
-        android.widget.ImageView wx = new android.widget.ImageView(this);
-        wx.setImageResource(R.drawable.donate_wechat);
-        wx.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        wx.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(260));
-        wlp.topMargin = ui.dp(6);
-        wlp.bottomMargin = ui.dp(14);
-        box.addView(wx, wlp);
-        wx.setOnClickListener(v -> zoomDonate(R.drawable.donate_wechat, "微信赞赏码"));
-
-        // 支付宝收款码
-        box.addView(ui.text("支付宝", 13, M3.ON_SURFACE, true));
-        android.widget.ImageView ali = new android.widget.ImageView(this);
-        ali.setImageResource(R.drawable.donate_alipay);
-        ali.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        ali.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(260));
-        alp.topMargin = ui.dp(6);
-        box.addView(ali, alp);
-        ali.setOnClickListener(v -> zoomDonate(R.drawable.donate_alipay, "支付宝收款码"));
-
-        TextView hint = ui.text("点图片可放大，长按保存或直接扫码", 11,
-                M3.ON_SURFACE_VARIANT, false);
-        hint.setLayoutParams(ui.matchWrap(8));
-        box.addView(hint);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.addView(box);
-
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("赞赏作者")
-                .setView(scroll)
-                .setPositiveButton("关闭", null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
-    }
-
-    /** 支付宝收款码解出的 URL：点开直接跳支付宝付款页。 */
-    private static final String ALIPAY_DONATE_URL = "https://qr.alipay.com/fkx14569btoofplf4ketx74";
-
-    /** 一键跳支付宝赞赏：ACTION_VIEW 打开收款链接；没装支付宝则提示。 */
-    private void openAlipayDonate() {
-        try {
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(ALIPAY_DONATE_URL));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Exception e) {
-            // 没装支付宝/浏览器：退回复制链接
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("magpie", ALIPAY_DONATE_URL));
-            }
-            toast("打不开支付宝，链接已复制：" + ALIPAY_DONATE_URL);
-        }
-    }
-
-    /** 点赞赏码放大看，方便对方扫码。 */
-    private void zoomDonate(int resId, String title) {
-        android.widget.ImageView iv = new android.widget.ImageView(this);
-        iv.setImageResource(resId);
-        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        iv.setAdjustViewBounds(true);
-        iv.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(iv)
-                .setPositiveButton("关闭", null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
-    }
-
-    /**
      * 先弹确认（耗时 + 隐私脱敏说明），确认后带百分比进度条收集，
      * 完成后弹三选项（取消 / 保存本地 / 发送至作者邮箱）。
      */
@@ -2368,12 +2262,18 @@ public class NativeHome extends Activity {
                 "https://github.com/yetone/magpie"));
 
         // ---- 外壳：这个壳自己的仓库（用户要的那条）----
-        box.addView(linkRow("本外壳源码", "github.com/yqing004-boop/magpie-android",
-                "https://github.com/yqing004-boop/magpie-android"));
+        box.addView(linkRow("本外壳源码", "github.com/weisyr/magpie-android",
+                "https://github.com/weisyr/magpie-android"));
 
         // ---- 作者（酷安，可点）----
         box.addView(linkRow("APK 移植制作者", "酷安 @图图没耳朵",
                 "https://www.coolapk.com/u/1642567"));
+
+        // ---- 分支说明：这不是上游官方包 ----
+        TextView branchNote = ui.text("此版本为分支修改版",
+                11.5f, M3.ON_SURFACE_VARIANT, false);
+        branchNote.setLayoutParams(ui.matchWrap(8));
+        box.addView(branchNote);
 
         // ---- 交流群（QQ 群，可点加入）----
         box.addView(linkRow("交流群", "QQ 群：magpie手机移植版（1053848850）",
@@ -2384,10 +2284,7 @@ public class NativeHome extends Activity {
         lic.setLayoutParams(ui.matchWrap(14));
         box.addView(lic);
 
-        TextView note = ui.text("非官方移植，与 yetone 无关。\n"
-                        + "四页界面由外壳直接调本机 magpie 的 HTTP 接口绘制；"
-                        + "插件安装、隐私脱敏、同步备份等深度功能在「⋮ → 打开控制后台」的网页里。\n"
-                        + "所有数据都来自本机 127.0.0.1，不出手机。",
+        TextView note = ui.text("非官方移植，与 yetone 无关。",
                 11.5f, M3.ON_SURFACE_VARIANT, false);
         note.setLayoutParams(ui.matchWrap(8));
         note.setLineSpacing(ui.dp(2), 1f);

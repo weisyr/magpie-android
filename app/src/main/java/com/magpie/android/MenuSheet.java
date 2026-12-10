@@ -27,8 +27,7 @@ public final class MenuSheet {
         // 第一组就是「打开控制后台」——最常用的一条，压在最上面，不用翻。
         final String[] groups = {"控制台", "网关", "插件", "更新", "其他"};
         final String[][] titles = {
-                {"赞赏作者", "打开控制后台", "界面主题", "错误诊断", "AI 排查端口",
-                        "布局/字体大小"},
+                {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志", "复制网关地址",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
                         "设备兼容性", "自定义顶栏"},
@@ -37,8 +36,7 @@ public final class MenuSheet {
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
         };
         final String[][] subs = {
-                {"微信赞赏码 + 支付宝收款码；纯属自愿，不构成任何服务承诺",
-                        "magpie 自己的完整网页界面：插件、脱敏、同步备份都在这里",
+                {"magpie 自己的完整网页界面：插件、脱敏、同步备份都在这里",
                         "原版 / 玻璃 / 仪器 / 墨 / 天光 五套观感，选完立刻生效",
                         "收集全局现场：日志、插件加载错误、流量归属、外部连接、进程资源，发作者排查",
                         "本机开一个诊断端口，手机上的 AI 软件或电脑都能直接连上来查",
@@ -67,8 +65,8 @@ public final class MenuSheet {
                         "看一遍怎么用：长按图标自定义顶栏、打开控制后台"},
         };
         final int[][] icons = {
-                // 控制台：赞赏 / 控制后台 / 界面主题 / 错误诊断 / AI 排查端口
-                {R.drawable.ic_hand_heart, R.drawable.ic_monitor_cog,
+                // 控制台：控制后台 / 界面主题 / 错误诊断 / AI 排查端口 / 布局字号
+                {R.drawable.ic_monitor_cog,
                         R.drawable.ic_layout_dashboard, R.drawable.ic_stethoscope,
                         R.drawable.ic_bot, R.drawable.ic_layout_dashboard},
                 // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / 复制地址 / 安装 Antigravity CLI / 固定K / 隐藏 / 兼容 / 顶栏
@@ -121,13 +119,6 @@ public final class MenuSheet {
         TextView title = ui.text("菜单", 21, M3.ON_SURFACE, true);
         title.setPadding(ui.dp(4), 0, 0, ui.dp(4));
         root.addView(title);
-
-        TextView sub = ui.text("网关 " + Prefs.browserHost(act) + ":"
-                        + GatewayService.gatewayPort(act) + " · 网页 "
-                        + GatewayService.webPort(act),
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        sub.setPadding(ui.dp(4), 0, 0, ui.dp(10));
-        root.addView(sub);
 
         ScrollView scroll = new ScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
