@@ -192,7 +192,7 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         // 界面至少是正确的（只是底部可能多留一点），不会压到系统条下面。
         int sbf = barHeight("status_bar_height");
         int navf = barHeight("navigation_bar_height");
-        target.setPadding(0, sbf, 0, navf);
+        target.setPadding(0, webHandlesSafeArea ? 0 : sbf, 0, webHandlesSafeArea ? 0 : navf);
         if (overlay != null) {
             overlay.setPadding(0, sbf, 0, navf);
         }
@@ -246,7 +246,13 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         android.util.Log.i("MagpieInsets",
                 "insets t=" + r[0] + " b=" + r[3] + " | env t=" + envTopCss + " b=" + envBottomCss
                         + " | pad t=" + top + " b=" + bottom);
-        webCard.setPadding(r[1], top, r[2], bottom);
+        // 网页自己用 env() 处理安全区时（PR #4 协议），壳不再叠加 padding，
+        // 否则就是「网页留一份 + 壳留一份」的双份留白。
+        if (webHandlesSafeArea) {
+            webCard.setPadding(0, 0, 0, 0);
+        } else {
+            webCard.setPadding(r[1], top, r[2], bottom);
+        }
         if (overlay != null) {
             overlay.setPadding(r[1], r[0], r[2], r[3]);   // 错误页不认 env，用全额
         }
@@ -364,6 +370,8 @@ public class MainActivity extends Activity implements MenuSheet.Host {
      * 用户看到的「底栏离导航条太远」正是这么来的。
      */
     private float envTopCss = -1f;
+    /** 网页是否自己处理安全区（true = 壳不再补 padding，避免双份留白）。 */
+    private volatile boolean webHandlesSafeArea = true;
     private float envBottomCss = -1f;
 
     /**
@@ -683,6 +691,29 @@ public class MainActivity extends Activity implements MenuSheet.Host {
                 });
             }
 
+            /**
+             * 网页是否自己用 env(safe-area-inset-*) 留好了安全区（PR #4 协议）。
+             * true = 网页负责，壳不加 padding；false/未上报 = 壳按系统栏高度补。
+             */
+            @android.webkit.JavascriptInterface
+            public void setWebHandlesSafeArea(final boolean handles) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!lastInternal || webCard == null) {
+                            return;
+                        }
+                        webHandlesSafeArea = handles;
+                        if (!handles) {
+                            webCard.setPadding(0, barHeight("status_bar_height"),
+                                    0, barHeight("navigation_bar_height"));
+                        } else {
+                            webCard.setPadding(0, 0, 0, 0);
+                        }
+                    }
+                });
+            }
+
             @android.webkit.JavascriptInterface
             public void setWebThemeColor(final String cssColor) {
                 runOnUiThread(new Runnable() {
@@ -785,8 +816,8 @@ public class MainActivity extends Activity implements MenuSheet.Host {
                 if (isInternal(url)) {
                     loaded = true;
                     lastInternal = true;
+                    // 完整用 PR #4 的方案：一个 WebLayout 脚本搞定全部网页改造。
                     injectNativeMenuButton();
-                    injectAndroidCss();
                     // 记住控制后台最后停留的完整地址（含 ?k=），供菜单「复制上次网页地址」用
                     try {
                         Prefs.setLastWebUrl(MainActivity.this,
@@ -1074,116 +1105,16 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         return port == GatewayService.webPort(this) || port == GatewayService.gatewayPort(this);
     }
 
-    /** 在网页左上角 logo 右侧注入「原生菜单」按钮（单击弹原生菜单；幂等）。 */
-    private void injectNativeMenuButton() {
-        if (web == null) {
-            return;
-        }
-        String js = "(function(){if(document.getElementById('magpie-native-menu-btn'))return;"
-                + "var b=document.createElement('button');b.id='magpie-native-menu-btn';b.type='button';"
-                + "b.className='icon';"
-                + "b.title='原生菜单';b.setAttribute('aria-label','原生菜单');"
-                + "b.innerHTML='<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" aria-hidden=\"true\">'"
-                + "+'<path d=\"M2.75 7.2 8 2.75l5.25 4.45V13a.75.75 0 0 1-.75.75H3.5a.75.75 0 0 1-.75-.75Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>'"
-                + "+'<path d=\"M6.25 13.75v-4h3.5v4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>'"
-                + "+'</svg>';"
-                + "b.style.cssText=['position:absolute','left:100%','top:50%','transform:translateY(-50%)',"
-                + "'margin-left:2px','width:26px','height:26px','border-radius:7px',"
-                + "'background:rgba(128,128,128,0.12)','z-index:2147483647','--wails-draggable:no-drag'].join(';');"
-                + "b.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();try{MagpieAndroid.openNativeMenu();}catch(_){ }});"
-                + "var brand=document.querySelector('header.top .brand');"
-                + "if(brand){brand.style.position='relative';brand.appendChild(b);return;}"
-                + "b.style.cssText+='position:fixed;top:8px;right:12px;';"
-                + "document.body.appendChild(b);})();";
-        try {
-            web.evaluateJavascript(js, null);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 去多余空白 + 防 magpie 文字被更新按钮压扁（flex-shrink:0）。 */
-    private void injectAndroidCss() {
-        if (web == null) {
-            return;
-        }
-        String js = "(function(){"
-                + "if(document.getElementById('magpie-android-css'))return;"
-                + "var st=document.createElement('style');"
-                + "st.id='magpie-android-css';"
-                + "st.textContent=''"
-                // 这条以前是给「顶部大块空白」打的补丁，把 .top 的 padding-top 压成 4px。
-                // 现在壳按「insets − 网页 env」补偿，网页自己那份 padding 必须留着，
-                // 再压成 4px 就会把 header 顶进状态栏（用户实测 12:14 和 magpie 重叠）。
-                + "+'body.web .top .brand{flex-shrink:0 !important;}'"
-                + "+'body.web .top .actions{flex-shrink:0 !important;}'"
-                // 隐藏 DOM 层滚动条（Java 侧 setVerticalScrollBarEnabled 只管 WebView 自身那一层，
-                // .view / 代码块这些嵌套滚动容器要靠 CSS）。滚动本身完全保留。
-                + "+'html,html *{scrollbar-width:none !important;}'"
-                + "+'html::-webkit-scrollbar,html *::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}'"
-                // 左右对称 padding：个别 WebView 会谎报一个很大的 env(safe-area-inset-right)，
-                // 页面按 max(12px, env(right)) 只给右边加，内容就整体偏左。
-                // 只在「左右真的不等」时才加 .magpie-asym-fix 覆盖，正常机型一点不碰
-                // （否则会把网页自己的 16px 边距压成 12px——实测过）。
-                + "+'@media (max-width:760px){html.magpie-asym-fix body.web .view{padding-left:max(12px,env(safe-area-inset-left)) !important;padding-right:max(12px,env(safe-area-inset-left)) !important;}}';"
-                + "document.head.appendChild(st);"
-                + "})();";
-        try {
-            web.evaluateJavascript(js, null);
-        } catch (Throwable ignored) {
-        }
-        injectThemeSync();
-    }
-
     /**
-     * 主题同步：把页面 {@code --bg} 的实际值报给壳（只做一次，靠 MutationObserver 跟随）。
-     *
-     * <p>为什么不用轮询：切主题只改 {@code <html data-theme>}，一个属性观察器就够，
-     * 不需要 setInterval 去反复读样式。
+     * PR #4 的整套网页改造（{@link WebLayout}）：透明菜单层铺在 logo 上、安全区按
+     * 网页 env 去重、状态栏随网页取色、隐藏滚动条、更新胶囊悬浮。只对内部页注入。
      */
-    private void injectThemeSync() {
-        if (web == null) {
+    private void injectNativeMenuButton() {
+        if (web == null || !lastInternal || !isInternal(web.getUrl())) {
             return;
         }
-        String js = "(function(){"
-                + "if(window.__magpieThemeSync)return;"
-                + "window.__magpieThemeSync=true;"
-                + "var last='';"
-                + "function read(){try{"
-                + "var v=getComputedStyle(document.documentElement).getPropertyValue('--bg');"
-                + "if(!v)return;v=v.trim();"
-                + "if(!v||v===last)return;last=v;"
-                + "if(window.MagpieAndroid&&MagpieAndroid.setWebThemeColor)MagpieAndroid.setWebThemeColor(v);"
-                + "}catch(e){}}"
-                + "read();"
-                + "try{new MutationObserver(read).observe(document.documentElement,"
-                + "{attributes:true,attributeFilter:['data-theme','style','class']});}catch(e){}"
-                + "try{window.addEventListener('resize',read);}catch(e){}"
-                // 左右安全区若不等（WebView 谎报），才开修复类；相等就不碰页面 padding。
-                + "function asym(){try{"
-                + "var p=document.createElement('div');"
-                + "p.style.cssText='position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);';"
-                + "(document.body||document.documentElement).appendChild(p);"
-                + "var cs=getComputedStyle(p);var l=parseFloat(cs.paddingLeft)||0,r=parseFloat(cs.paddingRight)||0;"
-                + "p.remove();"
-                + "document.documentElement.classList.toggle('magpie-asym-fix',Math.abs(l-r)>1);"
-                + "}catch(e){}}"
-                + "asym();"
-                + "try{window.addEventListener('resize',asym);}catch(e){}"
-                // 把网页自己用 env() 留掉的安全区报给壳：壳按「WindowInsets - 这个值」补，
-                // 否则网页和壳各留一份，底栏下面就会空出一截（用户实测）。
-                + "function safe(){try{"
-                + "var p=document.createElement('div');"
-                + "p.style.cssText='position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);';"
-                + "(document.body||document.documentElement).appendChild(p);"
-                + "var cs=getComputedStyle(p);var t=parseFloat(cs.paddingTop)||0,b=parseFloat(cs.paddingBottom)||0;"
-                + "p.remove();"
-                + "if(window.MagpieAndroid&&MagpieAndroid.setWebSafeArea)MagpieAndroid.setWebSafeArea(''+t,''+b);"
-                + "}catch(e){}}"
-                + "safe();"
-                + "try{window.addEventListener('resize',safe);}catch(e){}"
-                + "})();";
         try {
-            web.evaluateJavascript(js, null);
+            web.evaluateJavascript(WebLayout.script(), null);
         } catch (Throwable ignored) {
         }
     }

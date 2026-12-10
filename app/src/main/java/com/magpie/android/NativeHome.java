@@ -720,10 +720,9 @@ public class NativeHome extends Activity {
         avatar = new ImageView(this);
         avatar.setImageResource(R.drawable.ic_magpie_bird);
         avatar.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        GradientDrawable av = new GradientDrawable();
-        av.setShape(GradientDrawable.OVAL);
-        av.setColor(ui.col(M3.PRIMARY_CONTAINER));
-        avatar.setBackground(av);
+        // 位图自己带一圈白色圆角底，再叠 PRIMARY_CONTAINER 椭圆就成了「白底套色圈」。
+        // 顶栏只要那只鸟：不画背景。
+        avatar.setBackground(null);
         header.addView(avatar, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
         // 长按喜鹊图标：自定义顶栏显示哪些胶囊
         avatar.setClickable(true);
