@@ -71,6 +71,11 @@ public class NativeHome extends Activity {
     static final int TAB_MASKING = 3;
     static final int TAB_ROUTES = 4;
 
+    /** 这个 tab 是否带顶部共享筛选条：只有概览和用量有。 */
+    private static boolean tabHasFilter(int which) {
+        return which == TAB_OVERVIEW || which == TAB_USAGE;
+    }
+
     /** 前台可见时多久自己刷一次页面数据。 */
     private static final long AUTO_REFRESH = 40_000L;
 
@@ -107,6 +112,8 @@ public class NativeHome extends Activity {
     private TextView pluginPill;
 
     private FrameLayout pageHost;
+    /** 顶部共享筛选条（周期胶囊 + 供应商/模型下拉）：概览与用量共用，固定不随页面滑动。 */
+    private LinearLayout filterHost;
     private LinearLayout tabBar;
 
     // ===== 底栏上滑隐藏 / 下滑出现 =====
@@ -538,18 +545,57 @@ public class NativeHome extends Activity {
         shell.addView(headerSlot, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 共享筛选条：放在 pageHost 之外（页面上方），所以左右滑切页时它不动。
+        filterHost = new LinearLayout(this);
+        filterHost.setOrientation(LinearLayout.VERTICAL);
+        filterHost.setVisibility(View.GONE);
+        shell.addView(filterHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         pageHost = new SwipePager(this, ui);
-        // 横向滑动切 tab（方案 A：抬手直接切，不做跟手拖动）
-        ((SwipePager) pageHost).setOnSwipe(direction -> {
-            if (isFinishing() || isDestroyed()) {
-                return;
+        // 横向滑动切 tab：跟手拖动 + 松手吸附/回弹
+        ((SwipePager) pageHost).setOnSwipe(new SwipePager.OnSwipe() {
+            @Override
+            public void onDrag(float dx, float width) {
+                View cur = pageHost.getChildAt(0);
+                if (cur != null) {
+                    cur.setTranslationX(dx * 0.9f);
+                }
+                // 滑向/滑出一张没有筛选条的页时，顶上那两行也跟着手指走；
+                // 概览 ↔ 用量之间两行不动（两页共用它）。
+                int target = tab + (dx < 0 ? 1 : -1);
+                if (filterHost != null && filterHost.getVisibility() == View.VISIBLE) {
+                    if (Math.abs(dx) > 0 && !tabHasFilter(target)) {
+                        filterHost.setTranslationX(dx * 0.9f);
+                    } else if (tabHasFilter(target)) {
+                        filterHost.setTranslationX(0f);
+                    }
+                }
             }
-            int next = tab + direction;
-            // 到底/到顶就不动，不做循环
-            if (next < TAB_OVERVIEW || next > TAB_ROUTES) {
-                return;
+
+            @Override
+            public void onRelease(boolean cut, int dir) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                View cur = pageHost.getChildAt(0);
+                int next = tab + dir;
+                boolean canMove = next >= TAB_OVERVIEW && next <= TAB_ROUTES;
+                if (cut && canMove && dir != 0) {
+                    selectTab(next, true, dir);
+                } else if (cur != null) {
+                    cur.animate().translationX(0f)
+                            .setDuration(180)
+                            .setInterpolator(Motion.fastOutSlowIn())
+                            .start();
+                    if (filterHost != null && filterHost.getTranslationX() != 0f) {
+                        filterHost.animate().translationX(0f)
+                                .setDuration(180)
+                                .setInterpolator(Motion.fastOutSlowIn())
+                                .start();
+                    }
+                }
             }
-            selectTab(next, true);
         });
         shell.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -568,8 +614,10 @@ public class NativeHome extends Activity {
         fade.setBackground(fadeBg);
         fade.setClickable(false);
         fade.setFocusable(false);
+        // 渐隐罩只盖底栏那一块（原来是 bottomInset+20dp，约 110dp，
+        // 最后一张卡滚上来时标题先被它吃掉一半）。内容留白见 bottomInset()。
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, bottomInset(ui) + ui.dp(20));
+                ViewGroup.LayoutParams.MATCH_PARENT, bottomInset(ui));
         flp.gravity = Gravity.BOTTOM;
         root.addView(fade, flp);
 
@@ -706,11 +754,15 @@ public class NativeHome extends Activity {
      */
     static int bottomInset(Ui ui) {
         // 底栏实际约 54dp（比之前低），外面上下各 14dp，再算上导航条。
-        // 额外 +20dp 安全余量：K90 Pro Max 等高分辨率手势导航机上，
+        // 额外 +32dp 安全余量（原来 +20dp，截图里用量趋势的标题还是被底栏
+        // 吃掉一半）：K90 Pro Max 等高分辨率手势导航机上，
         // navigation_bar_height 返回很小（手势条），最后一张卡的标题会从
         // 胶囊栏下沿露出一条——用户（REDMI K90 Pro Max）实测反馈，宁可
         // 空白多留一点也不能露内容。
-        return ui.dp(58) + ui.dp(6) * 2 + sNavHeight + ui.dp(20);
+        // TODO(后续)：底栏建好后实测 tabBar.getHeight() 再算，别再硬编码 58dp。
+        // 那要改页面 padding 的更新时机（页面在底栏量好之前就建好了），
+        // 不在这一轮里动。
+        return ui.dp(58) + ui.dp(6) * 2 + sNavHeight + ui.dp(32);
     }
 
     private View buildHeader() {
@@ -954,13 +1006,14 @@ public class NativeHome extends Activity {
             tlp.topMargin = ui.dp(3);
             item.addView(t, tlp);
 
+            Motion.press(item);
             item.setOnClickListener(v -> {
                 // 已在这个 tab 上时再点：收起展开的卡片并回到顶部初始位置
                 if (index == tab) {
                     currentPage().collapseAndScrollTop();
                     return;
                 }
-                selectTab(index, true);
+                selectTab(index, true, index > tab ? 1 : -1);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1000,6 +1053,16 @@ public class NativeHome extends Activity {
     }
 
     void selectTab(int which, boolean refresh) {
+        selectTab(which, refresh, 0);
+    }
+
+    /**
+     * 切页。
+     *
+     * @param slideDir 0 = 直接切（首次进入）；+1 = 新页从右边进、旧页往左出；
+     *                 -1 = 新页从左边进、旧页往右出。
+     */
+    void selectTab(int which, boolean refresh, int slideDir) {
         tab = Math.max(0, Math.min(4, which));
         // 设计稿：选中态用青色文字 + 青色图标，无胶囊背景，更克制
         // 每个 tab 一个固定色相（概览蓝 / 用量金 / 账号紫 / 脱敏绿 / 路由青）：
@@ -1020,6 +1083,19 @@ public class NativeHome extends Activity {
                         ? ui.round(Pastel.fill(this, hue, 0x4A), 999) : null);
             }
         }
+        // 选中态轻弹一下（scale 1 -> 1.08 -> 1，250ms 回弹），颜色和胶囊底不动。
+        if (tab >= 0 && tab < tabItems.size() && tabItems.get(tab) != null) {
+            View sel = tabItems.get(tab);
+            sel.animate().cancel();
+            sel.setScaleX(1f);
+            sel.setScaleY(1f);
+            sel.animate().scaleX(1.08f).scaleY(1.08f)
+                    .setDuration(120).setInterpolator(Motion.fastOutSlowIn())
+                    .withEndAction(() -> sel.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(Motion.DUR_SPRING)
+                            .setInterpolator(Motion.spring()).start())
+                    .start();
+        }
         // 上一个页如果挂着常驻轮询，先收掉，别在后台空转；
         // 当前这页在下面 currentPage() 之后**统一 attach 一次**即可，这里不要再
         // 给当前页 onAttach（否则会调两次，非幂等页面会重复注册/重复轮询）。
@@ -1034,16 +1110,59 @@ public class NativeHome extends Activity {
 
         NativePage p = currentPage();
         p.onAttach();
-        // 底栏上滑隐藏 / 下滑出现：每个页面有自己的 ScrollView，切页时重挂
         bindTabBarAutoHide(p);
-        pageHost.removeAllViews();
-        pageHost.addView(p.view(), new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        // 切页要从头看：上一个页的滚动位置留着没意义（而且点进来看到一半的内容很奇怪）
-        p.view().post(() -> p.view().scrollTo(0, 0));
+        // 顶部共享条：
+        //  - 目标页也有（概览↔用量）：原地换值，视觉上不动
+        //  - 目标页没有（切去账号/脱敏/路由）：跟着页面一起滑出去，滑完再藏
+        //  - 从没有的页切回：直接重建并露出
+        boolean targetHasFilter = tabHasFilter(tab);
+        if (targetHasFilter) {
+            boolean wasHidden = filterHost == null
+                    || filterHost.getVisibility() != View.VISIBLE;
+            if (filterHost != null) {
+                filterHost.animate().cancel();
+            }
+            syncSharedFilter(p);   // 重建并显示
+            if (filterHost != null && slideDir != 0 && wasHidden) {
+                // 从没有筛选条的页滑回来：这两行跟着页面从同侧滑入，
+                // 同时把高度从 0 长回来，布局就不会「从上往下掉」。
+                filterHost.setTranslationX(slideDir * pageWidth());
+                filterHost.animate().translationX(0f)
+                        .setDuration(240)
+                        .setInterpolator(Motion.fastOutSlowIn())
+                        .start();
+                animateFilterHeight(true, null);
+            } else if (filterHost != null) {
+                filterHost.setTranslationX(0f);
+            }
+        } else if (slideDir != 0 && filterHost != null
+                && filterHost.getVisibility() == View.VISIBLE) {
+            final ViewGroup host = filterHost;
+            filterHost.animate().translationX(-slideDir * pageWidth())
+                    .setDuration(240)
+                    .setInterpolator(Motion.fastOutSlowIn())
+                    .withEndAction(() -> host.setTranslationX(0f))
+                    .start();
+            // 横向滑走的同时把高度收到 0，页面内容是连续上移而不是「顶」上来
+            animateFilterHeight(false, () -> host.removeAllViews());
+            p.setFilterRebuild(null);
+        } else {
+            syncSharedFilter(p);
+        }
+        showPageWithSlide(p.view(), slideDir);
+        // 不再重置滚动位置：每页记住自己上次停在哪，切回来还是那个位置。
+        // （之前这里会把 ScrollView 拉回顶部，切回来的那一帧内容整体上移，
+        //   看起来正是「卡片从下往上顶出来」；切走时同理往下掉。）
         if (gatewayReady) {
             if (refresh) {
-                p.refresh(false);
+                if (slideDir != 0) {
+                    // 拉数据会重建页面内容，重建瞬间内容高度塌一下，ScrollView
+                    // 被顶回顶部 —— 和横向滑动同时发生就成了「边滑边从下往上顶」。
+                    // 有滑动时把这次刷新放到动画之后再跑。
+                    pageHost.postDelayed(() -> p.refresh(false), 260);
+                } else {
+                    p.refresh(false);
+                }
             }
         } else {
             p.showWaiting();
@@ -1051,6 +1170,178 @@ public class NativeHome extends Activity {
                 pollGateway();
             }
         }
+    }
+
+    /**
+     * 把顶部共享筛选条刷成这一页自己的值。
+     *
+     * <p>概览和用量共用同一条（位置的、不随页面滑动的），但两页各自记着自己的
+     * 周期 / 供应商 / 模型；切页后这里重建一次，显示新页的选中值。
+     * 其他页（账号 / 脱敏 / 路由）没有这条，直接隐藏。
+     */
+    /**
+     * 顶部筛选条的高度动画。
+     *
+     * <p>为什么需要：它上面的「消失」如果用 setVisibility(GONE) 直接做，
+     * 布局会在一帧内把整个页面往上顶（账号页的卡片看起来像「从下往上顶出来」），
+     * 反过来又像「从上往下掉」。把高度在同样的时长里平滑收到 0 / 放到实际
+     * 高度，布局就是连续变化的，和横向滑动同步。
+     *
+     * @param show    true = 出现（从 0 长到实际高度）；false = 消失（收到 0）
+     * @param endRtn  动画结束后的收尾
+     */
+    private void animateFilterHeight(boolean show, Runnable endRtn) {
+        if (filterHost == null) {
+            return;
+        }
+        final ViewGroup.LayoutParams lp = filterHost.getLayoutParams();
+        int target;
+        if (show) {
+            // 先量出真实高度：临时设成 wrap，量完再压成 0
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            filterHost.setLayoutParams(lp);
+            filterHost.setVisibility(View.VISIBLE);
+            filterHost.measure(android.view.View.MeasureSpec.makeMeasureSpec(
+                            pageWidth(), android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(
+                            0, android.view.View.MeasureSpec.UNSPECIFIED));
+            target = filterHost.getMeasuredHeight();
+            lp.height = 0;
+            filterHost.setLayoutParams(lp);
+        } else {
+            target = 0;
+        }
+        final int from = Math.max(0, filterHost.getHeight());
+        final int to = target;
+        if (from == to) {
+            lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+            filterHost.setLayoutParams(lp);
+            if (!show) {
+                filterHost.setVisibility(View.GONE);
+            }
+            if (endRtn != null) {
+                endRtn.run();
+            }
+            return;
+        }
+        android.animation.ValueAnimator a =
+                android.animation.ValueAnimator.ofInt(from, to);
+        a.setDuration(240);
+        a.setInterpolator(Motion.fastOutSlowIn());
+        a.addUpdateListener(an -> {
+            lp.height = (Integer) an.getAnimatedValue();
+            filterHost.setLayoutParams(lp);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator an) {
+                lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+                filterHost.setLayoutParams(lp);
+                if (!show) {
+                    filterHost.setVisibility(View.GONE);
+                }
+                if (endRtn != null) {
+                    endRtn.run();
+                }
+            }
+        });
+        a.start();
+    }
+
+    /** 当前滑动容器的宽度（含兜底）。 */
+    private int pageWidth() {
+        int w = pageHost.getWidth();
+        return w > 0 ? w : getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private void syncSharedFilter(NativePage page) {
+        if (filterHost == null || page == null) {
+            return;
+        }
+        if (!page.usesSharedFilter()) {
+            filterHost.removeAllViews();
+            filterHost.setVisibility(View.GONE);
+            page.setFilterRebuild(null);
+            return;
+        }
+        filterHost.removeAllViews();
+        filterHost.setVisibility(View.VISIBLE);
+        // 页面加载后下拉选项会变，让它回来重建这条
+        page.setFilterRebuild(() -> syncSharedFilter(page));
+        filterHost.addView(UsageFilterView.periodBar(this, ui, page.filterPeriod(),
+                v -> page.onFilterPeriod(v)));
+        filterHost.addView(UsageFilterView.dropdownRow(this, ui,
+                "全部供应商", page.filterProviderFilter(), page.filterProviderOptions(),
+                v -> page.onFilterProvider(v),
+                "全部模型", page.filterModelFilter(), page.filterModelOptions(),
+                v -> page.onFilterModel(v)));
+    }
+
+    /**
+     * 把一个页面挂进 pageHost，并按方向做「旧页滑出、新页滑入」的过渡。
+     *
+     * <p>同一时刻 pageHost 里会有两页（旧页正在滑出、新页正在滑入），
+     * 过渡结束把旧页移除、位移归零。快速连切时先把上一轮的残留清掉，
+     * 避免叠出第三页。
+     */
+    private void showPageWithSlide(View page, int slideDir) {
+        int w = pageHost.getWidth();
+        if (w <= 0) {
+            w = getResources().getDisplayMetrics().widthPixels;
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+
+        View old = null;
+        for (int i = pageHost.getChildCount() - 1; i >= 0; i--) {
+            View c = pageHost.getChildAt(i);
+            c.animate().cancel();
+            if (c == page) {
+                continue;
+            }
+            if (old == null) {
+                old = c;
+            } else {
+                pageHost.removeView(c);
+                c.setTranslationX(0f);
+            }
+        }
+
+        if (page.getParent() == pageHost) {
+            page.animate().cancel();
+            page.setTranslationX(0f);
+            if (old != null) {
+                pageHost.removeView(old);
+                old.setTranslationX(0f);
+            }
+            return;
+        }
+
+        if (slideDir == 0 || old == null || w <= 0) {
+            if (old != null) {
+                pageHost.removeView(old);
+                old.setTranslationX(0f);
+            }
+            page.setTranslationX(0f);
+            pageHost.addView(page, lp);
+            return;
+        }
+
+        int dur = 240;
+        page.setTranslationX(slideDir * w);
+        pageHost.addView(page, lp);
+        final View leaving = old;
+        leaving.animate().translationX(-slideDir * w).setDuration(dur)
+                .setInterpolator(Motion.fastOutSlowIn()).start();
+        page.animate().translationX(0f).setDuration(dur)
+                .setInterpolator(Motion.fastOutSlowIn())
+                .withEndAction(() -> {
+                    if (leaving.getParent() == pageHost) {
+                        pageHost.removeView(leaving);
+                    }
+                    leaving.setTranslationX(0f);
+                })
+                .start();
     }
 
     // ------------------------------------------------------------------

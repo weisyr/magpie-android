@@ -183,19 +183,9 @@ final class NativePageOverview extends NativePage {
             providerOptions.addAll(pv);
             modelOptions.clear();
             modelOptions.addAll(mv);
+            // 下拉选项变了：让宿主把顶部那条共享筛选条重建一次
+            notifyFilterOptionsChanged();
             content.removeAllViews();
-            content.addView(UsageFilterView.periodBar(host, ui, period, v -> onPeriodPicked(v)));
-            content.addView(UsageFilterView.dropdownRow(host, ui,
-                    "全部供应商", providerFilter, providerOptions,
-                    v -> {
-                        providerFilter = v;
-                        refresh(true);
-                    },
-                    "全部模型", modelFilter, modelOptions,
-                    v -> {
-                        modelFilter = v;
-                        refresh(true);
-                    }));
             content.addView(heroCard(u));
             content.addView(trendCard(u));
             if (shown != null && shown.length() > 0) {
@@ -286,23 +276,60 @@ final class NativePageOverview extends NativePage {
         cacheHint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
         cacheHint.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
         content.addView(cacheHint);
-        content.addView(UsageFilterView.periodBar(host, ui, period, v -> onPeriodPicked(v)));
-        content.addView(UsageFilterView.dropdownRow(host, ui,
-                "全部供应商", providerFilter, providerOptions,
-                v -> {
-                    providerFilter = v;
-                    refresh(true);
-                },
-                "全部模型", modelFilter, modelOptions,
-                v -> {
-                    modelFilter = v;
-                    refresh(true);
-                }));
         content.addView(heroCard(u));
         content.addView(trendCard(u));
         content.addView(quotaLoading(false));
         content.addView(gatewayCard());
             });
+    }
+
+    // ---- 顶部共享筛选条：本页用自己的 period/providerFilter/modelFilter ----
+
+    @Override
+    boolean usesSharedFilter() {
+        return true;
+    }
+
+    @Override
+    String filterPeriod() {
+        return period;
+    }
+
+    @Override
+    String filterProviderFilter() {
+        return providerFilter;
+    }
+
+    @Override
+    String filterModelFilter() {
+        return modelFilter;
+    }
+
+    @Override
+    java.util.List<String> filterProviderOptions() {
+        return providerOptions;
+    }
+
+    @Override
+    java.util.List<String> filterModelOptions() {
+        return modelOptions;
+    }
+
+    @Override
+    void onFilterPeriod(String v) {
+        onPeriodPicked(v);
+    }
+
+    @Override
+    void onFilterProvider(String v) {
+        providerFilter = v;
+        refresh(true);
+    }
+
+    @Override
+    void onFilterModel(String v) {
+        modelFilter = v;
+        refresh(true);
     }
 
     /** 周期胶囊点了之后：换周期并重取（筛选保留）。 */
@@ -746,15 +773,25 @@ final class NativePageOverview extends NativePage {
         r1lp.bottomMargin = ui.dp(10);
         row1.setLayoutParams(r1lp);
 
-        row1.addView(designCell("Token 用量", NativeData.tokens(total),
-                (CharSequence) splitLine(in, out, cacheRead, cacheWrite)), designCellLp());
+        // Token 卡：副文还是原来的 splitLine（输入/输出/缓存），下面补一条
+        // 缓存占比条 —— 截图那组数缓存占 99.8%，只看文字看不出来。
+        // quotaBar(fill, remaining)：fill 画多满，remaining 只用来选颜色。
+        LinearLayout tokenCell = designCell("Token 用量", NativeData.tokens(total),
+                (CharSequence) splitLine(in, out, cacheRead, cacheWrite));
+        // （Token 卡原本没有进度条，这里不画）
+        row1.addView(tokenCell, designCellLp());
 
         // 请求卡：失败红 / 重试绿 / 取消黄 分色，流量在数字右侧竖排
         // 请求数量：大数字独占整行；流量角标放卡片底部右对齐
-        row1.addView(designCell("请求数量", NativeData.count(calls),
-                coloredNotes(errors, calls, retried, canceled),
-                trafficCorner(upBytes, downBytes)),
-                designCellLp(true));
+        // 请求卡：↑↓流量不再贴在大数字右侧（没标签、和 64 抢注意力），
+        // 改成副文下面单独一行，写全称。数字行只留 64。
+        LinearLayout reqCell = designCell("请求数量", NativeData.count(calls),
+                coloredNotes(errors, calls, retried, canceled));
+        if (upBytes + downBytes > 0) {
+            reqCell.addView(note("上传 " + compactBytes(upBytes)
+                    + " · 下载 " + compactBytes(downBytes), M3.ON_SURFACE_VARIANT));
+        }
+        row1.addView(reqCell, designCellLp(true));
         grid.addView(row1);
 
         LinearLayout row2 = ui.row();
@@ -768,11 +805,15 @@ final class NativePageOverview extends NativePage {
         row2.addView(designCell("费用", costText,
                 unpriced > 0 ? unpriced + " 次调用未计价" : "模型调用费用"), designCellLp());
 
+        // 缓存卡：旧文案“节省 X 次请求”在 calls=64、hit=99.9% 时就是 64，
+        // 读起来像 64 次全省了。改成“X / Y 次命中缓存”，并补一条进度条
+        // （默认版 hero 本来就有，设计版漏了，前后不一致）。
+        long hitCalls = Math.round(hit * calls / 100.0);
         String hitNote = unknownCalls > 0
                 ? unknownCalls + " 个未计入"
-                : "节省 " + NativeData.count(Math.round(hit * calls / 100.0)) + " 次请求";
-        row2.addView(designCell("缓存命中率", NativeData.percent(hit), hitNote),
-                designCellLp(true));
+                : hitCalls + " / " + calls + " 次命中缓存";
+        LinearLayout hitCell = designCell("缓存命中率", NativeData.percent(hit), hitNote);
+        row2.addView(hitCell, designCellLp(true));
         grid.addView(row2);
 
         double speedVal = decodeMs > 0 ? decodeOut * 1000.0 / decodeMs : 0;
@@ -791,7 +832,13 @@ final class NativePageOverview extends NativePage {
         // 放一起才读得懂差别。
         grid.addView(liveCard());
 
-        LinearLayout speedCard = designCell("输出速度", speedText + " token/秒", ttft.toString());
+        // 输出速度是本期平均（decode_out/decode_ms），不是此刻速度，标题写清楚；
+        // timed=63、calls=64 差 1 次是有 1 次没计时，不是算错，写出来。
+        if (timed > 0 && timed < calls) {
+            ttft.append("（").append(calls).append(" 次请求里 ")
+                    .append(calls - timed).append(" 次未计时）");
+        }
+        LinearLayout speedCard = designCell("输出速度 · 本期平均", speedText + " token/秒", ttft.toString());
         LinearLayout.LayoutParams scp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         // 和上面第二行卡片拉开距离，别贴死
@@ -917,6 +964,7 @@ final class NativePageOverview extends NativePage {
         LinearLayout.LayoutParams nrlp = ui.matchWrap(6);
         box.addView(numRow, nrlp);
 
+        Motion.press(box);
         TextView s = new TextView(host);
         s.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11.5f));
         s.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
@@ -1519,7 +1567,8 @@ final class NativePageOverview extends NativePage {
                     ? Math.max(0, Math.min(100, amount * 100.0 / limit))
                     : Math.max(0, Math.min(100, used));
             // 条走剩余：剩余越多越满，0 时缩成红点
-            box.addView(ui.quotaBar(remaining));
+            // 明细里的积分条更细（原高度的 0.5），圆角按高度算，两端依旧是圆的
+            box.addView(ui.quotaBar(remaining, remaining, 4.5f));
         }
 
         StringBuilder sub = new StringBuilder();

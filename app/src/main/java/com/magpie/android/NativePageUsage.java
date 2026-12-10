@@ -59,29 +59,67 @@ final class NativePageUsage extends NativePage {
         content.addView(body, ui.matchWrap());
     }
 
-    /** 周期胶囊条 + 供应商/模型下拉（两页共用 UsageFilterView）。 */
+    /**
+     * 周期胶囊 + 供应商/模型下拉已经搬到宿主顶部的共享条（概览与用量共用、
+     * 不随页面滑动），这里不再画；保留这个方法给调用点，返回一个空容器。
+     */
     private View buildHeader() {
         LinearLayout wrap = ui.column();
         wrap.setLayoutParams(ui.matchWrap());
-        wrap.addView(UsageFilterView.periodBar(host, ui, period, v -> {
-            if (v == null || v.equals(period)) {
-                return;
-            }
-            period = v;
-            requestReload();
-        }));
-        wrap.addView(UsageFilterView.dropdownRow(host, ui,
-                "全部供应商", providerFilter, providerOptions,
-                v -> {
-                    providerFilter = v;
-                    requestReload();
-                },
-                "全部模型", modelFilter, modelOptions,
-                v -> {
-                    modelFilter = v;
-                    requestReload();
-                }));
         return wrap;
+    }
+
+    // ---- 顶部共享筛选条：本页用自己的 period/providerFilter/modelFilter ----
+
+    @Override
+    boolean usesSharedFilter() {
+        return true;
+    }
+
+    @Override
+    String filterPeriod() {
+        return period;
+    }
+
+    @Override
+    String filterProviderFilter() {
+        return providerFilter;
+    }
+
+    @Override
+    String filterModelFilter() {
+        return modelFilter;
+    }
+
+    @Override
+    java.util.List<String> filterProviderOptions() {
+        return providerOptions;
+    }
+
+    @Override
+    java.util.List<String> filterModelOptions() {
+        return modelOptions;
+    }
+
+    @Override
+    void onFilterPeriod(String v) {
+        if (v == null || v.equals(period)) {
+            return;
+        }
+        period = v;
+        requestReload();
+    }
+
+    @Override
+    void onFilterProvider(String v) {
+        providerFilter = v;
+        requestReload();
+    }
+
+    @Override
+    void onFilterModel(String v) {
+        modelFilter = v;
+        requestReload();
     }
 
     /** 周期/筛选变化后重取；若正在加载就记下，等 done 后再重载（避免并发）。 */
@@ -231,6 +269,8 @@ final class NativePageUsage extends NativePage {
         rebuildKeepingScroll(() -> {
         providerOptions.clear();
         providerOptions.addAll(pv);
+        // 下拉选项变了：让宿主重建顶部共享条
+        notifyFilterOptionsChanged();
         modelOptions.clear();
         modelOptions.addAll(mv);
         body = null;

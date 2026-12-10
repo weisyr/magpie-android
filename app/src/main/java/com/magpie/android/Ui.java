@@ -1119,6 +1119,14 @@ final class Ui {
      * 选颜色（快用完了变红）。
      */
     View quotaBar(double fillPct, double remainingPct) {
+        return quotaBar(fillPct, remainingPct, 9);
+    }
+
+    /**
+     * 指定高度版本的额度条（明细里的条更细，用 {@code heightDp} 控制）。
+     * 圆角始终按高度算，所以不论多细，两端都是圆的、也不会冲出轨道。
+     */
+    View quotaBar(double fillPct, double remainingPct, float heightDp) {
         LinearLayout wrapBox = new LinearLayout(ctx);
         wrapBox.setOrientation(LinearLayout.VERTICAL);
         wrapBox.setLayoutParams(matchWrap(8));
@@ -1135,29 +1143,79 @@ final class Ui {
             wrapBox.addView(dot, new LinearLayout.LayoutParams(sz, sz));
             return wrapBox;
         }
-        ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(1000);
-        pb.setProgress((int) Math.round(Math.max(0, Math.min(1, fillPct / 100.0)) * 1000));
-        pb.setProgressTintList(ColorStateList.valueOf(quotaColor(remainingPct)));
-        // 轨道底交给外层容器画（见下），这里保持透明，否则会盖住边框
-        pb.setProgressBackgroundTintList(ColorStateList.valueOf(0x00000000));
-        pb.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(7)));
-
-        // 轨道：浅底 + 1dp 发丝边。
-        // 只用 SURFACE_CONTAINER_HIGHEST 的话，在白卡上几乎和卡片同色，
-        // 看不出「这条进度条到哪儿是满」——加一圈 15% 的描边就有明确的槽位。
-        LinearLayout track = new LinearLayout(ctx);
-        GradientDrawable tg = new GradientDrawable();
-        tg.setCornerRadius(dp(5));
-        tg.setColor(c[M3.SURFACE_CONTAINER_HIGH]);
-        tg.setStroke(Math.max(1, dp(1)),
-                (c[M3.ON_SURFACE] & 0x00FFFFFF) | 0x26000000);
-        track.setBackground(tg);
-        track.setPadding(dp(1), dp(1), dp(1), dp(1));
-        track.addView(pb);
-        wrapBox.addView(track);
+        // 自绘的圆角条：轨道和进度都是圆角，进度不会溢出色块，
+        // 两端内缩量 = 上下内缩量（都是 1.5dp），看起来是一枚「胶囊里的胶囊」。
+        // 早先用 ProgressBar 时：进度块是方角、还会冲到自己轨道外面（尺寸依赖
+        // 父容器的 MATCH_PARENT，量出来偏宽），和外面的圆角框对不上。
+        BarView bar = new BarView(ctx);
+        bar.fillColor = quotaColor(remainingPct);
+        bar.trackColor = c[M3.SURFACE_CONTAINER_HIGH];
+        bar.strokeColor = (c[M3.ON_SURFACE] & 0x00FFFFFF) | 0x26000000;
+        bar.pct = Math.max(0, Math.min(1, fillPct / 100.0));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp));
+        wrapBox.addView(bar, blp);
         return wrapBox;
+    }
+
+    /**
+     * 圆角进度条（自绘）。
+     *
+     * <p>为什么不用 ProgressBar：它会用一个方角色块画进度，色块和外面圆角轨道对不上，
+     * 而且在 wrap_content 的容器里按 MATCH_PARENT 量宽会量超，画出来就「冲破外框」。
+     * 这里自己画两个圆角矩形：轨道（带 1dp 描边）+ 进度。进度两端内缩 1.5dp，
+     * 和上下内缩相同，所以它始终在框里、两端都是圆的。
+     */
+    static final class BarView extends View {
+        int fillColor = 0xFF27AE60;
+        int trackColor = 0x00000000;
+        int strokeColor = 0x26FFFFFF;
+        double pct = 0;
+
+        BarView(Context ctx) {
+            super(ctx);
+        }
+
+        /** static 内部类拿不到外面 Ui 实例的 dp()，自己按 density 算。 */
+        private float dp(float v) {
+            return v * getResources().getDisplayMetrics().density;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float outerR = h / 2f;
+            // 轨道：填充 + 发丝边，整体圆角
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setStyle(Paint.Style.FILL);
+            tp.setColor(trackColor);
+            canvas.drawRoundRect(0, 0, w, h, outerR, outerR, tp);
+            // 描边必须往里缩半个线宽：直接画在 0..w 边界上，线的一半会被控件
+            // 剪掉，四个圆角就出现毛刺/粗细不均。
+            float sw = Math.max(1f, dp(1));
+            tp.setStyle(Paint.Style.STROKE);
+            tp.setStrokeWidth(sw);
+            tp.setColor(strokeColor);
+            float in = sw / 2f;
+            canvas.drawRoundRect(in, in, w - in, h - in, outerR - in, outerR - in, tp);
+
+            // 进度：四周内缩相同（1.5dp），两端圆角；不足一个圆角时按半宽收
+            float inset = dp(1.5f);
+            float fh = h - inset * 2;
+            float fw = (w - inset * 2) * (float) pct;
+            if (fh <= 0 || fw <= 0.5f) {
+                return;
+            }
+            float r = Math.min(fh / 2f, fw / 2f);
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setStyle(Paint.Style.FILL);
+            fp.setColor(fillColor);
+            canvas.drawRoundRect(inset, inset, inset + fw, h - inset, r, r, fp);
+        }
     }
 
     /**
@@ -1194,6 +1252,23 @@ final class Ui {
     // ------------------------------------------------------------------
     // 横向滑动条（额度卡、排行）
     // ------------------------------------------------------------------
+
+    /**
+     * 横向滚动 + 内容撑满宽度：内容不超过一屏时外部能居中，超过了仍可滑。
+     * 给「一行按钮要绝对居中」的工具栏用。
+     */
+    HorizontalScrollView hScrollFill(View content) {
+        HorizontalScrollView h = new HorizontalScrollView(ctx);
+        h.setHorizontalScrollBarEnabled(false);
+        h.setClipToPadding(false);
+        h.setPadding(dp(14), 0, dp(14), 0);
+        h.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        h.setFocusable(false);
+        h.setFillViewport(true);
+        h.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return h;
+    }
 
     HorizontalScrollView hScroll(View content) {
         HorizontalScrollView h = new HorizontalScrollView(ctx);

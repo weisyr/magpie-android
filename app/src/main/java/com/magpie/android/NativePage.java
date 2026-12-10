@@ -84,6 +84,71 @@ abstract class NativePage {
         return layout;
     }
 
+    // ------------------------------------------------------------------
+    // 顶部共享筛选条（周期胶囊 + 供应商/模型下拉）
+    //
+    // 概览页和用量页共用这一条：它是固定的、不随页面左右滑动的那两行。
+    // 两页各自持有自己的选中值，切页后宿主把条刷新成新页的值。
+    // 只有这两页返回 true，别的页（账号/脱敏/路由）没有这条。
+    // ------------------------------------------------------------------
+
+    /** 本页是否用顶部那条共享筛选条。 */
+    boolean usesSharedFilter() {
+        return false;
+    }
+
+    /** 共享条上要显示的当前周期。 */
+    String filterPeriod() {
+        return "today";
+    }
+
+    /** 共享条上要显示的当前供应商筛选（空串 = 全部）。 */
+    String filterProviderFilter() {
+        return "";
+    }
+
+    /** 共享条上要显示的当前模型筛选（空串 = 全部）。 */
+    String filterModelFilter() {
+        return "";
+    }
+
+    /** 供应商下拉的选项列表；null = 不显示这个下拉。 */
+    java.util.List<String> filterProviderOptions() {
+        return null;
+    }
+
+    /** 模型下拉的选项列表；null = 不显示这个下拉。 */
+    java.util.List<String> filterModelOptions() {
+        return null;
+    }
+
+    /** 用户在共享条上换了周期。 */
+    void onFilterPeriod(String v) {
+    }
+
+    /** 用户在共享条上换了供应商。 */
+    void onFilterProvider(String v) {
+    }
+
+    /** 用户在共享条上换了模型。 */
+    void onFilterModel(String v) {
+    }
+
+    /** 宿主重建共享条用的回调（选项列表变了就调一次）。 */
+    private Runnable filterRebuild;
+
+    void setFilterRebuild(Runnable r) {
+        filterRebuild = r;
+    }
+
+    /** 本页的筛选选项变了：告诉宿主重建那条共享条。 */
+    protected void notifyFilterOptionsChanged() {
+        Runnable r = filterRebuild;
+        if (r != null) {
+            host.post(r);
+        }
+    }
+
     /** 页面的标题名（给下拉刷新提示用）。 */
     abstract String name();
 

@@ -386,11 +386,20 @@ final class NativePageAccounts extends NativePage {
         try {
             View v = f.call();
             if (v != null) {
-                // 强制覆盖 LP：权重 0、高度 WRAP，杜绝任何 builder 自带的 height=0+weight 生效
+                // 强制覆盖宽高：权重 0、高度 WRAP，杜绝任何 builder 自带的 height=0+weight 生效。
+                // 但**必须保留 margin**：二级账号卡靠左右缩进体现层级，之前这里把 margin
+                // 一起丢掉，账号卡就铺满整行、看起来比父卡片还宽。
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         0f);
+                if (v.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams old = (LinearLayout.LayoutParams) v.getLayoutParams();
+                    lp.leftMargin = old.leftMargin;
+                    lp.rightMargin = old.rightMargin;
+                    lp.topMargin = old.topMargin;
+                    lp.bottomMargin = old.bottomMargin;
+                }
                 into.addView(v, lp);
                 AppTrace.add("ui", tag + " lp=" + lp.width + "x" + lp.height + " w=" + lp.weight);
             }
@@ -537,7 +546,9 @@ final class NativePageAccounts extends NativePage {
         // 和上面的「读数」在物理上分开，一类信息一件事。
         boolean anyOn = checkinState != null && anyCheckinOn(checkinState);
         LinearLayout bar = ui.row();
-        bar.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(0));
+        // 右内边距比左多 9dp：整组往左挪一点，让「签到站 ›」和上面第三列
+        // 「总积分」数字的左端对齐（实测截图：数字起于 693px，原按钮起于 718px）。
+        bar.setPadding(ui.dp(4), ui.dp(12), ui.dp(13), ui.dp(0));
         bar.setClickable(true);
         bar.setFocusable(true);
         bar.setOnClickListener(v -> showCheckinSheet());
@@ -551,12 +562,12 @@ final class NativePageAccounts extends NativePage {
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
         // 「签到站」入口：塞在这一行原有的空白里，不新增行、不改变卡片高度。
-        TextView wbEntry = ui.text("签到站 ›", 12, M3.PRIMARY, true);
+        TextView wbEntry = ui.textColor("签到站 ›", 12, UI_GRAY, true);
         wbEntry.setPadding(ui.dp(6), ui.dp(2), ui.dp(12), ui.dp(2));
         wbEntry.setOnClickListener(v -> WbCenter.show(host, ui));
         bar.addView(wbEntry);
 
-        bar.addView(ui.text("设置 ›", 12, M3.PRIMARY, false));
+        bar.addView(ui.textColor("设置 ›", 12, UI_GRAY, false));
 
         card.addView(bar);
         return wrap;
@@ -763,6 +774,63 @@ final class NativePageAccounts extends NativePage {
         return vendor;
     }
 
+    /** 把胶囊里那颗图标按比例缩小（账号页顶部三枚按 0.6）。 */
+    /** 用户指定的统一灰：三枚按钮文字、签到站/设置 都用这个（#FF6D6D6D）。 */
+    private static final int UI_GRAY = 0xFF6D6D6D;
+
+    /** 把胶囊里所有文字改成统一灰（图标也跟着走，避免一深一浅）。 */
+    private void tintActionText(LinearLayout pill, int color) {
+        if (pill == null) {
+            return;
+        }
+        for (int i = 0; i < pill.getChildCount(); i++) {
+            View v = pill.getChildAt(i);
+            if (v instanceof TextView) {
+                ((TextView) v).setTextColor(color);
+            } else if (v instanceof android.widget.ImageView) {
+                ((android.widget.ImageView) v).setColorFilter(color);
+            }
+        }
+    }
+
+    /**
+     * 胶囊里的图标按比例缩小，并让它更靠左。
+     *
+     * <p>账号页顶部三枚按钮字数不同（刷新模型 4 / 全部模型 4 / 添加供应商 5），
+     * 图标离左边太远时，最宽的第三枚会显得和另外两枚错位；把图标缩小并收紧
+     * 左内边距和图标-文字间距，三枚的左端起点看起来就齐了。
+     */
+    private void scaleActionIcon(LinearLayout pill, int iconDp) {
+        if (pill == null) {
+            return;
+        }
+        // 左内边距收一点、图标-文字间距收一点
+        pill.setPadding(Math.round(pill.getPaddingLeft() * 0.68f),
+                pill.getPaddingTop(), pill.getPaddingRight(), pill.getPaddingBottom());
+        for (int i = 0; i < pill.getChildCount(); i++) {
+            View v = pill.getChildAt(i);
+            if (!(v instanceof android.widget.ImageView)) {
+                continue;
+            }
+            // 注意：actionButton 给图标设的是 WRAP_CONTENT（不是固定值），
+            // 所以不能「按原宽度乘比例」——那样 width=-2 算不出结果，等于没改。
+            // 这里直接按基准 15dp 乘比例写死宽高。
+            int target = Math.max(1, ui.dp(iconDp));
+            android.view.ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp == null) {
+                lp = new LinearLayout.LayoutParams(target, target);
+            }
+            lp.width = target;
+            lp.height = target;
+            if (lp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                llp.rightMargin = Math.round(llp.rightMargin * 0.55f);
+            }
+            v.setLayoutParams(lp);
+            return;
+        }
+    }
+
     /** 工具栏一行：刷新模型 / 全部模型 / 添加供应商（横向可滑动）。 */
     private View expandAllBar() {
         // 天光这类「只有一个亮蓝作强调」的主题：三颗马卡龙色胶囊会跳出去，
@@ -771,22 +839,33 @@ final class NativePageAccounts extends NativePage {
             return trackToolBar();
         }
         LinearLayout row = ui.row();
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        // 水平也居中：三枚按钮总宽不到一屏时，整体落在屏幕正中（不是靠左）
+        row.setGravity(Gravity.CENTER);
         row.setPadding(0, ui.dp(8), 0, ui.dp(2));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 统一精致的胶囊：主操作(刷新模型)用强调色，次操作(全部模型/展开)用描边款
-        LinearLayout refreshModels = ui.actionButton(R.drawable.ic_rotate_cw, "刷新模型", 0, false, Pastel.SKY);
+        // 统一成「浅灰底 + 主色文字」的描边款（variant=1, hue=-1）：
+        // 三枚不再各用一套马卡龙色，安静也一致。
+        LinearLayout refreshModels = ui.actionButton(R.drawable.ic_rotate_cw, "刷新模型", 1, false, -1);
+        scaleActionIcon(refreshModels, 12);
+        tintActionText(refreshModels, UI_GRAY);
         refreshModels.setOnClickListener(v -> refreshModels());
         row.addView(refreshModels);
 
-        LinearLayout allModels = ui.actionButton(R.drawable.ic_layout_dashboard, "全部模型", 0, false, Pastel.VIOLET);
+        LinearLayout allModels = ui.actionButton(R.drawable.ic_layout_dashboard, "全部模型", 1, false, -1);
+        scaleActionIcon(allModels, 12);
+        tintActionText(allModels, UI_GRAY);
         LinearLayout.LayoutParams mlp = ui.wrap();
         mlp.leftMargin = ui.dp(8);
         allModels.setOnClickListener(v -> showAllModels());
         row.addView(allModels, mlp);
 
         // 添加供应商：跳到 magpie 网页的「供应商」页
-        LinearLayout addProvider = ui.actionButton(R.drawable.ic_link, "添加供应商", 0, false, Pastel.SAND);
+        LinearLayout addProvider = ui.actionButton(R.drawable.ic_link, "添加供应商", 1, false, -1);
+        scaleActionIcon(addProvider, 12);
+        tintActionText(addProvider, UI_GRAY);
         LinearLayout.LayoutParams alp = ui.wrap();
         alp.leftMargin = ui.dp(8);
         addProvider.setOnClickListener(v -> host.openProvidersPage());
@@ -795,7 +874,7 @@ final class NativePageAccounts extends NativePage {
         // 「全部展开 / 全部收起」那颗切换胶囊已按用户要求去掉：
         // 每家供应商卡片自己就有展开箭头，整页一键展开用得少，还占掉一行右侧的位置。
         // 想一键收起仍然可以再点一次底部「账号」tab（见 collapseAllOnRetap）。
-        return ui.hScroll(row);
+        return ui.hScrollFill(row);
     }
 
     /**
@@ -1660,10 +1739,12 @@ final class NativePageAccounts extends NativePage {
                 ui.col(M3.OUTLINE_VARIANT), 1f);
         card.setBackground(bg);
         card.setElevation(0);
-        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(10), ui.dp(10));
+        // 左内边距比原来少 4dp：折叠箭头和文字整体往左靠
+        card.setPadding(ui.dp(8), ui.dp(10), ui.dp(10), ui.dp(10));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.setMargins(ui.dp(INDENT_L2), ui.dp(2), ui.dp(INDENT_L1), ui.dp(2));
+        // 左右缩进 18dp：比一级卡（INDENT_L1=14）再往里一点，层级看得出、也不至于太窄
+        clp.setMargins(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
         card.setLayoutParams(clp);
 
         String providerId = NativeData.str(q, "provider", "");
@@ -1748,7 +1829,9 @@ final class NativePageAccounts extends NativePage {
 
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
+        // 文字用和三枚按钮、签到站/设置 一样的统一灰
         TextView refresh = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
+        refresh.setTextColor(UI_GRAY);
         refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10f));
         refresh.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
         refresh.setOnClickListener(v -> refreshOne(providerId, user, refresh));
@@ -2238,7 +2321,8 @@ final class NativePageAccounts extends NativePage {
             double usedPct = limit > 0
                     ? Math.max(0, Math.min(100, amount * 100.0 / limit))
                     : Math.max(0, Math.min(100, used));
-            box.addView(ui.quotaBar(remaining));
+            // 明细里的条比主卡更细（原来的 0.5），圆角按高度算，两端依旧是圆的
+            box.addView(ui.quotaBar(remaining, remaining, 4.5f));
         }
 
         StringBuilder sub = new StringBuilder();
