@@ -32,7 +32,7 @@ public final class MenuSheet {
                 {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志", "复制网关地址",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
                         "设备兼容性", "自定义顶栏"},
-                {"导入本地插件", "插件 Chrome 登录", "文件管理器", "存储分析"},
+                {"导入本地插件", "插件 Chrome 登录", "文件管理器", "存储分析", "导入 magpie 备份", "导出 magpie 备份"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
         };
@@ -55,7 +55,9 @@ public final class MenuSheet {
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
                         "粘贴 Marvis 回调 / E2Sci / ChatExcel 网页登录，都在这里",
                         "浏览、导入、删除、复制 magpie HOME 目录里的文件",
-                        "删旧版 Bun、更新包残留、可重建的索引，实测能腾出几百 MB"},
+                        "删旧版 Bun、更新包残留、可重建的索引，实测能腾出几百 MB",
+                        "选一个 .magpie-backup 文件并把供应商、库、记忆恢复进来（网页导入读不到公共文件时用这个）",
+                        "把供应商与 Key、插件、MCP、技能、记忆、用量、登录账号打包成一个加密文件，存到手机下载目录"},
                 {"拉 GitHub 上的新版二进制，不用重装 APK", "下载新版 APK 并调系统安装器",
                         "内核与壳软件各自的稳定/测试渠道和更新源"},
                 {"带 k= 的完整网页地址，粘到浏览器里直接登进去（绕过登录页）",
@@ -76,7 +78,8 @@ public final class MenuSheet {
                         R.drawable.ic_battery, R.drawable.ic_layout_dashboard},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 存储分析 / E2Sci / ChatExcel 网页登录
                 {R.drawable.ic_folder, R.drawable.ic_external_link,
-                        R.drawable.ic_folder_open, R.drawable.ic_trash_2},
+                        R.drawable.ic_folder_open, R.drawable.ic_trash_2,
+                        R.drawable.ic_download, R.drawable.ic_download},
                 // 更新：检查内核 / 检查App / 更新设置
                 {R.drawable.ic_download, R.drawable.ic_arrow_down_to_line,
                         R.drawable.ic_settings_2},

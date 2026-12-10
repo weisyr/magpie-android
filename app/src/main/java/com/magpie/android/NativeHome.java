@@ -454,6 +454,10 @@ public class NativeHome extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (BackupImport.onResult(this, requestCode, resultCode, data)) {
+            return;
+        }
+
         super.onActivityResult(requestCode, resultCode, data);
         FloatingBallSheet.onActivityResult(this, requestCode, resultCode, data);
         if (requestCode == FileManager.REQ_IMPORT_FILE) {
@@ -1380,10 +1384,16 @@ public class NativeHome extends Activity {
                         break;
                 }
                 break;
-            case 2: // 插件：导入 / Chrome 登录子面板 / 文件管理器 / 存储分析
+            case 2: // 插件：导入 / Chrome 登录子面板 / 文件管理器 / 存储分析 / 导入备份
                 switch (index) {
                     case 0:
                         PluginTools.pickFolder(this);
+                        break;
+                    case 4:
+                        BackupImport.start(this, ui);
+                        break;
+                    case 5:
+                        BackupImport.startExport(this, ui);
                         break;
                     case 1:
                         ChromeLoginSheet.show(this, ui);

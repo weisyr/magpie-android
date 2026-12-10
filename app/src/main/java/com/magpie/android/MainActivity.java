@@ -729,7 +729,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         }, "MagpieAndroid");
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
+        // 允许 content://：系统文件选择器返回的就是 content:// URI，
+        // 关掉它会让网页里 file.text()/arrayBuffer() 拿不到内容（导入备份读不出来）。
+        // 这不会开放 file://（下面仍是 false），也只能读用户在选择器里主动授权的那个 URI。
+        s.setAllowContentAccess(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
         s.setMediaPlaybackRequiresUserGesture(false);
@@ -953,11 +956,14 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         });
 
         web.setDownloadListener((url, userAgent, contentDisposition, mimetype, rowId) -> {
-            // the page's own fetch handles its downloads; anything else goes
-            // to the browser, which is where a link belongs
             if (isInternal(url)) {
+                // magpie 自己导出的备份（HTTP 下载）以前在这里被直接丢掉，点了没反应。
+                // 现在接管：下载到缓存，再用 ExportUtil 落到手机「下载」目录
+                // （API29+ 走 MediaStore，零权限）。
+                downloadInternalToPublic(url, contentDisposition, mimetype);
                 return;
             }
+            // 外部链接仍交给浏览器
             openExternal(url);
         });
 
@@ -1117,6 +1123,92 @@ public class MainActivity extends Activity implements MenuSheet.Host {
             web.evaluateJavascript(WebLayout.script(), null);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * 把内部页（magpie 自己）触发的下载保存到手机公共「下载」目录。
+     *
+     * <p>以前 DownloadListener 对内部页直接 return，所以网页里点「导出备份」
+     * 毫无反应。这里在后台线程拉取，成功后用 {@link ExportUtil#saveToDownload}
+     * 落地（API 29+ 走 MediaStore，不需要存储权限；低版本直写 /sdcard/Download）。
+     */
+    private void downloadInternalToPublic(String url, String contentDisposition, String mimetype) {
+        final String notice = "正在保存到下载目录…";
+        runOnUiThread(() -> Toast.makeText(this, notice, Toast.LENGTH_SHORT).show());
+        new Thread(() -> {
+            File tmp = null;
+            try {
+                String name = guessFileName(url, contentDisposition);
+                String mime = (mimetype == null || mimetype.trim().isEmpty())
+                        ? "application/octet-stream" : mimetype;
+                tmp = File.createTempFile("magpie-dl-", ".part", getCacheDir());
+                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(60000);
+                // 内部页的接口要带 web key 的 cookie，交给 CookieManager 即可
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new java.io.FileOutputStream(tmp)) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+                if (tmp.length() <= 0) {
+                    throw new IOException("下载内容为空");
+                }
+                final File saved = ExportUtil.saveToDownload(
+                        MainActivity.this, tmp, name, mime);
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "已保存到下载目录：" + saved.getName(), Toast.LENGTH_LONG).show());
+            } catch (Throwable e) {
+                Log.w(TAG, "内部页下载失败: " + e);
+                final String msg = String.valueOf(e.getMessage());
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "保存失败：" + msg, Toast.LENGTH_LONG).show());
+            } finally {
+                if (tmp != null && tmp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
+        }, "magpie-download").start();
+    }
+
+    /** 从 Content-Disposition 或 URL 推一个像样的文件名。 */
+    private static String guessFileName(String url, String disposition) {
+        String name = null;
+        if (disposition != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("filename\\*?=(?:UTF-8''|\")?([^\";]+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(disposition);
+            if (m.find()) {
+                name = m.group(1);
+                try {
+                    name = java.net.URLDecoder.decode(name, "UTF-8");
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (name == null || name.trim().isEmpty()) {
+            String path = Uri.parse(url).getLastPathSegment();
+            name = (path == null || path.trim().isEmpty()) ? "magpie-backup.json" : path;
+        }
+        // 去掉路径分隔符，防止写到别处
+        name = name.replace('/', '_').replace('\\', '_').trim();
+        if (name.isEmpty() || name.startsWith(".")) {
+            name = "magpie-backup.json";
+        }
+        return name;
     }
 
     /** JS 桥回调：只有当前是内部页时才打开原生菜单，否则忽略（安全二次校验）。 */
