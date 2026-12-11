@@ -85,6 +85,91 @@ abstract class NativePage {
     }
 
     // ------------------------------------------------------------------
+    // v3 共用件（菜单第三版风格）：白卡 18 圆角、15.5sp 分区标题、
+    // 54dp 左缩进分隔线、渐变主按钮 / 白底幽灵按钮。各 tab 页共用。
+    // ------------------------------------------------------------------
+
+    /** v3 页面卡：ui.card(18) 白卡 + cardWithMargin 同款外边距与内边距。 */
+    protected LinearLayout pageCard() {
+        LinearLayout box = new LinearLayout(host);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ui.card(18));
+        if (ui.style.elevationDp > 0) {
+            box.setElevation(ui.dp(ui.style.elevationDp));
+        } else {
+            box.setElevation(ui.dp(1));
+        }
+        int p = ui.dp(ui.style.console ? 18 : 16);
+        box.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(ui.dp(Ui.GAP_16), ui.dp(6), ui.dp(Ui.GAP_16), ui.dp(6));
+        box.setLayoutParams(lp);
+        return box;
+    }
+
+    /**
+     * v3 分区标题：28dp 彩色圆底图标 + 15.5sp 粗标题 + 可选 12sp 尾注。
+     * 和 {@link Pastel#sectionHeader} 同一套几何，只把标题从 15sp 抬到
+     * 15.5sp（v3 分区标题字号）。
+     */
+    protected LinearLayout sectionHead(int iconRes, String title, int hue, String trailing) {
+        LinearLayout row = new LinearLayout(host);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+        LinearLayout box = new LinearLayout(host);
+        box.setGravity(android.view.Gravity.CENTER);
+        box.setBackground(Pastel.circle(host, hue));
+        android.widget.ImageView iv = new android.widget.ImageView(host);
+        iv.setImageResource(iconRes);
+        iv.setColorFilter(Pastel.fgFilter(host, hue));
+        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int s = ui.dp(15);
+        box.addView(iv, new LinearLayout.LayoutParams(s, s));
+        int boxDp = ui.dp(28);
+        row.addView(box, new LinearLayout.LayoutParams(boxDp, boxDp));
+
+        TextView t = ui.text(title, 15.5f, M3.ON_SURFACE, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = ui.dp(9);
+        row.addView(t, tlp);
+
+        if (trailing != null) {
+            row.addView(ui.text(trailing, 12, M3.ON_SURFACE_VARIANT, false));
+        }
+        return row;
+    }
+
+    /** v3 行间分隔线：1px OUTLINE_VARIANT，左留 54dp 图标位。 */
+    protected View rowDivider() {
+        return SheetKit.divider(host, ui);
+    }
+
+    /** v3 主操作：PRIMARY → TERTIARY 渐变满宽按钮（和 Dlg 主按钮同一条渐变）。 */
+    protected TextView primaryButton(String label) {
+        TextView b = ui.textColor(label, 15, ui.col(M3.ON_PRIMARY), true);
+        b.setBackground(Dlg.primaryGradient(ui, 14));
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setPadding(ui.dp(16), ui.dp(13), ui.dp(16), ui.dp(13));
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    /** v3 次操作：白底幽灵按钮（和 Dlg 次按钮同一套）。 */
+    protected TextView ghostButton(String label) {
+        TextView b = ui.text(label, 14, M3.ON_SURFACE, true);
+        b.setBackground(ui.card(14));
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    // ------------------------------------------------------------------
     // 顶部共享筛选条（周期胶囊 + 供应商/模型下拉）
     //
     // 概览页和用量页共用这一条：它是固定的、不随页面左右滑动的那两行。
@@ -412,7 +497,7 @@ abstract class NativePage {
         target.removeAllViews();
         LinearLayout box = ui.column();
         box.setPadding(ui.dp(24), ui.dp(60), ui.dp(24), ui.dp(24));
-        TextView t = ui.text("正在读取 magpie…", 14, M3.ON_SURFACE_VARIANT, false);
+        TextView t = ui.text("正在读取 magpie…", 14.5f, M3.ON_SURFACE_VARIANT, false);
         t.setGravity(android.view.Gravity.CENTER);
         box.addView(t);
         target.addView(box);
@@ -431,7 +516,7 @@ abstract class NativePage {
         box.setPadding(ui.dp(24), ui.dp(56), ui.dp(24), ui.dp(24));
         box.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
 
-        TextView t = ui.text("网关正在启动…", 16, M3.ON_SURFACE, true);
+        TextView t = ui.text("网关正在启动…", 22, M3.ON_SURFACE, true);
         t.setGravity(android.view.Gravity.CENTER);
         box.addView(t);
 
@@ -457,7 +542,7 @@ abstract class NativePage {
         TextView tip = ui.text(
                 "如果网关启动超过三分钟，请检查下载的是否是小于 1M 不带内核安装包；"
                         + "第一次使用请下载大于等于 98M 带内核的安装包。",
-                12, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
+                12.5f, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
         tip.setGravity(android.view.Gravity.CENTER);
         tip.setLineSpacing(ui.dp(4), 1f);
         tip.setLayoutParams(ui.matchWrap(10));
@@ -489,7 +574,7 @@ abstract class NativePage {
         waiting = false;
         target.removeAllViews();
 
-        LinearLayout box = ui.cardWithMargin();
+        LinearLayout box = pageCard();
         box.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(20));
 
         TextView title = ui.text("这一页现在读不出来", 16, M3.ON_SURFACE, true);
@@ -522,23 +607,18 @@ abstract class NativePage {
             box.addView(heal, hlp);
         }
 
-        LinearLayout actions = ui.row();
-        actions.setLayoutParams(ui.matchWrap(14));
-
-        TextView retry = ui.pill("重试", M3.SECONDARY_CONTAINER, M3.ON_SECONDARY_CONTAINER);
-        retry.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
+        // 主操作满宽渐变按钮，次操作白底幽灵按钮（v3；原来是两颗并排小胶囊）
+        TextView retry = primaryButton("重试");
+        retry.setLayoutParams(ui.matchWrap(14));
         retry.setOnClickListener(v -> refresh(true));
-        actions.addView(retry);
+        box.addView(retry);
 
-        TextView web = ui.pill("打开网页", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
-        web.setPadding(ui.dp(18), ui.dp(9), ui.dp(18), ui.dp(9));
-        LinearLayout.LayoutParams wlp = ui.wrap();
-        wlp.leftMargin = ui.dp(8);
+        TextView web = ghostButton("打开网页");
+        web.setLayoutParams(ui.matchWrap(8));
         web.setOnClickListener(v -> host.startActivity(
                 new android.content.Intent(host, MainActivity.class)));
-        actions.addView(web, wlp);
+        box.addView(web);
 
-        box.addView(actions);
         target.addView(box);
 
         TextView hint = ui.text("magpie 的接口是内部接口，升级后字段可能变。"
@@ -551,7 +631,7 @@ abstract class NativePage {
 
     /** 空数据时的一句提示。 */
     View empty(String s) {
-        LinearLayout box = ui.cardWithMargin();
+        LinearLayout box = pageCard();
         TextView t = ui.text(s, 13, M3.ON_SURFACE_VARIANT, false);
         t.setGravity(android.view.Gravity.CENTER);
         t.setPadding(0, ui.dp(24), 0, ui.dp(24));

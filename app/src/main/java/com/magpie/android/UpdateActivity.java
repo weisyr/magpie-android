@@ -1,7 +1,6 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -10,9 +9,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.Switch;
-import android.graphics.drawable.GradientDrawable;
 import android.content.res.ColorStateList;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -45,6 +42,8 @@ public class UpdateActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
+    /** v3 样式工具：白卡 / 渐变按钮都走它。 */
+    private Ui uiKit;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -61,13 +60,18 @@ public class UpdateActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_update);
         setTitle(R.string.update_title);
+        uiKit = new Ui(this);
+        // 沉浸状态栏：内容铺到状态栏下面，状态栏区透出页面自己的底色，
+        // 和页面连成一片，不再有断层（Ui.setupImmersive）。
+        Ui.setupImmersive(this, uiKit);
 
         int sbId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         if (sbId > 0) {
             View page = findViewById(R.id.update_root);
             page.setPadding(page.getPaddingLeft(),
                     getResources().getDimensionPixelSize(sbId) + page.getPaddingTop(),
-                    page.getPaddingRight(), page.getPaddingBottom());
+                    page.getPaddingRight(),
+                    page.getPaddingBottom() + Ui.navBarHeight(this));
         }
 
         curVersion = findViewById(R.id.cur_version);
@@ -126,11 +130,21 @@ public class UpdateActivity extends Activity {
         }
     }
 
-    /** M3：surface 底，两组数字 + 说明文字按令牌上色，四个按钮分别是
-     *  filled / filled / outlined / text。 */
+    /** v3：白卡 + 渐变主按钮 + 白底幽灵次按钮。 */
     private void applyTheme() {
         int[] c = M3.current(this);
         findViewById(R.id.update_root).setBackgroundColor(M3.pageBg(this, c));
+
+        ((TextView) findViewById(R.id.update_title)).setTextColor(c[M3.ON_SURFACE]);
+        for (int id : new int[]{R.id.card_versions, R.id.card_notes}) {
+            View card = findViewById(id);
+            card.setBackground(uiKit.card(18));
+            if (uiKit.style.elevationDp > 0) {
+                card.setElevation(uiKit.dp(uiKit.style.elevationDp));
+            } else {
+                card.setElevation(uiKit.dp(1));
+            }
+        }
 
         int[][] texts = {{R.id.label_current, M3.ON_SURFACE_VARIANT},
                 {R.id.label_latest, M3.ON_SURFACE_VARIANT},
@@ -149,7 +163,7 @@ public class UpdateActivity extends Activity {
         outlined(rollback, c);
         outlined(changeSource, c);
         outlined(testSource, c);
-        // 新加的「内核更新提示」按钮也统一样式（圆角描边蓝字），否则是系统默认灰
+        // 新加的「内核更新提示」按钮也统一样式，否则是系统默认灰
         Button tip = findViewById(R.id.toggle_tip);
         if (tip != null) {
             outlined(tip, c);
@@ -160,24 +174,19 @@ public class UpdateActivity extends Activity {
                 ColorStateList.valueOf(c[M3.SURFACE_CONTAINER_HIGHEST]));
     }
 
+    /** v3 主操作：PRIMARY → TERTIARY 渐变（和菜单主卡同一条渐变）。 */
     private void filled(Button b, int[] c) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(c[M3.PRIMARY]);
-        bg.setCornerRadius(dp(20));
-        b.setBackground(bg);
+        b.setBackground(Dlg.primaryGradient(uiKit, 20));
         b.setTextColor(c[M3.ON_PRIMARY]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setAlpha(b.isEnabled() ? 1f : 0.45f);
     }
 
+    /** v3 次操作：白底幽灵按钮（Dlg 里次按钮同款：白卡底 + 深字）。 */
     private void outlined(Button b, int[] c) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(android.graphics.Color.TRANSPARENT);
-        bg.setCornerRadius(dp(20));
-        bg.setStroke(dp(1), c[M3.OUTLINE]);
-        b.setBackground(bg);
-        b.setTextColor(c[M3.PRIMARY]);
+        b.setBackground(uiKit.card(14));
+        b.setTextColor(c[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
     }
@@ -189,15 +198,8 @@ public class UpdateActivity extends Activity {
     }
 
     private void showTestResult(String result) {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.update_test_result)
-                .setMessage(result)
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        Dlg.show(this, uiKit, getString(R.string.update_test_result), result,
+                null, getString(android.R.string.ok), null, null, null);
     }
 
     @Override
@@ -361,11 +363,9 @@ public class UpdateActivity extends Activity {
         if (busy || Updater.isRunning()) {
             return;
         }
-        new AlertDialog.Builder(this)
-                .setMessage(R.string.update_confirm_rollback)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (d, w) -> doRollback())
-                .show();
+        Dlg.show(this, uiKit, null, getString(R.string.update_confirm_rollback),
+                null, getString(android.R.string.ok), this::doRollback,
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
     }
 
     private void doRollback() {

@@ -268,46 +268,36 @@ final class WhatsNew {
             notes = trimmed;
         }
 
-        LinearLayout box = new LinearLayout(host);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (host.getResources().getDisplayMetrics().density * 18);
-        box.setPadding(pad, host.ui.dp(4), pad, host.ui.dp(4));
-
-        TextView ver = host.ui.text("已更新到 " + versionName(host), 16,
-                M3.ON_SURFACE, true);
-        ver.setPadding(0, 0, 0, host.ui.dp(6));
-        box.addView(ver);
-
-        ScrollView sc = new ScrollView(host);
-        LinearLayout list = host.ui.column();
-        int sectionColor = host.ui.col(M3.PRIMARY);
-        for (String line : notes) {
-            boolean isSection = line.startsWith("•") == false;
-            TextView t = new TextView(host);
-            t.setText(line);
-            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(host, isSection ? 13 : 13.5f));
-            t.setTextColor(isSection ? sectionColor : host.ui.col(M3.ON_SURFACE));
-            t.setTypeface(null, isSection ? android.graphics.Typeface.BOLD
-                    : android.graphics.Typeface.NORMAL);
-            t.setLineSpacing(host.ui.dp(2), 1f);
-            t.setPadding(0, host.ui.dp(isSection ? 8 : 2), 0, 0);
-            if (!isSection) {
-                t.setPadding(host.ui.dp(6), 0, 0, 0);
-            }
-            list.addView(t);
-        }
-        sc.addView(list);
-        box.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, host.ui.dp(320)));
-
-        AlertDialog dlg = new AlertDialog.Builder(host)
-                .setTitle("更新说明")
-                .setView(box)
-                .setPositiveButton("开始使用", null)
-                .setCancelable(true)
-                .create();
-        host.styleDialogPublic(dlg);
-        dlg.show();
+        final String[] notesFinal = notes;
+        final String verName = versionName(host);
+        Dlg.show(host, host.ui, "更新说明", "已更新到 " + verName,
+                body -> {
+                    ScrollView sc = new ScrollView(host);
+                    sc.setVerticalScrollBarEnabled(false);
+                    LinearLayout list = host.ui.column();
+                    int sectionColor = host.ui.col(M3.PRIMARY);
+                    for (String line : notesFinal) {
+                        boolean isSection = !line.startsWith("•");
+                        TextView t = new TextView(host);
+                        t.setText(line);
+                        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                                Ui.spPxOf(host, isSection ? 15.5f : 13.5f));
+                        t.setTextColor(isSection ? sectionColor
+                                : host.ui.col(M3.ON_SURFACE));
+                        t.setTypeface(null, isSection ? android.graphics.Typeface.BOLD
+                                : android.graphics.Typeface.NORMAL);
+                        t.setLineSpacing(host.ui.dp(2), 1f);
+                        t.setPadding(0, host.ui.dp(isSection ? 10 : 2), 0, 0);
+                        if (!isSection) {
+                            t.setPadding(host.ui.dp(6), 0, 0, 0);
+                        }
+                        list.addView(t);
+                    }
+                    sc.addView(list);
+                    body.addView(sc, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, host.ui.dp(320)));
+                },
+                "开始使用", null, null, null);
         sp.edit().putInt(KEY_SHOWN, code).apply();
         return true;
     }

@@ -141,8 +141,11 @@ final class FeatureGuide {
         row.addView(stepTxt);
         row.addView(new View(act), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
-        TextView skip = ui.text("跳过", 13, M3.ON_SURFACE_VARIANT, false);
-        skip.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8));
+        TextView skip = ui.text("跳过", 13, M3.ON_SURFACE, true);
+        skip.setGravity(Gravity.CENTER);
+        skip.setBackground(ui.card(14));
+        skip.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        skip.setClickable(true);
         skip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -157,7 +160,7 @@ final class FeatureGuide {
                 13, M3.ON_PRIMARY, true);
         next.setGravity(Gravity.CENTER);
         next.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(10));
-        next.setBackground(ui.round(ui.col(M3.PRIMARY), 999));
+        next.setBackground(Dlg.primaryGradient(ui, 999));
         next.setClickable(true);
         LinearLayout.LayoutParams nlp = ui.wrap();
         nlp.leftMargin = ui.dp(8);

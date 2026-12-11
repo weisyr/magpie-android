@@ -63,7 +63,7 @@ final class WbCenter {
         });
         header.addView(back);
 
-        TextView title = ui.text("账号管理", 19, M3.ON_SURFACE, true);
+        TextView title = ui.text("账号管理", 22, M3.ON_SURFACE, true);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -89,12 +89,7 @@ final class WbCenter {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- 可用积分大卡 ----
-        LinearLayout creditCard = new LinearLayout(act);
-        creditCard.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cbg = new GradientDrawable();
-        cbg.setColor(mix(ui.col(M3.PRIMARY_CONTAINER), ui.col(M3.SURFACE), 0.55f));
-        cbg.setCornerRadius(ui.dp(22));
-        creditCard.setBackground(cbg);
+        LinearLayout creditCard = SheetKit.whiteCard(act, ui);
         creditCard.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14));
 
         creditCard.addView(ui.text("可用积分", 13, M3.ON_SURFACE_VARIANT, false));
@@ -153,9 +148,8 @@ final class WbCenter {
         body.addView(stat);
 
         // ---- 六行功能 ----
-        LinearLayout list = new LinearLayout(act);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, ui.dp(8), 0, 0);
+        LinearLayout list = SheetKit.whiteCard(act, ui);
+        list.setPadding(0, ui.dp(4), 0, ui.dp(4));
 
         View r1 = row(act, ui, list, R.drawable.ic_check, "每日签到", "读取中…");
         r1.setOnClickListener(v -> doSign(act, ui));
@@ -195,10 +189,11 @@ final class WbCenter {
         LinearLayout bar = ui.row();
         bar.setPadding(ui.dp(14), ui.dp(8), ui.dp(14),
                 ui.dp(12) + MainActivity.barHeightOf(act, "navigation_bar_height"));
-        btnSign = ui.text("今日已签到", 14, M3.ON_SURFACE_VARIANT, true);
+        btnSign = ui.textColor("今日已签到", 14, ui.col(M3.ON_PRIMARY), true);
         btnSign.setGravity(Gravity.CENTER);
         btnSign.setPadding(0, ui.dp(13), 0, ui.dp(13));
-        btnSign.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGH), 16));
+        btnSign.setBackground(Dlg.primaryGradient(ui, 16));
+        btnSign.setClickable(true);
         btnSign.setOnClickListener(v -> doSign(act, ui));
         bar.addView(btnSign, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -206,8 +201,8 @@ final class WbCenter {
         btnRefresh = ui.text("刷新状态", 14, M3.PRIMARY, true);
         btnRefresh.setGravity(Gravity.CENTER);
         btnRefresh.setPadding(0, ui.dp(13), 0, ui.dp(13));
-        btnRefresh.setBackground(ui.round(mix(ui.col(M3.PRIMARY_CONTAINER),
-                ui.col(M3.SURFACE), 0.5f), 16));
+        btnRefresh.setBackground(ui.card(16));
+        btnRefresh.setClickable(true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         rlp.leftMargin = ui.dp(10);
@@ -232,54 +227,25 @@ final class WbCenter {
         load(act, ui);
     }
 
-    /** 左右船型开关：自动 / 手动。 */
+    /** 自动 / 手动：分段选择。 */
     private static LinearLayout buildSeg(final Activity act, final Ui ui) {
         boolean auto = Prefs.wbAuto(act);
-        LinearLayout seg = ui.row();
-        seg.setBackground(ui.round(ui.col(M3.SURFACE), 999));
-        seg.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
-
-        seg.addView(segItem(act, ui, "自动", auto, new Runnable() {
-            @Override
-            public void run() {
-                if (!Prefs.wbAuto(act)) {
-                    Prefs.setWbAuto(act, true);
-                    // 刚切到自动：立刻跑一轮，不用等下次启动
-                    WbAuto.onLaunch(act);
-                    show(act, ui);
-                }
-            }
-        }));
-        LinearLayout.LayoutParams lp = ui.wrap();
-        lp.leftMargin = ui.dp(2);
-        seg.addView(segItem(act, ui, "手动", !auto, new Runnable() {
-            @Override
-            public void run() {
-                if (Prefs.wbAuto(act)) {
-                    Prefs.setWbAuto(act, false);
-                    show(act, ui);
-                }
-            }
-        }), lp);
-        return seg;
-    }
-
-    private static TextView segItem(Activity act, Ui ui, String label,
-                                    boolean on, final Runnable r) {
-        TextView t = ui.text(label, 10.5f,
-                on ? M3.ON_PRIMARY : M3.ON_SURFACE_VARIANT, on);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(ui.dp(11), ui.dp(5), ui.dp(11), ui.dp(5));
-        if (on) {
-            t.setBackground(ui.round(ui.col(M3.PRIMARY), 999));
-        }
-        t.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                r.run();
-            }
-        });
-        return t;
+        return SheetKit.segmented(act, ui, new String[]{"自动", "手动"}, auto ? 0 : 1,
+                idx -> {
+                    if (idx == 0) {
+                        if (!Prefs.wbAuto(act)) {
+                            Prefs.setWbAuto(act, true);
+                            // 刚切到自动：立刻跑一轮，不用等下次启动
+                            WbAuto.onLaunch(act);
+                            show(act, ui);
+                        }
+                    } else {
+                        if (Prefs.wbAuto(act)) {
+                            Prefs.setWbAuto(act, false);
+                            show(act, ui);
+                        }
+                    }
+                });
     }
 
     // ------------------------------------------------------------------
@@ -288,45 +254,31 @@ final class WbCenter {
 
     private static View row(Activity act, Ui ui, LinearLayout parent, int iconRes,
                             String name, String subText) {
-        LinearLayout r = ui.row();
-        r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(ui.dp(4), ui.dp(13), ui.dp(4), ui.dp(13));
-        r.setTag(name);
-
-        ImageView ic = ui.icon(iconRes, M3.ON_SURFACE_VARIANT, 20);
-        r.addView(ic);
-
-        LinearLayout col = ui.column();
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        clp.leftMargin = ui.dp(12);
-        TextView t = ui.text(name, 15, M3.ON_SURFACE, true);
-        col.addView(t);
-        TextView sub = ui.text(subText, 11.5f, M3.ON_SURFACE_VARIANT, false);
-        sub.setLayoutParams(ui.matchWrap(3));
-        col.addView(sub);
-        r.addView(col, clp);
+        if (parent.getChildCount() > 0) {
+            parent.addView(SheetKit.divider(act, ui));
+        }
 
         LinearLayout right = ui.column();
         right.setGravity(Gravity.END);
-        LinearLayout.LayoutParams rlp = ui.wrap();
         TextView val = ui.text("", 13, M3.TERTIARY, true);
         val.setGravity(Gravity.END);
         right.addView(val);
-        TextView badge = ui.text("", 11, M3.ON_SURFACE_VARIANT, false);
+        TextView badge = ui.text("", 12, M3.ON_SURFACE_VARIANT, false);
         badge.setGravity(Gravity.END);
         badge.setLayoutParams(ui.matchWrap(3));
         right.addView(badge);
-        r.addView(right, rlp);
 
+        LinearLayout trailing = ui.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        trailing.addView(right);
         TextView chev = ui.text("›", 18, M3.ON_SURFACE_VARIANT, false);
         chev.setPadding(ui.dp(8), 0, 0, 0);
-        r.addView(chev);
+        trailing.addView(chev);
 
+        LinearLayout r = SheetKit.iconRow(act, ui, iconRes, Pastel.hueFor(name),
+                name, subText, trailing);
+        r.setTag(name);
         parent.addView(r);
-        View d = ui.thinDivider();
-        d.setLayoutParams(ui.matchWrap(0));
-        parent.addView(d);
         return r;
     }
 
@@ -338,7 +290,8 @@ final class WbCenter {
 
     private static TextView valOf(View rowView) {
         LinearLayout r = (LinearLayout) rowView;
-        LinearLayout right = (LinearLayout) r.getChildAt(2);
+        LinearLayout trailing = (LinearLayout) r.getChildAt(2);
+        LinearLayout right = (LinearLayout) trailing.getChildAt(0);
         return (TextView) right.getChildAt(0);
     }
 
@@ -378,21 +331,12 @@ final class WbCenter {
                     public void build(LinearLayout list, final Dialog dlg) {
                         // 「全部账号」：聚合视图，积分求和、操作对所有账号执行
                         boolean allOn = WbApi.isAll(act);
-                        LinearLayout allRow = ui.row();
-                        allRow.setGravity(Gravity.CENTER_VERTICAL);
-                        allRow.setPadding(ui.dp(6), ui.dp(12), ui.dp(6), ui.dp(12));
-                        allRow.addView(ui.icon(allOn ? R.drawable.ic_check
-                                : R.drawable.ic_layout_dashboard,
-                                allOn ? M3.TERTIARY : M3.ON_SURFACE_VARIANT, 18));
-                        TextView allT = ui.text("全部账号（" + keys.size() + " 个）", 14,
-                                allOn ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT, allOn);
-                        LinearLayout.LayoutParams alp = ui.wrap();
-                        alp.leftMargin = ui.dp(12);
-                        allRow.addView(allT, alp);
-                        allRow.addView(new View(act), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
-                        if (allOn) {
-                            allRow.addView(ui.text("当前", 11.5f, M3.TERTIARY, true));
-                        }
+                        LinearLayout card = SheetKit.whiteCard(act, ui);
+                        LinearLayout allRow = SheetKit.iconRow(act, ui,
+                                allOn ? R.drawable.ic_check : R.drawable.ic_layout_dashboard,
+                                allOn ? Pastel.MINT : Pastel.SKY,
+                                "全部账号（" + keys.size() + " 个）", null,
+                                allOn ? ui.text("当前", 12, M3.TERTIARY, true) : null);
                         allRow.setOnClickListener(new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
@@ -404,28 +348,19 @@ final class WbCenter {
                                 show(act, ui);
                             }
                         });
-                        list.addView(allRow);
-                        list.addView(ui.thinDivider());
+                        card.addView(allRow);
 
                         for (final String k : keys) {
                             JSONObject a = all == null ? null : all.optJSONObject(k);
                             String id = a == null ? k : a.optString("accountId", k);
-                            LinearLayout r = ui.row();
-                            r.setGravity(Gravity.CENTER_VERTICAL);
-                            r.setPadding(ui.dp(6), ui.dp(12), ui.dp(6), ui.dp(12));
-                            r.addView(ui.icon(k.equals(cur) ? R.drawable.ic_check
-                                    : R.drawable.ic_circle_user_round,
-                                    k.equals(cur) ? M3.TERTIARY : M3.ON_SURFACE_VARIANT, 18));
-                            TextView t = ui.text(id, 14,
-                                    k.equals(cur) ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT,
-                                    k.equals(cur));
-                            LinearLayout.LayoutParams tlp = ui.wrap();
-                            tlp.leftMargin = ui.dp(12);
-                            r.addView(t, tlp);
-                            r.addView(new View(act), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
-                            if (k.equals(cur)) {
-                                r.addView(ui.text("当前", 11.5f, M3.TERTIARY, true));
-                            }
+                            card.addView(SheetKit.divider(act, ui));
+                            LinearLayout r = SheetKit.iconRow(act, ui,
+                                    k.equals(cur) ? R.drawable.ic_check
+                                            : R.drawable.ic_circle_user_round,
+                                    k.equals(cur) ? Pastel.MINT : Pastel.SKY,
+                                    id, null,
+                                    k.equals(cur)
+                                            ? ui.text("当前", 12, M3.TERTIARY, true) : null);
                             r.setOnClickListener(new View.OnClickListener() {
                                 @Override
                                 public void onClick(View v) {
@@ -437,9 +372,9 @@ final class WbCenter {
                                     show(act, ui);
                                 }
                             });
-                            list.addView(r);
-                            list.addView(ui.thinDivider());
+                            card.addView(r);
                         }
+                        list.addView(card);
                     }
                 });
     }
@@ -456,7 +391,7 @@ final class WbCenter {
                             list.addView(ui.text("今天还没有执行过任务", 13,
                                     M3.ON_SURFACE_VARIANT, false), ui.matchWrap(10));
                             list.addView(ui.text("点上面任意一行执行，或用「自动」模式跑一轮。",
-                                    11.5f, M3.ON_SURFACE_VARIANT, false), ui.matchWrap(6));
+                                    12, M3.ON_SURFACE_VARIANT, false), ui.matchWrap(6));
                             return;
                         }
                         // 按账号分组
@@ -472,18 +407,26 @@ final class WbCenter {
                         }
                         for (java.util.Map.Entry<String, java.util.List<WbLog.Item>> e
                                 : by.entrySet()) {
-                            list.addView(ui.text(e.getKey(), 13, M3.ON_SURFACE, true),
+                            list.addView(ui.text(e.getKey(), 15.5f, M3.ON_SURFACE, true),
                                     ui.matchWrap(10));
+                            LinearLayout card = SheetKit.whiteCard(act, ui);
                             int sum = 0;
+                            boolean first = true;
                             for (WbLog.Item it : e.getValue()) {
+                                if (!first) {
+                                    card.addView(SheetKit.divider(act, ui));
+                                }
+                                first = false;
                                 LinearLayout r = ui.row();
                                 r.setGravity(Gravity.CENTER_VERTICAL);
-                                r.setPadding(ui.dp(4), ui.dp(7), ui.dp(4), ui.dp(7));
+                                r.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
                                 LinearLayout col = ui.column();
-                                col.addView(ui.text(it.task, 12.5f,
-                                        it.ok ? M3.ON_SURFACE : M3.ERROR, false));
-                                col.addView(ui.text(it.time, 10.5f,
-                                        M3.ON_SURFACE_VARIANT, false));
+                                col.addView(ui.text(it.task, 14.5f,
+                                        it.ok ? M3.ON_SURFACE : M3.ERROR, true));
+                                TextView time = ui.text(it.time, 12,
+                                        M3.ON_SURFACE_VARIANT, false);
+                                time.setLayoutParams(ui.matchWrap(2));
+                                col.addView(time);
                                 r.addView(col, new LinearLayout.LayoutParams(0,
                                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                                 String tail = it.ok
@@ -491,11 +434,11 @@ final class WbCenter {
                                         : "失败";
                                 r.addView(ui.text(tail, 12.5f,
                                         it.ok ? M3.TERTIARY : M3.ERROR, true));
-                                list.addView(r);
-                                list.addView(ui.thinDivider());
+                                card.addView(r);
                                 sum += it.reward;
                             }
-                            list.addView(ui.text("合计 +" + sum + " 积分", 11.5f,
+                            list.addView(card, ui.matchWrap(6));
+                            list.addView(ui.text("合计 +" + sum + " 积分", 12,
                                     M3.ON_SURFACE_VARIANT, false), ui.matchWrap(14));
                         }
                     }
@@ -524,20 +467,26 @@ final class WbCenter {
                                     M3.ERROR, true));
                             return;
                         }
-                        addInfo(act, ui, list, "账号", a.optString("accountId", "—"));
-                        addInfo(act, ui, list, "UID", a.optString("uid", "—"));
-                        addInfo(act, ui, list, "域名", a.optString("domain", "—"));
+                        LinearLayout card = SheetKit.whiteCard(act, ui);
+                        addInfo(act, ui, card, "账号", a.optString("accountId", "—"));
+                        card.addView(SheetKit.divider(act, ui));
+                        addInfo(act, ui, card, "UID", a.optString("uid", "—"));
+                        card.addView(SheetKit.divider(act, ui));
+                        addInfo(act, ui, card, "域名", a.optString("domain", "—"));
                         long exp = a.optLong("expires", 0);
                         if (exp > 0) {
                             java.text.SimpleDateFormat f =
                                     new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
                                             java.util.Locale.getDefault());
-                            addInfo(act, ui, list, "令牌有效期", f.format(new java.util.Date(exp)));
+                            card.addView(SheetKit.divider(act, ui));
+                            addInfo(act, ui, card, "令牌有效期", f.format(new java.util.Date(exp)));
                         }
-                        addInfo(act, ui, list, "数据来源", "magpie 已登录账号");
+                        card.addView(SheetKit.divider(act, ui));
+                        addInfo(act, ui, card, "数据来源", "magpie 已登录账号");
+                        list.addView(card);
                         list.addView(ui.text("想换账号？到 magpie 的「账号」页重新登录 WorkBuddy，"
                                         + "这里会自动跟着变。",
-                                11.5f, M3.ON_SURFACE_VARIANT, false), ui.matchWrap(14));
+                                12, M3.ON_SURFACE_VARIANT, false), ui.matchWrap(14));
                     }
                 });
     }
@@ -545,8 +494,8 @@ final class WbCenter {
     private static void addInfo(Activity act, Ui ui, LinearLayout list, String k, String v) {
         LinearLayout r = ui.row();
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
-        r.addView(ui.text(k, 13, M3.ON_SURFACE_VARIANT, false));
+        r.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        r.addView(ui.text(k, 14.5f, M3.ON_SURFACE, true));
         r.addView(new View(act), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
         TextView tv = ui.text(v, 13, M3.ON_SURFACE, true);
         tv.setSingleLine(true);

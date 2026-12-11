@@ -42,6 +42,9 @@ public class UpdateSettingsActivity extends Activity {
         setContentView(R.layout.activity_update_settings);
         c = M3.current(this);
         final Ui ui = new Ui(this);
+        // 沉浸状态栏：内容铺到状态栏下面，状态栏区透出页面自己的底色，
+        // 和页面连成一片，不再有断层（Ui.setupImmersive）。
+        Ui.setupImmersive(this, ui);
 
         // ---- magpie 内核渠道（分段选择，替代原来的单选框）----
         coreStableSel = Prefs.stableChannel(this);
@@ -67,7 +70,8 @@ public class UpdateSettingsActivity extends Activity {
             View page = findViewById(R.id.update_settings_root);
             page.setPadding(page.getPaddingLeft(),
                     getResources().getDimensionPixelSize(sbId) + page.getPaddingTop(),
-                    page.getPaddingRight(), page.getPaddingBottom());
+                    page.getPaddingRight(),
+                    page.getPaddingBottom() + Ui.navBarHeight(this));
         }
 
         // ---- magpie 内核更新源 ----
@@ -114,16 +118,25 @@ public class UpdateSettingsActivity extends Activity {
     }
 
     private void showAddMirrorDialog(TextView mirrorValue) {
+        final Ui uiKit = new Ui(this);
         final EditText input = new EditText(this);
         input.setHint("https://example.com/");
         input.setSingleLine(true);
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, uiKit.spPx(13));
         input.setTextColor(c[M3.ON_SURFACE]);
         input.setHintTextColor(c[M3.ON_SURFACE_VARIANT]);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle(R.string.shell_mirror_add_title)
-                .setMessage(R.string.shell_mirror_add_hint)
-                .setView(input)
-                .setPositiveButton(android.R.string.ok, (d, w) -> {
+        GradientDrawable ibg = new GradientDrawable();
+        ibg.setColor(c[M3.SURFACE_CONTAINER_HIGHEST]);
+        ibg.setCornerRadius(dp(12));
+        ibg.setStroke(dp(1), c[M3.OUTLINE_VARIANT]);
+        input.setBackground(ibg);
+        input.setPadding(dp(12), dp(11), dp(12), dp(11));
+        Dlg.show(this, uiKit, getString(R.string.shell_mirror_add_title),
+                getString(R.string.shell_mirror_add_hint),
+                body -> body.addView(input, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                getString(android.R.string.ok), () -> {
                     String p = input.getText().toString().trim();
                     if (!p.isEmpty()) {
                         if (!p.endsWith("/")) {
@@ -133,11 +146,8 @@ public class UpdateSettingsActivity extends Activity {
                         Prefs.setShellMirror(this, p);
                         refreshMirrorLabel(mirrorValue);
                     }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+                },
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
     }
 
     private void styleDialog(AlertDialog dlg) {

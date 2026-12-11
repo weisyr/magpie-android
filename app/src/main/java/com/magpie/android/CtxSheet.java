@@ -100,24 +100,22 @@ final class CtxSheet {
     static void show(final Activity act, final Ui ui, final JSONObject route) {
         JSONObject prompt = NativeData.obj(route, "prompt");
         if (prompt == null) {
-            AlertDialog dlg = new AlertDialog.Builder(act)
-                    .setTitle("上下文窗口")
-                    .setMessage("这条请求没有留下上下文记录（magpie 只在能读到请求体时才统计）。")
-                    .setPositiveButton("知道了", null)
-                    .create();
-            styleDialog(act, ui, dlg);
-            dlg.show();
+            Dlg.show(act, ui, "上下文窗口",
+                    "这条请求没有留下上下文记录（magpie 只在能读到请求体时才统计）。",
+                    null, "知道了", null, null, null);
             return;
         }
-        ScrollView scroll = new ScrollView(act);
-        scroll.addView(content(act, ui, route), new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setView(scroll)
-                .setPositiveButton("关闭", null)
-                .create();
-        styleDialog(act, ui, dlg);
-        dlg.show();
+        Dlg.show(act, ui, "上下文窗口", null,
+                body -> {
+                    ScrollView scroll = new ScrollView(act);
+                    scroll.setVerticalScrollBarEnabled(false);
+                    scroll.addView(content(act, ui, route), new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    body.addView(scroll, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));
+                },
+                "关闭", null, null, null);
     }
 
     /** 纯内容（不含 ScrollView / Dialog / 标题栏），弹窗与内联展开共用。 */
@@ -793,14 +791,5 @@ final class CtxSheet {
 
         row.addView(ui.mono(NativeData.tokens(tokens), 11.5f, M3.ON_SURFACE_VARIANT));
         return row;
-    }
-
-    private static void styleDialog(Activity act, Ui ui, AlertDialog dlg) {
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
-        }
     }
 }

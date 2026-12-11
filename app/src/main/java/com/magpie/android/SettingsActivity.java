@@ -18,8 +18,6 @@ import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
-import android.widget.RadioGroup;
-import android.widget.RadioButton;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -39,42 +37,38 @@ public class SettingsActivity extends Activity {
 
     private EditText port;
     private Switch lan;
-    private RadioGroup unitsGroup;
-    private RadioGroup themeGroup;
     private Switch shellAutoCheck;
-    private RadioGroup webReleaseGroup;
-    private RadioButton webReleaseNever;
-    private RadioButton webRelease10;
-    private RadioButton webRelease15;
-    private RadioButton webRelease30;
-    private RadioButton webReleaseCustom;
     private EditText webReleaseCustomMinutes;
 
+    /** 后台 WebView 释放时间当前选的是哪一段：0 从不 / 1=10分 / 2=15分 / 3=30分 / 4 自定义。 */
+    private int webReleaseSel;
+
     private int[] c;
+    private Ui ui;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
         c = M3.current(this);
+        ui = new Ui(this);
+        // 沉浸状态栏：内容铺到状态栏下面，状态栏区透出页面自己的底色，
+        // 和页面连成一片，不再有断层（Ui.setupImmersive）。
+        Ui.setupImmersive(this, ui);
 
-        // 沉浸模式下自己让出状态栏，否则第一行被时间和电量压住
+        // 沉浸模式下自己让出状态栏，否则第一行被时间和电量压住；
+        // 底部也让出导航栏，免得最后一行压到导航条下面。
         int sbId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         if (sbId > 0) {
             View page = findViewById(R.id.settings_root);
             page.setPadding(page.getPaddingLeft(),
                     getResources().getDimensionPixelSize(sbId) + page.getPaddingTop(),
-                    page.getPaddingRight(), page.getPaddingBottom());
+                    page.getPaddingRight(),
+                    page.getPaddingBottom() + Ui.navBarHeight(this));
         }
 
         port = findViewById(R.id.port);
         lan = findViewById(R.id.lan);
-        webReleaseGroup = findViewById(R.id.web_release_group);
-        webReleaseNever = findViewById(R.id.web_release_never);
-        webRelease10 = findViewById(R.id.web_release_10);
-        webRelease15 = findViewById(R.id.web_release_15);
-        webRelease30 = findViewById(R.id.web_release_30);
-        webReleaseCustom = findViewById(R.id.web_release_custom);
         webReleaseCustomMinutes = findViewById(R.id.web_release_custom_minutes);
         setupWebReleasePicker();
         findViewById(R.id.open_notification_settings).setOnClickListener(v -> openNotificationSettings());
@@ -97,37 +91,32 @@ public class SettingsActivity extends Activity {
         // 打开设置时对一下：magpie 网页里改过共享的话，以那边为准回写壳
         syncLanFromMagpie();
 
-        // 外观：深色 / 浅色 / 跟随系统
-        themeGroup = findViewById(R.id.theme_group);
-        RadioButton thSystem = findViewById(R.id.theme_system);
-        RadioButton thDark = findViewById(R.id.theme_dark);
-        RadioButton thLight = findViewById(R.id.theme_light);
-        int tm = Prefs.themeMode(this);
-        (tm == 1 ? thDark : tm == 2 ? thLight : thSystem).setChecked(true);
-        themeGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            int mode = checkedId == R.id.theme_dark ? 1
-                    : checkedId == R.id.theme_light ? 2 : 0;
-            if (mode == Prefs.themeMode(SettingsActivity.this)) {
-                return;
-            }
-            Prefs.setThemeMode(SettingsActivity.this, mode);
-            recreate();
-        });
+        // 外观：深色 / 浅色 / 跟随系统（分段选择，选了立刻生效）
+        final int tm = Prefs.themeMode(this);
+        ((LinearLayout) findViewById(R.id.theme_seg)).addView(
+                SheetKit.segmented(this, ui,
+                        new String[]{getString(R.string.settings_theme_system),
+                                getString(R.string.settings_theme_dark),
+                                getString(R.string.settings_theme_light)},
+                        tm == 1 ? 1 : tm == 2 ? 2 : 0, index -> {
+                            int mode = index == 1 ? 1 : index == 2 ? 2 : 0;
+                            if (mode == Prefs.themeMode(SettingsActivity.this)) {
+                                return;
+                            }
+                            Prefs.setThemeMode(SettingsActivity.this, mode);
+                            recreate();
+                        }));
 
         // 数字单位：英文 K/M/B ↔ 中文 万/亿，选了立刻生效
-        unitsGroup = findViewById(R.id.units_group);
-        RadioButton uEn = findViewById(R.id.units_en);
-        RadioButton uZh = findViewById(R.id.units_zh);
-        if (Prefs.unitMode(this) == 1) {
-            uZh.setChecked(true);
-        } else {
-            uEn.setChecked(true);
-        }
-        unitsGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            int mode = checkedId == R.id.units_zh ? 1 : 0;
-            Prefs.setUnitMode(SettingsActivity.this, mode);
-            NativeData.setUnitMode(mode);
-        });
+        ((LinearLayout) findViewById(R.id.units_seg)).addView(
+                SheetKit.segmented(this, ui,
+                        new String[]{getString(R.string.settings_units_en),
+                                getString(R.string.settings_units_zh)},
+                        Prefs.unitMode(this) == 1 ? 1 : 0, index -> {
+                            int mode = index == 1 ? 1 : 0;
+                            Prefs.setUnitMode(SettingsActivity.this, mode);
+                            NativeData.setUnitMode(mode);
+                        }));
 
         // 保存并重启 App。
         //
@@ -166,37 +155,42 @@ public class SettingsActivity extends Activity {
         paint();
     }
 
-    /** 后台 WebView 释放时间：0/15/30/用户自定义分钟。 */
+    /** 后台 WebView 释放时间：0/10/15/30/用户自定义分钟（分段选择）。 */
     private void setupWebReleasePicker() {
         int minutes = Prefs.webReleaseMinutes(this);
         if (minutes == 10) {
-            webRelease10.setChecked(true);
+            webReleaseSel = 1;
         } else if (minutes == 15) {
-            webRelease15.setChecked(true);
+            webReleaseSel = 2;
         } else if (minutes == 30) {
-            webRelease30.setChecked(true);
+            webReleaseSel = 3;
         } else if (minutes > 0) {
-            webReleaseCustom.setChecked(true);
+            webReleaseSel = 4;
             webReleaseCustomMinutes.setText(String.valueOf(minutes));
             webReleaseCustomMinutes.setVisibility(View.VISIBLE);
         } else {
-            webReleaseNever.setChecked(true);
+            webReleaseSel = 0;
         }
-        webReleaseGroup.setOnCheckedChangeListener((group, id) -> {
-            webReleaseCustomMinutes.setVisibility(id == R.id.web_release_custom
-                    ? View.VISIBLE : View.GONE);
-        });
+        // 分段标签要短才能一排摆下：沿用原单选框的意思，只缩写
+        ((LinearLayout) findViewById(R.id.web_release_seg)).addView(
+                SheetKit.segmented(this, ui,
+                        new String[]{"从不", "10 分钟", "15 分钟", "30 分钟", "自定义"},
+                        webReleaseSel, index -> {
+                            webReleaseSel = index;
+                            webReleaseCustomMinutes.setVisibility(
+                                    index == 4 ? View.VISIBLE : View.GONE);
+                        }));
     }
 
     private boolean saveWebReleasePicker() {
         int minutes = 0;
-        if (webRelease10.isChecked()) {
+        if (webReleaseSel == 1) {
             minutes = 10;
-        } else if (webRelease15.isChecked()) {
+        } else if (webReleaseSel == 2) {
             minutes = 15;
-        } else if (webRelease30.isChecked()) {
+        } else if (webReleaseSel == 3) {
             minutes = 30;
-        } else if (webReleaseCustom.isChecked()) {
+        } else if (webReleaseSel == 4) {
             try {
                 minutes = Integer.parseInt(webReleaseCustomMinutes.getText().toString().trim());
             } catch (Exception ignored) {
@@ -240,21 +234,20 @@ public class SettingsActivity extends Activity {
                 return;
             }
             final boolean newer = ShellUpdater.newer(r.latestTag, local);
-            AlertDialog dlg = new AlertDialog.Builder(this)
-                    .setTitle(R.string.shell_update_title)
-                    .setMessage(newer
+            Dlg.show(this, new Ui(this), getString(R.string.shell_update_title),
+                    newer
                             ? getString(R.string.shell_update_available, r.latestTag)
-                            : getString(R.string.shell_update_latest, local))
-                    .setPositiveButton(newer ? R.string.shell_update_go : android.R.string.ok,
-                            (d, w) -> {
-                                if (newer) {
-                                    openUrl(r.page);
-                                }
-                            })
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            styleDialog(dlg);
-            dlg.show();
+                            : getString(R.string.shell_update_latest, local),
+                    null,
+                    newer ? getString(R.string.shell_update_go)
+                            : getString(android.R.string.ok),
+                    () -> {
+                        if (newer) {
+                            openUrl(r.page);
+                        }
+                    },
+                    new String[]{getString(android.R.string.cancel)},
+                    new Runnable[]{null});
         });
     }
 
@@ -358,10 +351,12 @@ public class SettingsActivity extends Activity {
                 R.id.card_shell_update};
         for (int id : cards) {
             View card = findViewById(id);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(M3.pageBg(this, c));
-            bg.setCornerRadius(dp(20));
-            card.setBackground(bg);
+            card.setBackground(ui.card(18));
+            if (ui.style.elevationDp > 0) {
+                card.setElevation(ui.dp(ui.style.elevationDp));
+            } else {
+                card.setElevation(ui.dp(1));
+            }
         }
 
         int[] labels = {R.id.label_port, R.id.label_web_memory, R.id.label_background_guide,
@@ -379,14 +374,6 @@ public class SettingsActivity extends Activity {
         field(port);
         field(webReleaseCustomMinutes);
         tintSwitch(lan);
-        tintRadio(webReleaseNever);
-        tintRadio(webRelease10);
-        tintRadio(webRelease15);
-        tintRadio(webRelease30);
-        tintRadio(webReleaseCustom);
-        tintRadio((RadioButton) findViewById(R.id.theme_system));
-        tintRadio((RadioButton) findViewById(R.id.theme_dark));
-        tintRadio((RadioButton) findViewById(R.id.theme_light));
         ((Switch) lan).setTextColor(c[M3.ON_SURFACE]);
         ((Switch) shellAutoCheck).setTextColor(c[M3.ON_SURFACE]);
         tintSwitch(shellAutoCheck);
@@ -423,45 +410,25 @@ public class SettingsActivity extends Activity {
         sw.setTrackTintList(track);
     }
 
-    private void tintRadio(RadioButton rb) {
-        ColorStateList tint = new ColorStateList(
-                new int[][]{{android.R.attr.state_checked}, {-android.R.attr.state_checked}},
-                new int[]{c[M3.PRIMARY], c[M3.OUTLINE]});
-        rb.setButtonTintList(tint);
-        rb.setTextColor(c[M3.ON_SURFACE]);
-    }
-
+    /** 白底幽灵按钮：v3 次操作（Dlg 里次按钮同款：白卡底 + 深字）。 */
     private void outlined(Button b) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(c[M3.SURFACE]);
-        bg.setCornerRadius(dp(20));
-        bg.setStroke(dp(1), c[M3.OUTLINE]);
-        b.setBackground(bg);
-        b.setTextColor(c[M3.PRIMARY]);
+        b.setBackground(ui.card(14));
+        b.setTextColor(c[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
     }
 
-    /** M3 filled：primary 底 + on-primary 字。 */
+    /** v3 主操作：PRIMARY → TERTIARY 渐变满宽按钮（和菜单主卡同一条渐变）。 */
     private void filled(Button b) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(c[M3.PRIMARY]);
-        bg.setCornerRadius(dp(20));
-        b.setBackground(bg);
+        b.setBackground(Dlg.primaryGradient(ui, 20));
         b.setTextColor(c[M3.ON_PRIMARY]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
     }
 
-    /** M3 filled tonal：secondary container 底。 */
+    /** 「立即重启网关」是次操作：白底幽灵按钮。 */
     private void tonal(Button b) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(c[M3.SECONDARY_CONTAINER]);
-        bg.setCornerRadius(dp(20));
-        b.setBackground(bg);
-        b.setTextColor(c[M3.ON_SECONDARY_CONTAINER]);
-        b.setAllCaps(false);
-        b.setStateListAnimator(null);
+        outlined(b);
     }
 
     private int dp(int v) {

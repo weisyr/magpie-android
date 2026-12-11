@@ -524,11 +524,8 @@ final class CacheCleaner {
             String msg = "将删除 " + sel.size() + " 项，共 " + human(total)
                     + "，不可恢复（账号配置不在其中）。"
                     + (bak[0] ? "\n\n含 magpie.bak：删了就少一个内核回滚点。" : "");
-            AlertDialog dd = new AlertDialog.Builder(act)
-                    .setTitle("删除选中")
-                    .setMessage(msg)
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("删除", (d, w) -> new Thread(() -> {
+            Dlg.show(act, ui, "删除选中", msg, null,
+                    "删除", () -> new Thread(() -> {
                         long freed = 0;
                         int n = 0;
                         for (SNode node : sel) {
@@ -544,10 +541,8 @@ final class CacheCleaner {
                             sizeCache.clear();
                             reloadStorage[0].run();
                         });
-                    }, "magpie-storage-del").start())
-                    .create();
-            styleDialog(act, ui, dd);
-            dd.show();
+                    }, "magpie-storage-del").start(),
+                    new String[]{"取消"}, new Runnable[]{null});
         });
         reloadStorageRef[0] = reloadStorage[0];
         reloadStorage[0].run();
@@ -593,10 +588,17 @@ final class CacheCleaner {
             input.setHint("天数（1-90）");
             input.setText(String.valueOf(Math.max(1, intervalDays(act))));
             input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
-            AlertDialog dd = new AlertDialog.Builder(act)
-                    .setTitle("自动清理间隔（天）")
-                    .setView(input)
-                    .setPositiveButton("保存", (d, w) -> {
+            input.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12,
+                    ui.col(M3.OUTLINE_VARIANT), 1));
+            input.setTextColor(ui.col(M3.ON_SURFACE));
+            input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+            int p = ui.dp(12);
+            input.setPadding(p, p, p, p);
+            Dlg.show(act, ui, "自动清理间隔（天）", null,
+                    body -> body.addView(input, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT)),
+                    "保存", () -> {
                         try {
                             int days = Integer.parseInt(input.getText().toString().trim());
                             days = Math.max(1, Math.min(90, days));
@@ -605,11 +607,8 @@ final class CacheCleaner {
                             updateAutoHint.run();
                         } catch (Exception ignored) {
                         }
-                    })
-                    .setNegativeButton("取消", null)
-                    .create();
-            styleDialog(act, ui, dd);
-            dd.show();
+                    },
+                    new String[]{"取消"}, new Runnable[]{null});
         });
         autoRow.addView(daysBtn);
         root.addView(autoRow);
@@ -633,12 +632,11 @@ final class CacheCleaner {
         clean.setLayoutParams(ui.matchWrap(10));
         root.addView(clean);
 
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setView(scroll)
-                .setPositiveButton("关闭", null)
-                .create();
-        styleDialog(act, ui, dlg);
-        dlg.show();
+        android.app.Dialog dlg = Dlg.show(act, ui, null, null,
+                body -> body.addView(scroll, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT)),
+                "关闭", null, null, null);
 
         // ---- 行为 ----
         final List<Target> liveTargets = new ArrayList<>();
@@ -708,7 +706,7 @@ final class CacheCleaner {
     }
 
     private static void confirmClean(final Activity act, final Ui ui,
-                                     final AlertDialog parent, final Runnable after,
+                                     final android.app.Dialog parent, final Runnable after,
                                      final List<Target> picked) {
         long willFree = 0;
         boolean hasKind1 = false;
@@ -737,11 +735,8 @@ final class CacheCleaner {
         }
         msg.append("确认清理？");
 
-        AlertDialog c = new AlertDialog.Builder(act)
-                .setTitle("清理缓存")
-                .setMessage(msg.toString())
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清理", (d, w) -> {
+        Dlg.show(act, ui, "清理缓存", msg.toString(), null,
+                "清理", () -> {
                     new Thread(() -> {
                         long freed = 0;
                         int m = 0;
@@ -835,10 +830,8 @@ final class CacheCleaner {
                             }
                         });
                     }, "magpie-cache-clean").start();
-                })
-                .create();
-        styleDialog(act, ui, c);
-        c.show();
+                },
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     /** 一个可清理项（带勾选框）：勾选状态写回 target.selected。 */

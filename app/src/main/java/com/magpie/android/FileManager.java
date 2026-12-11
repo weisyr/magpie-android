@@ -1,8 +1,6 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
@@ -102,12 +100,12 @@ final class FileManager {
     }
 
     /** 当前打开着的目录弹窗（浏览层级切换时 dismiss 上一层，防止层层叠着）。 */
-    private static AlertDialog current;
+    private static android.app.Dialog current;
 
     private static void show(final Activity act, final Ui ui, final File dir) {
-        AlertDialog dlg = build(act, ui, dir, false);
+        android.app.Dialog dlg = build(act, ui, dir, false);
         if (dlg != null) {
-            AlertDialog old = current;
+            android.app.Dialog old = current;
             current = dlg;
             // 旧的等新的起来再收，避免闪一下空白
             dlg.setOnShowListener(d -> {
@@ -115,11 +113,13 @@ final class FileManager {
                     old.dismiss();
                 }
             });
-            dlg.show();
+            if (!dlg.isShowing()) {
+                dlg.show();
+            }
         }
     }
 
-    private static AlertDialog build(final Activity act, final Ui ui, final File dir,
+    private static android.app.Dialog build(final Activity act, final Ui ui, final File dir,
                                      final boolean reuse) {
         final File cur = canonical(dir);
         final File ceil = ceiling(act);
@@ -172,10 +172,11 @@ final class FileManager {
             input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
             int p = ui.dp(12);
             input.setPadding(p, p, p, p);
-            AlertDialog mkDlg = new AlertDialog.Builder(act)
-                    .setTitle("新建文件夹")
-                    .setView(input)
-                    .setPositiveButton("创建", (d, w) -> {
+            Dlg.show(act, ui, "新建文件夹", null,
+                    body -> body.addView(input, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT)),
+                    "创建", () -> {
                         String name = PluginTools.sanitize(input.getText().toString().trim());
                         if (name.isEmpty()) {
                             return;
@@ -189,11 +190,9 @@ final class FileManager {
                         } else {
                             Toast.makeText(act, "创建失败", Toast.LENGTH_SHORT).show();
                         }
-                    })
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            styleDialog(act, ui, mkDlg);
-            mkDlg.show();
+                    },
+                    new String[]{act.getString(android.R.string.cancel)},
+                    new Runnable[]{null});
         });
         tools.addView(mk, mkLp);
 
@@ -241,13 +240,10 @@ final class FileManager {
             }
         }
 
-        final AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle("文件管理器")
-                .setView(scroll)
-                .create();
-        // 「关闭/返回上级」做成 view 内自绘底栏（不用 AlertDialog 按钮体系：
+        // 「关闭/返回上级」做成 view 内自绘底栏（不用系统按钮体系：
         // MIUI 上占位按钮反复出幺蛾子——1.8.16 消失、1.8.17 空白，自绘的想怎么画怎么画）。
         // 两态：根目录=真关闭；子目录=返回上一级，文案跟着变。
+        final android.app.Dialog[] dlgRef = new android.app.Dialog[1];
         boolean atRoot = !under(ceil, cur.getParentFile());
         TextView bottomBtn = ui.pill(atRoot ? "关闭" : "↑ 返回上级",
                 M3.PRIMARY_CONTAINER, M3.ON_PRIMARY_CONTAINER);
@@ -257,6 +253,10 @@ final class FileManager {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = ui.dp(10);
         bottomBtn.setOnClickListener(v -> {
+            android.app.Dialog dlg = dlgRef[0];
+            if (dlg == null) {
+                return;
+            }
             if (atRoot) {
                 dlg.dismiss();
                 if (current == dlg) {
@@ -273,7 +273,12 @@ final class FileManager {
             }
         });
         box.addView(bottomBtn, blp);
-        styleDialog(act, ui, dlg);
+        android.app.Dialog dlg = Dlg.show(act, ui, "文件管理器", null,
+                body -> body.addView(scroll, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                null, null, null, null);
+        dlgRef[0] = dlg;
         return dlg;
     }
 
@@ -290,47 +295,39 @@ final class FileManager {
         }
         // 文件：导出 / 复制路径 / 重命名 / 删除
         final String[] actions = {"导出到下载目录", "复制绝对路径", "重命名", "删除"};
-        // 卡片式底部弹层（与全 App 弹窗样式统一）
-        android.app.Dialog dlg = new android.app.Dialog(act, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = ui.column();
-        GradientDrawable bg = ui.round(ui.pageBg(), 28);
-        bg.setCornerRadii(new float[]{
-                ui.dp(28), ui.dp(28), ui.dp(28), ui.dp(28), 0, 0, 0, 0});
-        root.setBackground(bg);
-        root.setPadding(ui.dp(16), ui.dp(14), ui.dp(16),
-                ui.dp(16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
-
-        root.addView(ui.text(f.getName(), 19, M3.ON_SURFACE, true));
-
         Runnable[] runs = {
                 () -> exportFile(act, ui, f),
                 () -> copyToClipboard(act, f.getAbsolutePath()),
                 () -> rename(act, ui, f),
                 () -> confirmDelete(act, ui, f),
         };
-        for (int i = 0; i < actions.length; i++) {
-            final Runnable run = runs[i];
-            TextView row = ui.text(actions[i], 15, M3.ON_SURFACE, false);
-            row.setPadding(ui.dp(12), ui.dp(13), ui.dp(12), ui.dp(13));
-            GradientDrawable rbg = ui.roundStroke(ui.pageBg(),
-                    14, ui.col(M3.OUTLINE_VARIANT), 1);
-            ui.clickable(row, rbg);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.setMargins(0, 0, 0, ui.dp(6));
-            row.setOnClickListener(v -> {
-                dlg.dismiss();
-                run.run();
-            });
-            root.addView(row, rlp);
-        }
-        dlg.setContentView(root);
-        android.view.Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(android.view.Gravity.BOTTOM);
-        }
-        dlg.show();
+        // v3：走 SheetPanel + 白卡选项行（和 UsageFilterView.showOptions 同一套）：
+        // 14.5sp 粗行、行间 1px 分隔线；「删除」是破坏性操作，用 ERROR 色字。
+        SheetPanel.show(act, ui, f.getName(), null, (list, dlg) -> {
+            LinearLayout card = SheetKit.whiteCard(act, ui);
+            for (int i = 0; i < actions.length; i++) {
+                final Runnable run = runs[i];
+                if (i > 0) {
+                    card.addView(SheetKit.divider(act, ui));
+                }
+                LinearLayout item = ui.row();
+                ui.clickable(item, ui.round(0x00000000, 12));
+                item.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                item.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+                TextView label = ui.text(actions[i], 14.5f,
+                        i == 3 ? M3.ERROR : M3.ON_SURFACE, true);
+                label.setSingleLine(true);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                item.addView(label, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                item.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    run.run();
+                });
+                card.addView(item);
+            }
+            list.addView(card);
+        });
     }
 
     // ---------------------- 导出到下载目录 ----------------------
@@ -363,24 +360,28 @@ final class FileManager {
     private static void exportDir(final Activity act, final Ui ui, final File dir) {
         final long size = dirSize(dir);
         if (size > 50L * 1024 * 1024) {
-            AlertDialog dlg = new AlertDialog.Builder(act)
-                    .setTitle("导出此目录")
-                    .setMessage("这个目录约 " + human(size) + "，打包可能需要一会儿，确定吗？")
-                    .setPositiveButton("打包导出", (d, w) -> doExportDir(act, ui, dir))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            styleDialog(act, ui, dlg);
-            dlg.show();
+            Dlg.show(act, ui, "导出此目录",
+                    "这个目录约 " + human(size) + "，打包可能需要一会儿，确定吗？",
+                    null, "打包导出", () -> doExportDir(act, ui, dir),
+                    new String[]{act.getString(android.R.string.cancel)},
+                    new Runnable[]{null});
             return;
         }
         doExportDir(act, ui, dir);
     }
 
     private static void doExportDir(final Activity act, final Ui ui, final File dir) {
-        final ProgressDialog pd = new ProgressDialog(act);
-        pd.setMessage("正在打包…");
+        final android.app.Dialog pd = Dlg.show(act, ui, "正在打包…", null,
+                body -> {
+                    android.widget.ProgressBar pb =
+                            new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                },
+                null, null, null, null);
         pd.setCancelable(false);
-        pd.show();
         new Thread(() -> {
             File tmp = null;
             try {
@@ -633,10 +634,11 @@ final class FileManager {
         input.setTextColor(ui.col(M3.ON_SURFACE));
         int p = ui.dp(12);
         input.setPadding(p, p, p, p);
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle("重命名")
-                .setView(input)
-                .setPositiveButton("确定", (d, w) -> {
+        Dlg.show(act, ui, "重命名", null,
+                body -> body.addView(input, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT)),
+                "确定", () -> {
                     String name = PluginTools.sanitize(input.getText().toString().trim());
                     if (name.isEmpty()) {
                         return;
@@ -649,11 +651,9 @@ final class FileManager {
                     } else {
                         Toast.makeText(act, "重命名失败", Toast.LENGTH_SHORT).show();
                     }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        styleDialog(act, ui, dlg);
-        dlg.show();
+                },
+                new String[]{act.getString(android.R.string.cancel)},
+                new Runnable[]{null});
     }
 
     /** 这些目录一动，App 的配置/登录态就没了，删之前额外警告一次。 */
@@ -667,15 +667,14 @@ final class FileManager {
         String extra = isCritical(f)
                 ? "\n\n⚠️ 这是 App 的关键目录：删掉会丢失设置、账号登录态或插件数据。"
                 : "";
-        new AlertDialog.Builder(act)
-                .setTitle("删除")
-                .setMessage("确定删除 " + f.getName() + " 吗？" + extra)
-                .setPositiveButton("删除", (d, w) -> {
+        Dlg.show(act, ui, "删除",
+                "确定删除 " + f.getName() + " 吗？" + extra,
+                null, "删除", () -> {
                     PluginTools.deleteRecursive(f);
                     reopen(act, ui, f.getParentFile());
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                },
+                new String[]{act.getString(android.R.string.cancel)},
+                new Runnable[]{null});
     }
 
     private static void copyToClipboard(final Activity act, String s) {
@@ -750,14 +749,5 @@ final class FileManager {
             i++;
         } while (v >= 1024 && i < u.length - 1);
         return String.format(Locale.US, "%.1f %s", v, u[i]);
-    }
-
-    private static void styleDialog(Activity act, Ui ui, AlertDialog dlg) {
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
-        }
     }
 }

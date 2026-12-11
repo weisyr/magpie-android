@@ -37,63 +37,44 @@ final class LayoutScaleSheet {
 
         final int curBtn = cb;
         SheetPanel.show(act, ui, "布局/字体大小",
-                "选完立刻生效。「自适应」按你这台手机的屏幕宽度和系统字体自动算，"
-                        + "换手机或调系统字体都会跟着变；"
-                        + "「小/适中/大」是固定倍率，选多大就是多大（不再叠加系统字体）。",
+                "选完立刻生效。「自适应」按屏幕和系统字体自动算，其余是固定倍率。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {
-                        // 4 个档位：两行两列
-                        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
-                            LinearLayout row = ui.row();
-                            row.setLayoutParams(ui.matchWrap(rowIdx == 0 ? 10 : 8));
-                            for (int col = 0; col < 2; col++) {
-                                final int mode = rowIdx * 2 + col;
-                                boolean on = curBtn == mode;
-                                TextView chip = ui.pill(NAMES[mode],
-                                        on ? M3.PRIMARY_CONTAINER : M3.SURFACE_CONTAINER_HIGH,
-                                        on ? M3.ON_PRIMARY_CONTAINER : M3.ON_SURFACE);
-                                chip.setGravity(android.view.Gravity.CENTER);
-                                chip.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-                                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                                if (col == 1) {
-                                    lp.leftMargin = ui.dp(8);
-                                }
-                                chip.setLayoutParams(lp);
-                                chip.setOnClickListener(new View.OnClickListener() {
-                                    @Override
-                                    public void onClick(View v) {
-                                        int want = BTN2MODE[mode];
-                                        if (want == Prefs.layoutMode(act)) {
-                                            return;
-                                        }
-                                        Prefs.setLayoutMode(act, want);
-                                        dlg.dismiss();
-                                        ThemeSwitch.recreate(act);
+                        // 4 个档位：分段选择（替代原来的 2×2 药丸）
+                        LinearLayout seg = SheetKit.segmented(act, ui, NAMES, curBtn,
+                                idx -> {
+                                    int want = BTN2MODE[idx];
+                                    if (want == Prefs.layoutMode(act)) {
+                                        return;
                                     }
+                                    Prefs.setLayoutMode(act, want);
+                                    dlg.dismiss();
+                                    ThemeSwitch.recreate(act);
                                 });
-                                row.addView(chip);
-                            }
-                            list.addView(row);
-                        }
+                        list.addView(seg);
 
-                        // 当前生效值
-                        list.addView(ui.text(currentText(act, curPref), 11.5f,
-                                M3.ON_SURFACE_VARIANT, false), ui.matchWrap(14));
+                        // 当前生效值（一行小字）
+                        TextView cur = ui.text(currentText(act, curPref), 12,
+                                M3.ON_SURFACE_VARIANT, false);
+                        cur.setLineSpacing(ui.dp(2), 1f);
+                        cur.setLayoutParams(ui.matchWrap(12));
+                        list.addView(cur);
 
                         TextView tip = ui.text("提示：调到「大」后如果某些地方还是挤，"
                                         + "可以再配合「界面主题」里的排版风格一起调。",
-                                11, M3.ON_SURFACE_VARIANT, false);
+                                12, M3.ON_SURFACE_VARIANT, false);
                         tip.setLineSpacing(ui.dp(2), 1f);
+                        tip.setLayoutParams(ui.matchWrap(8));
                         list.addView(tip);
 
-                        // 恢复默认
-                        TextView reset = ui.pill("恢复默认（自适应）",
-                                M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
+                        // 恢复默认：白底幽灵按钮
+                        TextView reset = ui.text("恢复默认（自适应）", 14, M3.ON_SURFACE, true);
+                        reset.setBackground(ui.card(14));
                         reset.setGravity(android.view.Gravity.CENTER);
-                        reset.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-                        reset.setLayoutParams(ui.matchWrap(16));
+                        reset.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+                        reset.setLayoutParams(ui.matchWrap(8));
+                        reset.setClickable(true);
                         reset.setOnClickListener(new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {

@@ -1,7 +1,7 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -48,7 +48,7 @@ final class PartSheet {
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 标题 + token 数
+        // 色点 + token 数（标题已由 SheetPanel 显示）
         LinearLayout head = new LinearLayout(act);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -60,23 +60,12 @@ final class PartSheet {
         dot.setBackground(dd);
         head.addView(dot, new LinearLayout.LayoutParams(ui.dp(10), ui.dp(10)));
 
-        TextView t = ui.text(title, 17, M3.ON_SURFACE, true);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+        TextView tok = ui.text(tokens + " token", 12.5f, M3.ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams toklp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = ui.dp(8);
-        head.addView(t, tlp);
-
-        head.addView(ui.text(tokens + " token", 12.5f, M3.ON_SURFACE_VARIANT, false));
+        toklp.leftMargin = ui.dp(8);
+        head.addView(tok, toklp);
         root.addView(head);
-
-        TextView note = ui.text("即 magpie 发出的内容，开启脱敏时为脱敏后的内容。"
-                + "仅在内存中保留最近 10 个请求。", 12, M3.ON_SURFACE_VARIANT, false);
-        note.setLineSpacing(ui.dp(2), 1f);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = ui.dp(10);
-        note.setLayoutParams(nlp);
-        root.addView(note);
 
         // 原文容器（异步填）
         final LinearLayout body = new LinearLayout(act);
@@ -93,18 +82,10 @@ final class PartSheet {
 
         // 弹窗关掉 / Activity 销毁后就不再往已移除的视图里塞东西。
         final boolean[] cancelled = {false};
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setView(scroll)
-                .setPositiveButton("关闭", null)
-                .create();
+        Dialog dlg = SheetPanel.show(act, ui, title,
+                "即 magpie 发出的内容，开启脱敏时为脱敏后的内容。仅在内存中保留最近 10 个请求。",
+                (list, d) -> list.addView(scroll));
         dlg.setOnDismissListener(d -> cancelled[0] = true);
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
-        }
-        dlg.show();
 
         // 后台去捞请求体（守护线程：Activity 先走也不会拖住进程）
         final long routeId = route.optLong("id", 0);
@@ -149,7 +130,7 @@ final class PartSheet {
                                 android.widget.Toast.LENGTH_SHORT).show();
                     }
                 });
-                root.addView(copy, 2, copyLp);
+                root.addView(copy, 1, copyLp);
 
                 final java.util.List<String> chunks = splitChunks(full);
                 final int totalLines = countLines(full);

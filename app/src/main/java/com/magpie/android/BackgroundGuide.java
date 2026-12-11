@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,64 +25,55 @@ public final class BackgroundGuide {
 
     /** @param entry true=从设置页进入（底部按钮是“完成”）；false=首次启动（含以后再说/不再提示）。 */
     public static void show(Activity activity, boolean entry) {
-        int[] c = M3.current(activity);
+        final Ui ui = new Ui(activity);
+        Dlg.show(activity, ui,
+                activity.getString(R.string.background_guide_title),
+                activity.getString(R.string.background_guide_intro),
+                body -> {
+                    LinearLayout card = SheetKit.whiteCard(activity, ui);
+                    card.addView(step(activity, ui,
+                            R.drawable.ic_bell,
+                            activity.getString(R.string.background_guide_notifications),
+                            activity.getString(R.string.background_guide_notifications_hint),
+                            activity.getString(R.string.background_guide_open),
+                            () -> openNotificationSettings(activity)));
+                    card.addView(SheetKit.divider(activity, ui));
+                    card.addView(step(activity, ui,
+                            R.drawable.ic_battery,
+                            activity.getString(R.string.background_guide_battery),
+                            activity.getString(R.string.background_guide_battery_hint),
+                            activity.getString(R.string.background_guide_open),
+                            () -> openBatterySettings(activity)));
+                    card.addView(SheetKit.divider(activity, ui));
+                    card.addView(step(activity, ui,
+                            R.drawable.ic_settings,
+                            activity.getString(R.string.background_guide_xiaomi),
+                            activity.getString(R.string.background_guide_xiaomi_hint),
+                            null, null));
+                    body.addView(card);
 
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(activity, 20);
-        box.setPadding(pad, dp(activity, 4), pad, 0);
-
-        LinearLayout rowN = step(activity, c,
-                activity.getString(R.string.background_guide_notifications),
-                activity.getString(R.string.background_guide_notifications_hint),
-                activity.getString(R.string.background_guide_open),
-                () -> openNotificationSettings(activity));
-        box.addView(rowN);
-
-        LinearLayout rowB = step(activity, c,
-                activity.getString(R.string.background_guide_battery),
-                activity.getString(R.string.background_guide_battery_hint),
-                activity.getString(R.string.background_guide_open),
-                () -> openBatterySettings(activity));
-        box.addView(rowB);
-
-        LinearLayout rowX = step(activity, c,
-                activity.getString(R.string.background_guide_xiaomi),
-                activity.getString(R.string.background_guide_xiaomi_hint), null, null);
-        box.addView(rowX);
-
-        TextView note = new TextView(activity);
-        note.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 11f));
-        note.setTextColor(c[M3.OUTLINE]);
-        note.setText(R.string.lan_security);
-        note.setPadding(0, dp(activity, 12), 0, 0);
-        box.addView(note);
-
-        AlertDialog dlg = new AlertDialog.Builder(activity)
-                .setTitle(R.string.background_guide_title)
-                .setMessage(R.string.background_guide_intro)
-                .setView(box)
-                .setNegativeButton(entry
-                        ? R.string.background_guide_done
-                        : R.string.background_guide_later, null)
-                .setPositiveButton(entry
-                        ? android.R.string.ok
-                        : R.string.background_guide_never,
-                        (d, w) -> Prefs.setBackgroundGuideSeen(activity, true))
-                .create();
-        style(dlg, c);
-        dlg.show();
-        // “不再提示”只在首次引导里出现；从设置页进入时不动已读标记
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            Prefs.setBackgroundGuideSeen(activity, true);
-            dlg.dismiss();
-        });
-        dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-            if (!entry) {
-                Prefs.setBackgroundGuideSeen(activity, true);
-            }
-            dlg.dismiss();
-        });
+                    TextView note = ui.text(activity.getString(R.string.lan_security),
+                            12, M3.ON_SURFACE_VARIANT, false);
+                    note.setLineSpacing(ui.dp(2), 1f);
+                    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    nlp.topMargin = ui.dp(12);
+                    body.addView(note, nlp);
+                },
+                // 主按钮：首次是「不再提示」，设置页是「确定」
+                entry ? activity.getString(android.R.string.ok)
+                        : activity.getString(R.string.background_guide_never),
+                () -> Prefs.setBackgroundGuideSeen(activity, true),
+                // 次按钮：首次是「以后再说」，设置页是「完成」
+                new String[]{entry
+                        ? activity.getString(R.string.background_guide_done)
+                        : activity.getString(R.string.background_guide_later)},
+                new Runnable[]{() -> {
+                    if (!entry) {
+                        Prefs.setBackgroundGuideSeen(activity, true);
+                    }
+                }});
     }
 
     /** 首次打开 App 时使用：只有一次，之后被“以后再说/不再提示”关掉。 */
@@ -91,69 +83,22 @@ public final class BackgroundGuide {
         }
     }
 
-    private static LinearLayout step(Activity activity, int[] c, String title,
-                                     String hint, String action, Runnable onAction) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(activity, 10);
-        row.setLayoutParams(lp);
-
-        TextView t = new TextView(activity);
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 13.5f));
-        t.setTextColor(c[M3.ON_SURFACE]);
-        t.setText(title);
-        row.addView(t);
-
-        TextView h = new TextView(activity);
-        h.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 12f));
-        h.setTextColor(c[M3.ON_SURFACE_VARIANT]);
-        h.setText(hint);
-        row.addView(h);
-
+    /** 白卡里的一步：语义图标块 + 标题 + 一行说明 + 右侧「去设置」小药丸。 */
+    private static LinearLayout step(Activity activity, Ui ui, int iconRes,
+                                     String title, String hint, String action,
+                                     Runnable onAction) {
+        TextView go = null;
         if (action != null && onAction != null) {
-            TextView go = new TextView(activity);
-            go.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(activity, 12.5f));
-            go.setTextColor(c[M3.PRIMARY]);
-            go.setText(action);
-            go.setPadding(0, dp(activity, 4), 0, 0);
+            go = ui.textColor(action, 12, ui.col(M3.ON_PRIMARY_CONTAINER), true);
+            go.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 999));
+            go.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+            go.setClickable(true);
             go.setOnClickListener(v -> onAction.run());
-            row.addView(go);
         }
+        LinearLayout row = SheetKit.iconRow(activity, ui, iconRes,
+                Pastel.hueFor(title), title, hint, go);
+        // 图标行默认只留一行副标题；电池那条说明较长，允许两行
         return row;
-    }
-
-    private static void style(AlertDialog dlg, int[] c) {
-        int stroke = (c[M3.PRIMARY] & 0x00FFFFFF) | 0x52000000;
-        android.graphics.drawable.GradientDrawable dbg =
-                new android.graphics.drawable.GradientDrawable();
-        dbg.setColor(M3.pageBg(dlg.getContext(), c));
-        dbg.setCornerRadius(dp(dlg.getContext(), 28));
-        dbg.setStroke(Math.max(1, dp(dlg.getContext(), 2)), stroke);
-        android.graphics.drawable.GradientDrawable btnBg =
-                new android.graphics.drawable.GradientDrawable();
-        btnBg.setColor(0x00000000);
-        btnBg.setCornerRadius(dp(dlg.getContext(), 999));
-        btnBg.setStroke(Math.max(1, dp(dlg.getContext(), 1)), stroke);
-        dlg.setOnShowListener(x -> {
-            android.view.Window w = dlg.getWindow();
-            if (w != null) {
-                w.setBackgroundDrawable(dbg);
-            }
-            for (int id : new int[]{AlertDialog.BUTTON_POSITIVE,
-                    AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE}) {
-                android.widget.Button b = dlg.getButton(id);
-                if (b != null) {
-                    b.setTextColor(c[M3.PRIMARY]);
-                    b.setBackground(btnBg);
-                }
-            }
-        });
-    }
-
-    private static int dp(Context ctx, int v) {
-        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 
     private static void openNotificationSettings(Context ctx) {

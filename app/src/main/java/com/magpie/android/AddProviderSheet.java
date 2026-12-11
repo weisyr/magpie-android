@@ -75,74 +75,41 @@ final class AddProviderSheet {
             return;
         }
 
-        final Dialog dialog = new Dialog(act, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ui.pageBg());
-        float r = ui.dp(28);
-        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        root.setBackground(bg);
-        root.setPadding(ui.dp(16), ui.dp(14), ui.dp(16),
-                ui.dp(16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
-
-        TextView title = ui.text("添加供应商", 21, M3.ON_SURFACE, true);
-        title.setPadding(ui.dp(4), 0, 0, ui.dp(4));
-        root.addView(title);
-
-        TextView sub = ui.text("选一家，填上它的 API key。地址和模型表 magpie 会自己铺好。",
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        sub.setPadding(ui.dp(4), 0, 0, ui.dp(10));
-        root.addView(sub);
-
-        ScrollView scroll = new ScrollView(act);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout list = new LinearLayout(act);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        for (final JSONObject p : presets) {
-            final String id = NativeData.str(p, "id", "");
-            final String name = NativeData.str(p, "name", id);
-            String note = NativeData.str(p, "note", "");
-            if (note.isEmpty()) {
-                note = NativeData.str(p, "short", "");
-            }
-            if (note.isEmpty()) {
-                note = id;
-            }
-            list.addView(row(act, ui, p, name, note, () -> {
-                dialog.dismiss();
-                askKey(act, ui, id, name, p, onAdded);
-            }));
-        }
-
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        dialog.setContentView(root);
-        Window w = dialog.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(Gravity.BOTTOM);
-            int screenH = act.getResources().getDisplayMetrics().heightPixels;
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (int) (screenH * 0.86f));
-        }
-        dialog.show();
+        SheetPanel.show(act, ui, "添加供应商",
+                "选一家，填上它的 API key。地址和模型表 magpie 会自己铺好。",
+                (list, dialog) -> {
+                    LinearLayout card = SheetKit.whiteCard(act, ui);
+                    for (int i = 0; i < presets.size(); i++) {
+                        final JSONObject p = presets.get(i);
+                        final String id = NativeData.str(p, "id", "");
+                        final String name = NativeData.str(p, "name", id);
+                        String note = NativeData.str(p, "note", "");
+                        if (note.isEmpty()) {
+                            note = NativeData.str(p, "short", "");
+                        }
+                        if (note.isEmpty()) {
+                            note = id;
+                        }
+                        if (i > 0) {
+                            card.addView(SheetKit.divider(act, ui));
+                        }
+                        card.addView(row(act, ui, p, name, note, () -> {
+                            dialog.dismiss();
+                            askKey(act, ui, id, name, p, onAdded);
+                        }));
+                    }
+                    list.addView(card);
+                });
     }
 
-    /** 一行：厂商 logo + 名字 + 一行说明。 */
+    /** 一行：厂商 logo + 名字 + 一行说明（白卡里的行，几何同 SheetKit.iconRow）。 */
     private static View row(Activity act, Ui ui, JSONObject preset,
                             String name, String note, Runnable action) {
         LinearLayout box = ui.row();
-        GradientDrawable bg = ui.roundStroke(ui.col(M3.SURFACE_CONTAINER), 16,
-                ui.col(M3.OUTLINE_VARIANT), 1);
-        ui.clickable(box, bg);
-        box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        ui.clickable(box, ui.round(0x00000000, 12));
+        box.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = ui.dp(7);
         box.setLayoutParams(lp);
 
         // 厂商 logo（没有就首字母）
@@ -170,9 +137,9 @@ final class AddProviderSheet {
         t.setSingleLine(true);
         texts.addView(t);
 
-        TextView s = ui.text(note, 11.5f, M3.ON_SURFACE_VARIANT, false);
-        s.setLineSpacing(ui.dp(1), 1f);
-        s.setLayoutParams(ui.matchWrap(2));
+        TextView s = ui.text(note, 12f, M3.ON_SURFACE_VARIANT, false);
+        s.setSingleLine(true);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(s);
 
         box.setOnClickListener(v -> action.run());
@@ -183,16 +150,6 @@ final class AddProviderSheet {
     private static void askKey(final Activity act, final Ui ui,
                                final String presetId, final String presetName,
                                final JSONObject preset, final Runnable onAdded) {
-        LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
-
-        TextView hint = ui.text("把 " + presetName + " 的 API key 贴进来。key 只存在手机的 "
-                        + "magpie 数据目录里，不会上传。",
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        hint.setLineSpacing(ui.dp(2), 1f);
-        box.addView(hint);
-
         final EditText key = new EditText(act);
         key.setHint("sk-…");
         key.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13));
@@ -207,10 +164,6 @@ final class AddProviderSheet {
         key.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         int p = ui.dp(12);
         key.setPadding(p, p, p, p);
-        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        klp.topMargin = ui.dp(12);
-        box.addView(key, klp);
 
         final EditText nameInput = new EditText(act);
         nameInput.setHint("名字（可留空，默认 " + presetName + "）");
@@ -219,15 +172,22 @@ final class AddProviderSheet {
         nameInput.setTextColor(ui.col(M3.ON_SURFACE));
         nameInput.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         nameInput.setPadding(p, p, p, p);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = ui.dp(8);
-        box.addView(nameInput, nlp);
 
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle("添加 " + presetName)
-                .setView(box)
-                .setPositiveButton("保存", (d, w) -> {
+        Dlg.show(act, ui, "添加 " + presetName,
+                "把 " + presetName + " 的 API key 贴进来。",
+                body -> {
+                    body.addView(key, ui.matchWrap(0));
+                    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    nlp.topMargin = ui.dp(8);
+                    body.addView(nameInput, nlp);
+                    TextView hint = ui.text("key 只存在手机的 magpie 数据目录里，不会上传。",
+                            12, M3.ON_SURFACE_VARIANT, false);
+                    hint.setLayoutParams(ui.matchWrap(8));
+                    body.addView(hint);
+                },
+                "保存", () -> {
                     String k = key.getText().toString().trim();
                     if (k.isEmpty()) {
                         toast(act, "没填 key，取消添加");
@@ -235,13 +195,8 @@ final class AddProviderSheet {
                     }
                     save(act, ui, presetId, k, nameInput.getText().toString().trim(),
                             preset, onAdded);
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-        }
-        dlg.show();
+                },
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     /** POST /api/provider/save：new + preset + key。 */

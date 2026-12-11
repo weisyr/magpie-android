@@ -415,84 +415,43 @@ final class UsageFilterView {
         }
         final String cur = currentValue == null ? "" : currentValue;
 
-        final Dialog dlg = new Dialog(host, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = new LinearLayout(host);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-        root.setBackground(ui.dialogBg());
+        SheetPanel.show(host, ui, title, "共 " + (labels.size() - 1) + " 项",
+                (list, dlg) -> {
+                    LinearLayout card = SheetKit.whiteCard(host, ui);
+                    for (int i = 0; i < labels.size(); i++) {
+                        final String value = values.get(i);
+                        boolean on = value.equals(cur);
+                        if (i > 0) {
+                            card.addView(SheetKit.divider(host, ui));
+                        }
 
-        TextView titleView = ui.text(title, 15, M3.ON_SURFACE, true);
-        titleView.setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(2));
-        root.addView(titleView, wrap());
-        TextView sub = ui.text("共 " + (labels.size() - 1) + " 项", 11,
-                M3.ON_SURFACE_VARIANT, false);
-        sub.setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(8));
-        root.addView(sub, wrap());
+                        LinearLayout item = ui.row();
+                        ui.clickable(item, ui.round(0x00000000, 12));
+                        item.setGravity(Gravity.CENTER_VERTICAL);
+                        item.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+                        TextView label = on
+                                ? ui.textColor(labels.get(i), 14.5f, Pastel.fg(host, hue), true)
+                                : ui.text(labels.get(i), 14.5f, M3.ON_SURFACE, false);
+                        label.setSingleLine(true);
+                        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        item.addView(label, new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        if (on) {
+                            TextView tick = ui.text("\u2713", 13,
+                                    M3.ON_PRIMARY_CONTAINER, true);
+                            item.addView(tick);
+                        }
 
-        ScrollView sc = new ScrollView(host);
-        sc.setVerticalScrollBarEnabled(false);
-        LinearLayout list = new LinearLayout(host);
-        list.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < labels.size(); i++) {
-            final String value = values.get(i);
-            boolean on = value.equals(cur);
-
-            LinearLayout item = new LinearLayout(host);
-            item.setOrientation(LinearLayout.HORIZONTAL);
-            item.setGravity(Gravity.CENTER_VERTICAL);
-            // 选中：该色相 16% 淡底、无描边；未选中：白底 + 发丝边
-            GradientDrawable bg;
-            if (on) {
-                bg = ui.round(Pastel.fill(host, hue, 0x29), 14);
-            } else {
-                int hair = M3.dark(host) ? ui.col(M3.OUTLINE_VARIANT)
-                        : ((ui.col(M3.ON_SURFACE) & 0x00FFFFFF) | 0x1F000000);
-                bg = ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 14, hair, 1f);
-            }
-            ui.clickable(item, bg);
-            item.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
-
-            TextView label = on
-                    ? ui.textColor(labels.get(i), 13, Pastel.fg(host, hue), true)
-                    : ui.text(labels.get(i), 13, M3.ON_SURFACE, false);
-            label.setSingleLine(true);
-            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            item.addView(label, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView tick = ui.text(on ? "\u2713" : "", 13,
-                    M3.ON_PRIMARY_CONTAINER, true);
-            item.addView(tick);
-
-            item.setOnClickListener(v -> {
-                dlg.dismiss();
-                if (onPick != null) {
-                    onPick.accept(value);
-                }
-            });
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            ilp.bottomMargin = ui.dp(6);
-            list.addView(item, ilp);
-        }
-        sc.addView(list, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        android.util.DisplayMetrics dm = host.getResources().getDisplayMetrics();
-        int maxH = (int) (dm.heightPixels * 0.6f);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                labels.size() > 8 ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT);
-        root.addView(sc, slp);
-
-        dlg.setContentView(root);
-        android.view.Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            int width = Math.max(ui.dp(240), dm.widthPixels - ui.dp(48));
-            w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setGravity(Gravity.CENTER);
-        }
-        dlg.show();
+                        item.setOnClickListener(v -> {
+                            dlg.dismiss();
+                            if (onPick != null) {
+                                onPick.accept(value);
+                            }
+                        });
+                        card.addView(item);
+                    }
+                    list.addView(card);
+                });
     }
 
     /** 从 /api/usage 的 models[] 去重出供应商列表与模型列表（不含「全部」）。 */

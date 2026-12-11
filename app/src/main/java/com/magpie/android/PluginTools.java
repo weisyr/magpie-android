@@ -1,8 +1,6 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
@@ -109,10 +107,38 @@ final class PluginTools {
         }
         final String[] items = names.toArray(new String[0]);
         final boolean[] checked = new boolean[items.length];
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle(R.string.plugin_pick_title)
-                .setMultiChoiceItems(items, checked, (d, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton(R.string.plugin_import_selected, (d, w) -> {
+        final Ui ui = new Ui(act);
+        Dlg.show(act, ui, act.getString(R.string.plugin_pick_title), null,
+                body -> {
+                    LinearLayout card = Dlg.infoCard(ui);
+                    final android.widget.ImageView[] checks =
+                            new android.widget.ImageView[items.length];
+                    for (int i = 0; i < items.length; i++) {
+                        final int idx = i;
+                        android.widget.ImageView check =
+                                new android.widget.ImageView(act);
+                        check.setImageResource(R.drawable.ic_check);
+                        check.setColorFilter(ui.col(M3.PRIMARY));
+                        check.setVisibility(android.view.View.INVISIBLE);
+                        checks[idx] = check;
+                        LinearLayout row = SheetKit.iconRow(act, ui,
+                                dirs.get(idx) ? R.drawable.ic_folder
+                                        : R.drawable.ic_file_text,
+                                Pastel.hueFor(items[idx]), items[idx], null, check);
+                        row.setOnClickListener(v -> {
+                            checked[idx] = !checked[idx];
+                            checks[idx].setVisibility(checked[idx]
+                                    ? android.view.View.VISIBLE
+                                    : android.view.View.INVISIBLE);
+                        });
+                        card.addView(row);
+                        if (i < items.length - 1) {
+                            Dlg.addDivider(card, ui);
+                        }
+                    }
+                    body.addView(card);
+                },
+                act.getString(R.string.plugin_import_selected), () -> {
                     List<String> sn = new ArrayList<>();
                     List<String> si = new ArrayList<>();
                     List<Boolean> sd = new ArrayList<>();
@@ -128,33 +154,23 @@ final class PluginTools {
                         return;
                     }
                     importSelected(act, tree, si, sn, sd);
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        if (style != null) {
-            style.apply(dlg);
-        }
-        Ui.style(act, dlg);
-        dlg.show();
+                },
+                new String[]{act.getString(android.R.string.cancel)},
+                new Runnable[]{null});
     }
 
     private static void confirmSingle(final Activity act, final Uri tree, final String childId,
                                       final String name, final boolean dir,
                                       final ShellUpdateFlow.Style style) {
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle(R.string.plugin_confirm_title)
-                .setMessage(act.getString(R.string.plugin_confirm_msg, name))
-                .setPositiveButton(R.string.plugin_confirm_ok, (d, w) -> importSelected(act, tree,
+        Dlg.show(act, new Ui(act), act.getString(R.string.plugin_confirm_title),
+                act.getString(R.string.plugin_confirm_msg, name),
+                null, act.getString(R.string.plugin_confirm_ok),
+                () -> importSelected(act, tree,
                         new ArrayList<>(java.util.Collections.singletonList(childId)),
                         new ArrayList<>(java.util.Collections.singletonList(name)),
-                        new ArrayList<>(java.util.Collections.singletonList(dir))))
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        if (style != null) {
-            style.apply(dlg);
-        }
-        Ui.style(act, dlg);
-        dlg.show();
+                        new ArrayList<>(java.util.Collections.singletonList(dir))),
+                new String[]{act.getString(android.R.string.cancel)},
+                new Runnable[]{null});
     }
 
     /** 批量导入勾选的插件（文件或目录），后台线程跑。 */
@@ -166,11 +182,19 @@ final class PluginTools {
             Toast.makeText(act, "正在导入，请稍候", Toast.LENGTH_SHORT).show();
             return;
         }
-        final ProgressDialog pd = new ProgressDialog(act);
-        pd.setMessage(act.getString(R.string.plugin_importing));
-        pd.setIndeterminate(true);
+        final Ui ui = new Ui(act);
+        final android.app.Dialog pd = Dlg.show(act, ui,
+                act.getString(R.string.plugin_importing), null,
+                body -> {
+                    android.widget.ProgressBar pb =
+                            new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                },
+                null, null, null, null);
         pd.setCancelable(false);
-        pd.show();
         new Thread(() -> {
             try {
                 cleanRemovedPlugins(act);
@@ -621,10 +645,11 @@ final class PluginTools {
         input.setPadding(inPad, inPad, inPad, inPad);
         box.addView(input);
 
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle(R.string.act_marvis_paste)
-                .setView(box)
-                .setPositiveButton(R.string.marvis_paste_ok, (d, w) -> {
+        Dlg.show(act, ui, act.getString(R.string.act_marvis_paste), null,
+                body -> body.addView(box, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT)),
+                act.getString(R.string.marvis_paste_ok), () -> {
                     String url = input.getText().toString().trim();
                     if (url.isEmpty()) {
                         return;
@@ -634,14 +659,9 @@ final class PluginTools {
                     } else {
                         Toast.makeText(act, R.string.marvis_paste_failed, Toast.LENGTH_LONG).show();
                     }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        if (style != null) {
-            style.apply(dlg);
-        }
-        Ui.style(act, dlg);
-        dlg.show();
+                },
+                new String[]{act.getString(android.R.string.cancel)},
+                new Runnable[]{null});
     }
 
     private static boolean writeMarvisCallback(Context ctx, String url) {

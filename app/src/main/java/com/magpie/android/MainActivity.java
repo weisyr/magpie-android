@@ -3,7 +3,6 @@ package com.magpie.android;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
-import android.app.ProgressDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -323,10 +322,19 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         return d;
     }
 
-    /** M3 filled tonal 按钮：secondary container 底 + on-secondary container 字。 */
-    private void tonalButton(Button b, int[] s) {
-        b.setBackground(rounded(s[M3.SECONDARY_CONTAINER], 20));
-        b.setTextColor(s[M3.ON_SECONDARY_CONTAINER]);
+    /** v3 主操作：PRIMARY → TERTIARY 渐变（和菜单主卡同一条渐变）。 */
+    private void gradientButton(Button b, int[] s, Ui ui) {
+        b.setBackground(Dlg.primaryGradient(ui, 20));
+        b.setTextColor(s[M3.ON_PRIMARY]);
+        b.setAllCaps(false);
+        b.setStateListAnimator(null);
+        b.setPadding(dp(24), dp(12), dp(24), dp(12));
+    }
+
+    /** v3 次操作：白底幽灵按钮（Dlg 里次按钮同款：白卡底 + 深字）。 */
+    private void ghostButton(Button b, int[] s, Ui ui) {
+        b.setBackground(ui.card(14));
+        b.setTextColor(s[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setPadding(dp(24), dp(12), dp(24), dp(12));
@@ -352,9 +360,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
 
         statusTitle.setTextColor(s[M3.ON_SURFACE]);
         statusBody.setTextColor(s[M3.ON_SURFACE_VARIANT]);
-        tonalButton(retry, s);
-        tonalButton(showLog, s);
-        tonalButton(statusSettings, s);
+        Ui ui = new Ui(this);
+        gradientButton(retry, s, ui);
+        ghostButton(showLog, s, ui);
+        ghostButton(statusSettings, s, ui);
     }
 
     /** 网页最近一次上报的 --bg；0 = 还没报过（用壳主题色兜底）。 */
@@ -841,46 +850,58 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(view.getTitle())
-                        .setMessage(message)
-                        .setCancelable(false)
-                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
-                        .setOnCancelListener(d -> result.cancel())
-                        .show();
+                final Ui uiKit = new Ui(MainActivity.this);
+                android.app.Dialog d = Dlg.show(MainActivity.this, uiKit,
+                        view.getTitle(), message, null,
+                        MainActivity.this.getString(android.R.string.ok),
+                        () -> result.confirm(), null, null);
+                d.setCancelable(false);
+                d.setOnCancelListener(dlg -> result.cancel());
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(view.getTitle())
-                        .setMessage(message)
-                        .setCancelable(false)
-                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
-                        .setNegativeButton(android.R.string.cancel, (d, w) -> result.cancel())
-                        .setOnCancelListener(d -> result.cancel())
-                        .show();
+                final Ui uiKit = new Ui(MainActivity.this);
+                android.app.Dialog d = Dlg.show(MainActivity.this, uiKit,
+                        view.getTitle(), message, null,
+                        MainActivity.this.getString(android.R.string.ok),
+                        () -> result.confirm(),
+                        new String[]{MainActivity.this.getString(android.R.string.cancel)},
+                        new Runnable[]{() -> result.cancel()});
+                d.setCancelable(false);
+                d.setOnCancelListener(dlg -> result.cancel());
                 return true;
             }
 
             @Override
             public boolean onJsPrompt(WebView view, String url, String message, String defaultValue,
                                       JsPromptResult result) {
-                AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(view.getTitle())
-                        .setMessage(message)
-                        .setCancelable(false);
-                final android.widget.EditText input = new android.widget.EditText(MainActivity.this);
+                final Ui uiKit = new Ui(MainActivity.this);
+                final android.widget.EditText input =
+                        new android.widget.EditText(MainActivity.this);
                 input.setText(defaultValue);
-                b.setView(input);
-                b.setPositiveButton(android.R.string.ok, (d, w) -> result.confirm(input.getText().toString()));
-                b.setNegativeButton(android.R.string.cancel, (d, w) -> result.cancel());
-                b.setOnCancelListener(d -> result.cancel());
-                // 和全站弹窗统一：白底 + 发丝边 + 大圆角（系统默认是直角白框）
-                android.app.AlertDialog promptDlg = b.create();
-                Ui.style(MainActivity.this, promptDlg);
-                promptDlg.show();
+                input.setSingleLine(true);
+                input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, uiKit.spPx(13));
+                input.setTextColor(uiKit.col(M3.ON_SURFACE));
+                input.setHintTextColor(uiKit.col(M3.ON_SURFACE_VARIANT));
+                GradientDrawable ibg = new GradientDrawable();
+                ibg.setColor(uiKit.col(M3.SURFACE_CONTAINER_HIGHEST));
+                ibg.setCornerRadius(uiKit.dp(12));
+                ibg.setStroke(uiKit.dp(1), uiKit.col(M3.OUTLINE_VARIANT));
+                input.setBackground(ibg);
+                input.setPadding(uiKit.dp(12), uiKit.dp(11), uiKit.dp(12), uiKit.dp(11));
+                android.app.Dialog d = Dlg.show(MainActivity.this, uiKit,
+                        view.getTitle(), message,
+                        body -> body.addView(input, new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT)),
+                        MainActivity.this.getString(android.R.string.ok),
+                        () -> result.confirm(input.getText().toString()),
+                        new String[]{MainActivity.this.getString(android.R.string.cancel)},
+                        new Runnable[]{() -> result.cancel()});
+                d.setCancelable(false);
+                d.setOnCancelListener(dlg -> result.cancel());
                 return true;
             }
 
@@ -1223,21 +1244,28 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         }
     }
 
-    /** MenuSheet.Host：优先把动作交给存活的 NativeHome 实例；没有就带 extra 拉起它执行。 */
+    /**
+     * MenuSheet.Host：优先把动作交给存活的 NativeHome 实例；没有就带 extra 拉起它执行。
+     *
+     * <p>返回值沿用 {@link NativeHome#runMenuAction} 的约定：打开页面的动作
+     * 返回 true，网页宿主上的菜单留着（从那页回来直接回到菜单）；即时动作
+     * 返回 false，菜单关掉。拉起 NativeHome 时也返回 true。
+     */
     @Override
-    public void onMenuAction(int group, int index, String title) {
+    public boolean onMenuAction(int group, int index, String title) {
         try {
             NativeHome cur = NativeHome.CURRENT == null ? null : NativeHome.CURRENT.get();
             if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
-                cur.runMenuAction(group, index, title);
-                return;
+                return cur.runMenuAction(group, index, title);
             }
             Intent i = new Intent(this, NativeHome.class);
             i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             i.putExtra(NativeHome.EXTRA_RUN_MENU_ACTION, group * 1000 + index);
             startActivity(i);
+            return true;
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     /** JS 桥回调：内部页时直接打开 E2Sci 网页登录（MainActivity 不 finish，回来还在网页）。 */
@@ -1720,20 +1748,24 @@ public class MainActivity extends Activity implements MenuSheet.Host {
             tail = "(还没有输出)";
         }
         final String log = tail;
-        AlertDialog logDialog = new AlertDialog.Builder(this)
-                .setTitle("magpie 日志（" + GatewayService.logFile(this).getAbsolutePath() + "）")
-                .setMessage(log)
-                .setNeutralButton("复制", (d, w) -> {
+        final Ui uiKit = new Ui(this);
+        // v3：标题只留「magpie 日志」，完整路径放副标题（原来全塞在标题里会换好几行）。
+        Dlg.show(this, uiKit, "magpie 日志",
+                GatewayService.logFile(this).getAbsolutePath(),
+                body -> {
+                    TextView t = uiKit.mono(log, 11.5f, M3.ON_SURFACE_VARIANT);
+                    t.setTextIsSelectable(true);
+                    body.addView(t);
+                },
+                "关闭", null,
+                new String[]{"复制"},
+                new Runnable[]{() -> {
                     android.content.ClipboardManager cm =
                             (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("magpie", log));
                     }
-                })
-                .setPositiveButton("关闭", null)
-                .create();
-        styleDialog(logDialog);
-        logDialog.show();
+                }});
     }
 
     private void openSettings() {

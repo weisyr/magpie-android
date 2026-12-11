@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
@@ -155,15 +156,45 @@ public final class WebLoginActivity extends Activity {
             }
         }
 
+        final Ui uiKit = new Ui(this);
+        // 沉浸状态栏：内容铺到状态栏下面，状态栏区透出页面自己的底色，
+        // 和页面连成一片，不再有断层（Ui.setupImmersive）。
+        Ui.setupImmersive(this, uiKit);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (getResources().getDisplayMetrics().density * 12);
+        root.setBackgroundColor(uiKit.col(M3.SURFACE));
+        // 上下自己让出系统栏：提示卡不压到时间和电量下面，WebView 底部不压到导航条下面。
+        root.setPadding(0, Ui.statusBarHeight(this), 0, Ui.navBarHeight(this));
+        int pad = uiKit.dp(12);
+        // 顶部提示：v3 白卡 + 语义图标块 + 一行副标题色文字（文案、WebView 行为都不动）
+        LinearLayout hintCard = new LinearLayout(this);
+        hintCard.setOrientation(LinearLayout.HORIZONTAL);
+        hintCard.setBackground(uiKit.card(18));
+        if (uiKit.style.elevationDp > 0) {
+            hintCard.setElevation(uiKit.dp(uiKit.style.elevationDp));
+        } else {
+            hintCard.setElevation(uiKit.dp(1));
+        }
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(pad, pad, pad, pad);
+        hintCard.setLayoutParams(cardLp);
+        hintCard.setPadding(pad, pad, pad, pad);
+        hintCard.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        View iconBox = Pastel.iconBox(this, uiKit, R.drawable.ic_info,
+                Pastel.hueFor("登录"), 30, 15);
+        hintCard.addView(iconBox, new LinearLayout.LayoutParams(uiKit.dp(30), uiKit.dp(30)));
         TextView hint = new TextView(this);
         hint.setText("登录完成后会自动完成授权，窗口随即关闭。\n"
                 + "请先在供应商页点『登录』（插件开始等待），再回到这里在 App 内登录。");
-        hint.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hintLp.leftMargin = uiKit.dp(11);
+        hint.setLayoutParams(hintLp);
+        hint.setTextColor(uiKit.col(M3.ON_SURFACE_VARIANT));
         hint.setTextSize(12.5f);
-        root.addView(hint);
+        hintCard.addView(hint);
+        root.addView(hintCard);
 
         if ("mclaw".equals(provider)) {
             CookieManager.getInstance().setAcceptCookie(true);

@@ -1,7 +1,6 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.ProgressDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.util.Base64;
@@ -39,7 +38,7 @@ final class BackupImport {
     /** 记住这次的 Activity 与口令输入框，回调时用。 */
     private static Activity pendingAct;
     private static EditText pendingPass;
-    private static ProgressDialog pendingDlg;
+    private static android.app.Dialog pendingDlg;
 
     private BackupImport() {
     }
@@ -64,12 +63,12 @@ final class BackupImport {
         plp.height = ui.dp(48);
         col.addView(pass, plp);
 
-        new android.app.AlertDialog.Builder(act)
-                .setTitle("导入备份")
-                .setView(col)
-                .setPositiveButton("选择文件…", (d, w) -> pickFile(act, pass))
-                .setNegativeButton("取消", null)
-                .show();
+        Dlg.show(act, ui, "导入备份", null,
+                body -> body.addView(col, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT)),
+                "选择文件…", () -> pickFile(act, pass),
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     private static void pickFile(Activity act, EditText pass) {
@@ -108,7 +107,17 @@ final class BackupImport {
     }
 
     private static void doImport(final Activity act, final Uri uri, final String pass) {
-        final ProgressDialog dlg = ProgressDialog.show(act, null, "正在导入备份…", true, false);
+        final android.app.Dialog dlg = Dlg.show(act, new Ui(act), "正在导入备份…", null,
+                body -> {
+                    android.widget.ProgressBar pb =
+                            new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                },
+                null, null, null, null);
+        dlg.setCancelable(false);
         pendingDlg = dlg;
         new Thread(() -> {
             try {
@@ -240,10 +249,11 @@ final class BackupImport {
         p2.height = ui.dp(48);
         col.addView(pass2, p2);
 
-        new android.app.AlertDialog.Builder(act)
-                .setTitle("导出备份")
-                .setView(col)
-                .setPositiveButton("导出", (d, w) -> {
+        Dlg.show(act, ui, "导出备份", null,
+                body -> body.addView(col, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT)),
+                "导出", () -> {
                     String a = pass1.getText().toString();
                     String b = pass2.getText().toString();
                     if (a.isEmpty()) {
@@ -255,13 +265,22 @@ final class BackupImport {
                         return;
                     }
                     doExport(act, a);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                },
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     private static void doExport(final Activity act, final String pass) {
-        final ProgressDialog dlg = ProgressDialog.show(act, null, "正在导出备份…", true, false);
+        final android.app.Dialog dlg = Dlg.show(act, new Ui(act), "正在导出备份…", null,
+                body -> {
+                    android.widget.ProgressBar pb =
+                            new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                },
+                null, null, null, null);
+        dlg.setCancelable(false);
         new Thread(() -> {
             try {
                 JSONObject body = new JSONObject();

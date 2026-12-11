@@ -2,7 +2,6 @@ package com.magpie.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
@@ -10,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.io.File;
@@ -54,25 +54,23 @@ final class ShellUpdateFlow {
                 return;
             }
             final String mirror = Prefs.shellMirror(act);
-            AlertDialog dlg = new AlertDialog.Builder(act)
-                    .setTitle(R.string.shell_update_title)
-                    .setMessage(act.getString(R.string.shell_update_auto_found, r.latestTag)
-                            + pkgNote(r))
-                    .setPositiveButton(R.string.shell_download_install, (d, w) -> {
+            final Ui ui = new Ui(act);
+            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                    act.getString(R.string.shell_update_auto_found, r.latestTag)
+                            + pkgNote(r),
+                    null,
+                    act.getString(R.string.shell_download_install),
+                    () -> {
                         if (r.hasApk()) {
                             downloadAndInstall(act, ShellUpdater.mirrored(mirror, r.downloadUrl),
                                     onStyle);
                         } else {
                             openPage(act, r.page);
                         }
-                    })
-                    .setNeutralButton(R.string.shell_open_page, (d, w) -> openPage(act, r.page))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            if (onStyle != null) {
-                onStyle.apply(dlg);
-            }
-            dlg.show();
+                    },
+                    new String[]{act.getString(R.string.shell_open_page),
+                            act.getString(android.R.string.cancel)},
+                    new Runnable[]{() -> openPage(act, r.page), null});
         });
     }
 
@@ -80,31 +78,22 @@ final class ShellUpdateFlow {
     static void checkNow(final Activity act, final Style onStyle) {
         final String local = ShellUpdater.localVersion(act);
         ShellUpdater.check(act, r -> {
+            final Ui ui = new Ui(act);
             if (!r.ok()) {
-                AlertDialog dlg = new AlertDialog.Builder(act)
-                        .setTitle(R.string.shell_update_title)
-                        .setMessage(act.getString(R.string.shell_update_failed, r.error)
-                                + "\n可换一个更新源（镜像）后重试。")
-                        .setPositiveButton(android.R.string.ok, null)
-                        .setNeutralButton(R.string.update_change_source,
-                                (d, w) -> UpdateMirror.showPicker(act, null))
-                        .create();
-                if (onStyle != null) {
-                    onStyle.apply(dlg);
-                }
-                dlg.show();
+                Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                        act.getString(R.string.shell_update_failed, r.error)
+                                + "\n可换一个更新源（镜像）后重试。",
+                        null,
+                        act.getString(android.R.string.ok), null,
+                        new String[]{act.getString(R.string.update_change_source)},
+                        new Runnable[]{() -> UpdateMirror.showPicker(act, null)});
                 return;
             }
             if (!ShellUpdater.newer(r.latestTag, local)) {
-                AlertDialog dlg = new AlertDialog.Builder(act)
-                        .setTitle(R.string.shell_update_title)
-                        .setMessage(act.getString(R.string.shell_update_latest, local))
-                        .setPositiveButton(android.R.string.ok, null)
-                        .create();
-                if (onStyle != null) {
-                    onStyle.apply(dlg);
-                }
-                dlg.show();
+                Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                        act.getString(R.string.shell_update_latest, local),
+                        null,
+                        act.getString(android.R.string.ok), null, null, null);
                 return;
             }
             final String mirror = Prefs.shellMirror(act);
@@ -115,20 +104,15 @@ final class ShellUpdateFlow {
             final String url = ShellUpdater.mirrored(mirror, r.downloadUrl);
             String mirrorName = mirror == null || mirror.isEmpty()
                     ? act.getString(R.string.shell_mirror_official) : mirror;
-            AlertDialog dlg = new AlertDialog.Builder(act)
-                    .setTitle(R.string.shell_update_title)
-                    .setMessage(act.getString(R.string.shell_update_available_download,
-                            r.latestTag, mirrorName) + pkgNote(r))
-                    .setPositiveButton(R.string.shell_download_install,
-                            (d, w) -> downloadAndInstall(act, url, onStyle))
-                    .setNeutralButton(R.string.shell_open_page,
-                            (d, w) -> openPage(act, r.page))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            if (onStyle != null) {
-                onStyle.apply(dlg);
-            }
-            dlg.show();
+            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                    act.getString(R.string.shell_update_available_download,
+                            r.latestTag, mirrorName) + pkgNote(r),
+                    null,
+                    act.getString(R.string.shell_download_install),
+                    () -> downloadAndInstall(act, url, onStyle),
+                    new String[]{act.getString(R.string.shell_open_page),
+                            act.getString(android.R.string.cancel)},
+                    new Runnable[]{() -> openPage(act, r.page), null});
         });
     }
 
@@ -158,10 +142,12 @@ final class ShellUpdateFlow {
     /** 下载到 cacheDir/apk/ 再拉起安装器。 */
     static void downloadAndInstall(final Activity act, final String url, final Style onStyle) {
         if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
-            AlertDialog dlg = new AlertDialog.Builder(act)
-                    .setTitle(R.string.shell_update_title)
-                    .setMessage(R.string.shell_need_unknown_source)
-                    .setPositiveButton(R.string.shell_go_settings, (d, w) -> {
+            final Ui ui = new Ui(act);
+            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                    act.getString(R.string.shell_need_unknown_source),
+                    null,
+                    act.getString(R.string.shell_go_settings),
+                    () -> {
                         try {
                             act.startActivity(new Intent(
                                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -170,20 +156,22 @@ final class ShellUpdateFlow {
                             Toast.makeText(act, R.string.shell_install_failed,
                                     Toast.LENGTH_LONG).show();
                         }
-                    })
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .create();
-            if (onStyle != null) {
-                onStyle.apply(dlg);
-            }
-            dlg.show();
+                    },
+                    new String[]{act.getString(android.R.string.cancel)},
+                    new Runnable[]{null});
             return;
         }
-        final ProgressDialog pd = new ProgressDialog(act);
-        pd.setMessage(act.getString(R.string.shell_downloading));
-        pd.setIndeterminate(true);
+        // v3：Dlg.show 的不定进度弹窗（和 FileManager 打包中同一套），无按钮、不可取消。
+        final android.app.Dialog pd = Dlg.show(act, new Ui(act),
+                act.getString(R.string.shell_downloading), null,
+                body -> {
+                    android.widget.ProgressBar pb = new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                }, null, null, null, null);
         pd.setCancelable(false);
-        pd.show();
         new Thread(() -> {
             File apk = null;
             String error = null;
@@ -205,18 +193,14 @@ final class ShellUpdateFlow {
                     pd.dismiss();
                 }
                 if (why != null || file == null) {
-                    AlertDialog dlg = new AlertDialog.Builder(act)
-                            .setTitle(R.string.shell_update_title)
-                            .setMessage(act.getString(R.string.shell_download_failed, why)
-                                    + "\n\n可到 Release 页手动下载完整包（没装内核、或壳子包不适用时，请下完整包）。")
-                            .setPositiveButton(android.R.string.ok, null)
-                            .setNeutralButton(R.string.shell_open_page,
-                                    (d, w) -> openPage(act, ShellUpdater.releasesPage()))
-                            .create();
-                    if (onStyle != null) {
-                        onStyle.apply(dlg);
-                    }
-                    dlg.show();
+                    final Ui ui = new Ui(act);
+                    Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                            act.getString(R.string.shell_download_failed, why)
+                                    + "\n\n可到 Release 页手动下载完整包（没装内核、或壳子包不适用时，请下完整包）。",
+                            null,
+                            act.getString(android.R.string.ok), null,
+                            new String[]{act.getString(R.string.shell_open_page)},
+                            new Runnable[]{() -> openPage(act, ShellUpdater.releasesPage())});
                     return;
                 }
                 Toast.makeText(act, "已下载" + pkgKindLabel(url) + "，正在打开安装器…",
@@ -269,7 +253,12 @@ final class ShellUpdateFlow {
         }
     }
 
-    /** 对话框上色的回调（原生界面按 M3 令牌，旧壳也按令牌）。 */
+    /**
+     * 对话框上色的回调（原生界面按 M3 令牌，旧壳也按令牌）。
+     *
+     * <p>v3 起各弹窗改走 {@link Dlg#show}，自带同一套样式，不再经过这里；
+     * 保留接口只是为了不改调用方签名。
+     */
     interface Style {
         void apply(AlertDialog dlg);
     }

@@ -41,16 +41,6 @@ final class ReportIssue {
 
     /** 弹出上报面板：让用户写一句话描述，然后跳到 GitHub。 */
     static void show(final Activity act, final Ui ui) {
-        LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
-
-        TextView hint = ui.text("写一句发生了什么，会自动附上版本、机型和日志末尾。"
-                        + "点「去 GitHub 提交」后，在浏览器里点一下 Submit new issue 就行。",
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        hint.setLineSpacing(ui.dp(2), 1f);
-        box.addView(hint);
-
         final EditText input = new EditText(act);
         input.setHint("例如：全面屏上账号编辑弹窗文字被截断");
         input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
@@ -63,24 +53,25 @@ final class ReportIssue {
         input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         int p = ui.dp(12);
         input.setPadding(p, p, p, p);
-        LinearLayout.LayoutParams ilp = ui.matchWrap(12);
-        box.addView(input, ilp);
 
-        TextView info = ui.text(deviceLine(act), 11, M3.ON_SURFACE_VARIANT, false);
-        info.setLayoutParams(ui.matchWrap(8));
-        box.addView(info);
-
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle("上报问题到 GitHub")
-                .setView(box)
-                .setPositiveButton("去 GitHub 提交", (d, w) ->
-                        submit(act, input.getText().toString().trim()))
-                .setNeutralButton("只复制内容", (d, w) ->
-                        copyOnly(act, input.getText().toString().trim()))
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        style(act, ui, dlg);
-        dlg.show();
+        Dlg.show(act, ui, "上报问题到 GitHub",
+                "写一句发生了什么，会自动附上版本、机型和日志末尾。",
+                body -> {
+                    LinearLayout.LayoutParams ilp = ui.matchWrap(0);
+                    body.addView(input, ilp);
+                    TextView info = ui.text(deviceLine(act), 12,
+                            M3.ON_SURFACE_VARIANT, false);
+                    info.setLayoutParams(ui.matchWrap(8));
+                    body.addView(info);
+                    TextView go = ui.text("点「去 GitHub 提交」后，在浏览器里点一下 Submit new issue 就行。",
+                            12, M3.ON_SURFACE_VARIANT, false);
+                    go.setLineSpacing(ui.dp(2), 1f);
+                    go.setLayoutParams(ui.matchWrap(6));
+                    body.addView(go);
+                },
+                "去 GitHub 提交", () -> submit(act, input.getText().toString().trim()),
+                new String[]{"只复制内容", "取消"},
+                new Runnable[]{() -> copyOnly(act, input.getText().toString().trim()), null});
     }
 
     /** 组装 issue 正文：用户描述 + 诊断 + 日志末尾。 */
@@ -178,15 +169,6 @@ final class ReportIssue {
         ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("magpie", s));
-        }
-    }
-
-    private static void style(Activity act, Ui ui, AlertDialog dlg) {
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
         }
     }
 }

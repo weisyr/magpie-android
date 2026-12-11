@@ -38,9 +38,16 @@ import java.util.ArrayList;
  */
 public final class MenuSheet {
 
-    /** 菜单项点击回调：由宿主分发到具体动作。 */
+    /**
+     * 菜单项点击回调：由宿主分发到具体动作。
+     *
+     * <p>返回值 = 这次动作是不是打开了一个页面（抽屉页 / 弹窗 / 独立 Activity）：
+     * true 菜单留着不关，等那页回来时用户直接回到菜单；false 是即时动作
+     * （重启网关、复制链接），菜单按老样子关掉。开关行（隐藏最近任务）也返回 true，
+     * 它是菜单里的控件，拨完开关菜单不该自己关掉。
+     */
     public interface Host {
-        void onMenuAction(int group, int index, String title);
+        boolean onMenuAction(int group, int index, String title);
     }
 
     /** 一项在新分组里的位置：旧下标 + 新图标 + 右侧小字（hint 为 null = 不加）。 */
@@ -167,8 +174,10 @@ public final class MenuSheet {
         restart.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
         restart.setClickable(true);
         restart.setOnClickListener(v -> {
-            dialog.dismiss();
-            host.onMenuAction(1, 0, titles[1][0]);
+            // 重启网关是即时动作，宿主返回 false，菜单按老样子关掉。
+            if (!host.onMenuAction(1, 0, titles[1][0])) {
+                dialog.dismiss();
+            }
         });
         titleRow.addView(restart);
         root.addView(titleRow);
@@ -181,9 +190,11 @@ public final class MenuSheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 主卡：打开控制后台（旧下标 (0, 0)）。渐变走主题令牌，不硬编码浅色。
+        // 控制后台是独立 Activity，宿主返回 true：菜单留着，从网页回来直接回到菜单。
         list.addView(heroCard(act, ui, () -> {
-            dialog.dismiss();
-            host.onMenuAction(0, 0, titles[0][0]);
+            if (!host.onMenuAction(0, 0, titles[0][0])) {
+                dialog.dismiss();
+            }
         }));
         LinearLayout.LayoutParams heroLp = (LinearLayout.LayoutParams)
                 list.getChildAt(list.getChildCount() - 1).getLayoutParams();
@@ -253,9 +264,13 @@ public final class MenuSheet {
                 final Item item = grp.items[ii];
                 final String itemTitle = titles[item.oldG][item.oldI];
                 final int og = item.oldG, oi = item.oldI;
+                // 打开页面时菜单不关：子页（抽屉/弹窗/Activity）盖在上面，
+                // 它一关，底下的菜单直接露出来，就是「返回主菜单」。
+                // 即时动作宿主返回 false，菜单按老样子关掉。
                 Runnable run = () -> {
-                    dialog.dismiss();
-                    host.onMenuAction(og, oi, itemTitle);
+                    if (!host.onMenuAction(og, oi, itemTitle)) {
+                        dialog.dismiss();
+                    }
                 };
                 View row;
                 if (og == 1 && oi == 6) {
@@ -349,10 +364,15 @@ public final class MenuSheet {
         if (w != null) {
             w.setBackgroundDrawableResource(android.R.color.transparent);
             w.setGravity(Gravity.BOTTOM);
-            int maxH = (int) (act.getResources().getDisplayMetrics().heightPixels * 0.88f);
+            // 高度走全站统一口径（SheetPanel.sheetHeightPx，屏高 88%），
+            // 和所有抽屉页一样高。
+            int hp = act.getResources().getDisplayMetrics().heightPixels;
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.min(maxH, act.getResources().getDisplayMetrics().heightPixels));
+                    Math.min(SheetPanel.sheetHeightPx(act), hp));
         }
+        // 下滑关闭（和所有抽屉同一套）：抓手条、标题行直接拖；
+        // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
+        SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
         dialog.show();
     }
 

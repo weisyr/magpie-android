@@ -277,7 +277,7 @@ final class NativePageUsage extends NativePage {
         ensureSkeleton();
         body.removeAllViews();
         if (fromCache) {
-            cacheHint = ui.text("缓存 · 更新中…", 10.5f, M3.ON_SURFACE_VARIANT, false);
+            cacheHint = ui.text("缓存 · 更新中…", 12f, M3.ON_SURFACE_VARIANT, false);
             cacheHint.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(2));
             body.addView(cacheHint);
         }
@@ -293,7 +293,7 @@ final class NativePageUsage extends NativePage {
     }
 
     private View summaryCard(JSONObject usage) {
-        LinearLayout card = ui.cardWithMargin();
+        LinearLayout card = pageCard();
 
         long in = NativeData.lng(usage, "input");
         long out = NativeData.lng(usage, "output");
@@ -306,7 +306,7 @@ final class NativePageUsage extends NativePage {
         double hit = NativeData.cacheHit(usage, usage);
 
         String since = NativeData.str(usage, "since", "");
-        LinearLayout head = Pastel.sectionHeader(host, ui, R.drawable.ic_gauge,
+        LinearLayout head = sectionHead(R.drawable.ic_gauge,
                 NativeData.periodName(period), Pastel.SKY,
                 since.isEmpty() ? null : "自 " + NativeData.stamp(since));
         card.addView(head);
@@ -349,7 +349,7 @@ final class NativePageUsage extends NativePage {
             tail.append("缓存写 ").append(NativeData.tokens(cacheWrite));
         }
         if (tail.length() > 0) {
-            TextView t = ui.text(tail.toString(), 11, M3.ON_SURFACE_VARIANT, false);
+            TextView t = ui.text(tail.toString(), 12, M3.ON_SURFACE_VARIANT, false);
             t.setLayoutParams(ui.matchWrap(12));
             card.addView(t);
         }
@@ -359,11 +359,11 @@ final class NativePageUsage extends NativePage {
     // ------------------------------------------------------------------
 
     private View modelsCard(JSONObject usage) {
-        LinearLayout card = ui.cardWithMargin();
+        LinearLayout card = pageCard();
         JSONArray models = NativeData.arr(usage, "models");
 
         LinearLayout head = ui.row();
-        head.addView(Pastel.sectionHeader(host, ui, R.drawable.ic_chart_column,
+        head.addView(sectionHead(R.drawable.ic_chart_column,
                 "模型排行", Pastel.SAND, models.length() + " 个"), ui.weight(1));
         card.addView(head);
 
@@ -384,11 +384,14 @@ final class NativePageUsage extends NativePage {
             if (m == null) {
                 continue;
             }
+            if (i > 0) {
+                card.addView(rowDivider());
+            }
             card.addView(rankRow(m, top, i == 0));
         }
         if (models.length() > 8) {
             TextView more = ui.text("还有 " + (models.length() - 8) + " 个模型没列出来",
-                    11, M3.ON_SURFACE_VARIANT, false);
+                    12, M3.ON_SURFACE_VARIANT, false);
             more.setLayoutParams(ui.matchWrap(8));
             card.addView(more);
         }
@@ -408,11 +411,11 @@ final class NativePageUsage extends NativePage {
 
         LinearLayout head = ui.row();
         TextView name = ui.text(provider.isEmpty() ? model : model + " · " + NativeData.pretty(provider),
-                12.5f, M3.ON_SURFACE, first);
+                14.5f, M3.ON_SURFACE, true);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         head.addView(name, ui.weight(1));
-        TextView val = ui.text(NativeData.tokens(tokens), 12, M3.ON_SURFACE, false);
+        TextView val = ui.text(NativeData.tokens(tokens), 12.5f, M3.ON_SURFACE, false);
         head.addView(val);
         box.addView(head);
 
@@ -433,7 +436,7 @@ final class NativePageUsage extends NativePage {
         if (cost > 0) {
             sub += " · " + NativeData.cost(cost);
         }
-        TextView s = ui.text(sub, 10.5f, M3.ON_SURFACE_VARIANT, false);
+        TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
         s.setLayoutParams(ui.matchWrap(3));
         box.addView(s);
         return box;
@@ -442,13 +445,13 @@ final class NativePageUsage extends NativePage {
     // ------------------------------------------------------------------
 
     private View agentsCard(JSONObject usage) {
-        LinearLayout card = ui.cardWithMargin();
+        LinearLayout card = pageCard();
         JSONArray agents = NativeData.arr(usage, "agents");
 
         LinearLayout head = ui.row();
-        head.addView(Pastel.sectionHeader(host, ui, R.drawable.ic_circle_user_round,
+        head.addView(sectionHead(R.drawable.ic_circle_user_round,
                 "谁在用", Pastel.LAVENDER, null), ui.weight(1));
-        head.addView(ui.text(agents.length() + " 个", 11, M3.ON_SURFACE_VARIANT, false));
+        head.addView(ui.text(agents.length() + " 个", 12, M3.ON_SURFACE_VARIANT, false));
         card.addView(head);
 
         if (agents.length() == 0) {
@@ -462,14 +465,17 @@ final class NativePageUsage extends NativePage {
             if (a == null) {
                 continue;
             }
+            if (i > 0) {
+                card.addView(rowDivider());
+            }
             LinearLayout row = ui.row();
             row.setLayoutParams(ui.matchWrap(9));
             String id = NativeData.str(a, "id", "?");
             String nm = NativeData.str(a, "name", NativeData.pretty(id));
-            row.addView(ui.text(nm, 12.5f, M3.ON_SURFACE, i == 0), ui.weight(1));
+            row.addView(ui.text(nm, 14.5f, M3.ON_SURFACE, true), ui.weight(1));
             long tok = NativeData.lng(a, "input") + NativeData.lng(a, "output");
             row.addView(ui.text(NativeData.count(NativeData.num(a, "calls")) + " 次 · "
-                    + NativeData.tokens(tok), 11.5f, M3.ON_SURFACE_VARIANT, false));
+                    + NativeData.tokens(tok), 12, M3.ON_SURFACE_VARIANT, false));
             card.addView(row);
         }
         return card;
@@ -480,13 +486,13 @@ final class NativePageUsage extends NativePage {
     // ------------------------------------------------------------------
 
     private View requestsCard(JSONObject req, String why) {
-        LinearLayout card = ui.cardWithMargin();
+        LinearLayout card = pageCard();
         LinearLayout head = ui.row();
-        head.addView(Pastel.sectionHeader(host, ui, R.drawable.ic_clock,
+        head.addView(sectionHead(R.drawable.ic_clock,
                 "最近请求", Pastel.SKY, null), ui.weight(1));
         if (req != null) {
             head.addView(ui.text(String.valueOf(NativeData.num(req, "total")) + " 条",
-                    11, M3.ON_SURFACE_VARIANT, false));
+                    12, M3.ON_SURFACE_VARIANT, false));
         }
         card.addView(head);
 
@@ -513,14 +519,14 @@ final class NativePageUsage extends NativePage {
                 continue;
             }
             if (shown > 0) {
-                card.addView(ui.divider());
+                card.addView(rowDivider());
             }
             card.addView(requestRow(r));
             shown++;
         }
         if (rows.length() > shown) {
             TextView more = ui.text("只显示最近 " + shown + " 条，完整列表去网页界面看",
-                    11, M3.ON_SURFACE_VARIANT, false);
+                    12, M3.ON_SURFACE_VARIANT, false);
             more.setLayoutParams(ui.matchWrap(12));
             card.addView(more);
         }
@@ -547,12 +553,12 @@ final class NativePageUsage extends NativePage {
         String time = NativeData.str(r, "t", "");
 
         LinearLayout head = ui.row();
-        TextView t = ui.text(NativeData.clock(time), 11, M3.ON_SURFACE_VARIANT, false);
+        TextView t = ui.text(NativeData.clock(time), 12, M3.ON_SURFACE_VARIANT, false);
         t.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(42),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         head.addView(t);
 
-        TextView name = ui.text(model, 12.5f, failed ? M3.ERROR : M3.ON_SURFACE, false);
+        TextView name = ui.text(model, 14.5f, failed ? M3.ERROR : M3.ON_SURFACE, true);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         head.addView(name, ui.weight(1));
@@ -560,7 +566,7 @@ final class NativePageUsage extends NativePage {
         // 缓存命中率：行自带 in/out/cache_read/cache_write；无数据/分母<=0 不显示
         double cacheHit = CacheHit.pct(r);
         if (cacheHit >= 0) {
-            TextView ch = ui.text("缓存 " + NativeData.percent(cacheHit), 10,
+            TextView ch = ui.text("缓存 " + NativeData.percent(cacheHit), 11.5f,
                     M3.ON_SURFACE_VARIANT, false);
             LinearLayout.LayoutParams chlp = ui.wrap();
             chlp.leftMargin = ui.dp(6);
@@ -583,7 +589,7 @@ final class NativePageUsage extends NativePage {
                 times.append(NativeData.ms(ms));
             }
             if (times.length() > 0) {
-                head.addView(ui.text(times.toString(), 11,
+                head.addView(ui.text(times.toString(), 12,
                         M3.ON_SURFACE_VARIANT, false));
             }
         }
@@ -619,7 +625,7 @@ final class NativePageUsage extends NativePage {
             sub.append(err.length() > 60 ? err.substring(0, 60) + "…" : err);
         }
 
-        TextView s = ui.text(sub.toString(), 10.5f,
+        TextView s = ui.text(sub.toString(), 12,
                 failed ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
         s.setLayoutParams(ui.matchWrap(4));
         s.setSingleLine(true);

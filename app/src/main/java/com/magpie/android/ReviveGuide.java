@@ -7,6 +7,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 /** 方案 D：把用户导到各厂商的「电池无限制 / 自启动 / 最近任务锁定」设置页。 */
@@ -71,14 +73,19 @@ final class ReviveGuide {
     /** 锁定最近任务：各系统位置不同，弹图文说明。 */
     static void showRecentsTip(Activity act) {
         try {
-            new AlertDialog.Builder(act)
-                    .setTitle("锁定最近任务（后台更抗清理）")
-                    .setMessage("打开多任务界面（最近任务）→ 找到 Magpie 的卡片 → "
-                            + "下拉或点卡片右上角菜单 → 选择「锁定」（小锁图标）。\n\n"
-                            + "不同系统位置略有差异：MIUI/HyperOS 是长按卡片选锁定；"
-                            + "ColorOS/OriginOS 是下拉卡片出现锁头。锁定后划不掉，后台更稳。")
-                    .setPositiveButton("知道了", null)
-                    .show();
+            final Ui ui = new Ui(act);
+            Dlg.show(act, ui, "锁定最近任务（后台更抗清理）",
+                    "打开多任务界面（最近任务）→ 找到 Magpie 的卡片 → "
+                            + "下拉或点卡片右上角菜单 → 选择「锁定」（小锁图标）。",
+                    body -> {
+                        TextView tip = ui.text(
+                                "不同系统位置略有差异：MIUI/HyperOS 是长按卡片选锁定；"
+                                        + "ColorOS/OriginOS 是下拉卡片出现锁头。锁定后划不掉，后台更稳。",
+                                12, M3.ON_SURFACE_VARIANT, false);
+                        tip.setLineSpacing(ui.dp(2), 1f);
+                        body.addView(tip);
+                    },
+                    "知道了", null, null, null);
         } catch (Throwable ignored) {
         }
     }

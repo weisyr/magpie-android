@@ -1611,7 +1611,17 @@ public class NativeHome extends Activity {
         openWebLogin(WebLoginActivity.URL_CHATEXCEL);
     }
 
-    void runMenuAction(int group, int index, String title) {
+    /**
+     * 菜单动作分发。
+     *
+     * <p>返回值 = 这次动作是不是打开了一个页面：true 菜单留着不关，那页回来时
+     * 用户直接回到菜单（抽屉页盖在菜单上面，关了就露出菜单；独立 Activity
+     * 回来时菜单还在 NativeHome 里等着）。只有两个即时动作返回 false，
+     * 菜单按老样子关掉：重启网关（1, 0）、复制登录链接（4, 0）。
+     * 开关行（1, 6）也是 true——它是菜单里的控件，拨完开关菜单不该自己关。
+     */
+    boolean runMenuAction(int group, int index, String title) {
+        boolean keepMenu = true;
         switch (group) {
             case 0: // 控制台：控制后台 / 界面主题 / 错误诊断 / AI 排查端口 / 布局字号
                 switch (index) {
@@ -1638,6 +1648,8 @@ public class NativeHome extends Activity {
             case 1: // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / Antigravity CLI / 固定K / 隐藏 / 顶栏
                 switch (index) {
                     case 0:
+                        // 即时动作：重启完没有页面可回，菜单关掉。
+                        keepMenu = false;
                         GatewayService.restart(this);
                         gatewayReady = false;
                         toast("正在重启网关…");
@@ -1710,9 +1722,12 @@ public class NativeHome extends Activity {
             default: // 其他：复制登录链接 / 浏览器 / 设置 / 关于
                 switch (index) {
                     case 0:
+                        // 即时动作：只复制 + toast，没有页面可回，菜单关掉。
+                        keepMenu = false;
                         copyWebLoginLink();
                         break;
                     case 1:
+                        // 外部浏览器：菜单留着，切回 App 时直接回到菜单。
                         openInBrowser();
                         break;
                     case 2:
@@ -1727,35 +1742,31 @@ public class NativeHome extends Activity {
                 }
                 break;
         }
+        return keepMenu;
     }
 
     /** 菜单「安装 Antigravity CLI」：先确认（说明体积），再后台下载安装。 */
     private void installAntigravityCli() {
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("安装 Antigravity CLI")
-                .setMessage("给 Antigravity 供应商装 CLI。将从官方源下载 android arm64 包：\n"
+        Dlg.show(this, ui, "安装 Antigravity CLI",
+                "给 Antigravity 供应商装 CLI。将从官方源下载 android arm64 包：\n"
                         + "下载约 65MB，约 200MB 磁盘占用。\n"
-                        + "装好后去供应商页点“重试”即可登录。\n\n现在开始？")
-                .setPositiveButton("开始安装", (d, w) -> runAntigravityInstall())
-                .setNegativeButton(android.R.string.cancel, null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+                        + "装好后去供应商页点“重试”即可登录。\n\n现在开始？",
+                null, "开始安装", this::runAntigravityInstall,
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
     }
 
     private void runAntigravityInstall() {
-        final AlertDialog busy = new AlertDialog.Builder(this)
-                .setTitle("安装 Antigravity CLI")
-                .setMessage("正在下载安装…（约 65MB，请保持前台）")
-                .setCancelable(false)
-                .create();
-        styleDialog(busy);
-        busy.show();
+        final TextView msgView = ui.text("正在下载安装…（约 65MB，请保持前台）",
+                13, M3.ON_SURFACE_VARIANT, false);
+        final android.app.Dialog busy = Dlg.show(this, ui, "安装 Antigravity CLI", null,
+                body -> body.addView(msgView),
+                null, null, null, null);
+        busy.setCancelable(false);
         AntigravityCli.install(this, new AntigravityCli.Progress() {
             @Override
             public void onProgress(int percent) {
                 if (percent >= 0 && busy.isShowing()) {
-                    busy.setMessage("正在下载… " + percent + "%（约 65MB）");
+                    msgView.setText("正在下载… " + percent + "%（约 65MB）");
                 }
             }
 
@@ -1817,31 +1828,22 @@ public class NativeHome extends Activity {
     private void pinWebKey() {
         final String k = Prefs.webKey(this);
         if (isWebKeyLockedSafe()) {
-            AlertDialog dlg = new AlertDialog.Builder(this)
-                    .setTitle("固定访问密钥")
-                    .setMessage("当前 K 值已固定为 " + k)
-                    .setPositiveButton("知道了", null)
-                    .create();
-            styleDialog(dlg);
-            dlg.show();
+            Dlg.show(this, ui, "固定访问密钥", "当前 K 值已固定为 " + k,
+                    null, "知道了", null, null, null);
             return;
         }
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("固定访问密钥")
-                .setMessage("将把当前 K 值固定为：\n" + k
-                        + "\n\n之后重启网关/App 都不会变（清除 App 数据才会重置）。确定？")
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (d, w) -> {
+        Dlg.show(this, ui, "固定访问密钥",
+                "将把当前 K 值固定为：\n" + k
+                        + "\n\n之后重启网关/App 都不会变（清除 App 数据才会重置）。确定？",
+                null, getString(android.R.string.ok), () -> {
                     if (lockWebKeySafe()) {
                         GatewayService.restart(this);
                         toast("已固定，网关重启中…");
                     } else {
                         toast("固定失败：当前版本暂不支持");
                     }
-                })
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+                },
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
     }
 
     /** 反射调 Prefs.isWebKeyLocked(Context)（core 新增；未到位时按未锁定处理）。 */
@@ -2105,66 +2107,50 @@ public class NativeHome extends Activity {
         t.setTextIsSelectable(true);
         sc.addView(t);
 
-        // 自建内容：日志 + 底部按钮行（四个动作，含「导出诊断包」）
-        LinearLayout box = ui.column();
-        LinearLayout head = ui.row();
-        head.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(6));
-        head.addView(ui.text("magpie 日志（最后 200 行）", 18, M3.ON_SURFACE, true), ui.weight(1));
-        box.addView(head);
-        LinearLayout scWrap = ui.column();
-        scWrap.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));
-        box.addView(scWrap);
+        // v3：走 SheetPanel（标题 21sp + 抓手 + 导航栏留白）；日志区仍是 420dp
+        // 固定高 ScrollView（面板自带滚动只负责外层），底部四个动作改成等宽白底幽灵按钮。
+        final String logText = log;
+        SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", null, (list, dlg) -> {
+            LinearLayout scWrap = ui.column();
+            scWrap.addView(sc, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));
+            list.addView(scWrap);
 
-        LinearLayout actions = ui.row();
-        actions.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(10));
-        TextView copy = ui.text("复制全部", 13.5f, M3.PRIMARY, true);
-        copy.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
-        copy.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("magpie", t.getText().toString()));
+            LinearLayout actions = ui.row();
+            actions.setPadding(0, ui.dp(12), 0, ui.dp(2));
+            String[] labels = {"复制全部", "导出诊断包", "上报问题", "关闭"};
+            Runnable[] runs = {
+                    () -> {
+                        ClipboardManager cm =
+                                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(
+                                    ClipData.newPlainText("magpie", logText));
+                        }
+                        toast("已复制日志");
+                    },
+                    this::confirmAndDiagnose,
+                    () -> ReportIssue.show(this, ui),
+                    dlg::dismiss,
+            };
+            for (int i = 0; i < labels.length; i++) {
+                final Runnable run = runs[i];
+                TextView b = ui.text(labels[i], 13.5f, M3.ON_SURFACE, true);
+                b.setBackground(ui.card(14));
+                b.setGravity(Gravity.CENTER);
+                b.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12));
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > 0) {
+                    blp.leftMargin = ui.dp(8);
+                }
+                b.setLayoutParams(blp);
+                b.setClickable(true);
+                b.setOnClickListener(v -> run.run());
+                actions.addView(b);
             }
-            toast("已复制日志");
+            list.addView(actions);
         });
-        actions.addView(copy, ui.weight(1));
-
-        TextView diag = ui.text("导出诊断包", 13.5f, M3.PRIMARY, true);
-        diag.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
-        diag.setOnClickListener(v -> confirmAndDiagnose());
-        actions.addView(diag, ui.weight(1));
-
-        TextView report = ui.text("上报问题", 13.5f, M3.PRIMARY, true);
-        report.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
-        report.setOnClickListener(v -> ReportIssue.show(this, ui));
-        actions.addView(report, ui.weight(1));
-
-        TextView close = ui.text("关闭", 13.5f, M3.PRIMARY, true);
-        close.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
-        close.setOnClickListener(v -> {
-            if (v.getTag() instanceof android.app.Dialog) {
-                ((android.app.Dialog) v.getTag()).dismiss();
-            }
-        });
-        actions.addView(close, ui.weight(1));
-        box.addView(actions);
-
-        android.app.Dialog dlg = new android.app.Dialog(this, R.style.Theme_Magpie_Sheet);
-        close.setTag(dlg);
-        GradientDrawable bg = ui.round(ui.pageBg(), 28);
-        bg.setCornerRadii(new float[]{
-                ui.dp(28), ui.dp(28), ui.dp(28), ui.dp(28), 0, 0, 0, 0});
-        box.setBackground(bg);
-        dlg.setContentView(box);
-        Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(Gravity.BOTTOM);
-            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.88f);
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.min(maxH, getResources().getDisplayMetrics().heightPixels));
-        }
-        dlg.show();
     }
 
     // ==================================================================
@@ -2252,34 +2238,32 @@ public class NativeHome extends Activity {
             box.addView(lan);
         }
 
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("AI 排查端口")
-                .setView(box)
-                .setPositiveButton("复制地址", (d, w) -> {
+        Dlg.show(this, ui, "AI 排查端口", null,
+                body -> body.addView(box, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "复制地址", () -> {
                     ClipboardManager cm =
                             (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) {
                         cm.setPrimaryClip(ClipData.newPlainText("magpie", addr));
                     }
                     toast("已复制，粘给 AI 软件就能开始排查");
-                })
-                .setNeutralButton("AI排查复制", (d, w) -> {
-                    // 一段现成的排查话术 + 排查链接：粘给 AI 后它自己知道该干嘛
-                    String text = "我是 magpie（AI 网关）Android 版的用户，手机上开了一个诊断端口。"
-                            + "请访问下面这个地址读取现场信息（日志、崩溃记录、插件状态），"
-                            + "然后直接告诉我 magpie 有什么问题、怎么解决：\n" + addr;
-                    ClipboardManager cm =
-                            (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("magpie", text));
-                    }
-                    toast("已复制排查文案，直接粘给 AI 即可");
-                })
-                .setNegativeButton("关闭", null)
-                .setCancelable(true)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+                },
+                new String[]{"AI排查复制", "关闭"}, new Runnable[]{
+                        () -> {
+                            // 一段现成的排查话术 + 排查链接：粘给 AI 后它自己知道该干嘛
+                            String text = "我是 magpie（AI 网关）Android 版的用户，手机上开了一个诊断端口。"
+                                    + "请访问下面这个地址读取现场信息（日志、崩溃记录、插件状态），"
+                                    + "然后直接告诉我 magpie 有什么问题、怎么解决：\n" + addr;
+                            ClipboardManager cm =
+                                    (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("magpie", text));
+                            }
+                            toast("已复制排查文案，直接粘给 AI 即可");
+                        },
+                        null});
     }
 
     /** 局域网里本机的 IPv4（开「允许局域网访问」时弹窗地址用它）。 */
@@ -2351,32 +2335,18 @@ public class NativeHome extends Activity {
         note.setLayoutParams(ui.matchWrap(4));
         box.addView(note);
 
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("错误诊断")
-                .setView(sc)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("开始诊断", (d, w) -> runDiagnose())
-                .setCancelable(true)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+        Dlg.show(this, ui, "错误诊断", null,
+                body -> body.addView(sc, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "开始诊断", this::runDiagnose,
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     /** 带百分比进度条的诊断流程。 */
     private void runDiagnose() {
         // 自建对话框：标题 + 百分比大字 + 进度条 + 当前步骤
-        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("正在诊断…")
-                .setNegativeButton("取消", null)
-                .setCancelable(false)
-                .create();
-
-        LinearLayout box = ui.column();
-        int pad = ui.dp(20);
-        box.setPadding(pad, ui.dp(8), pad, ui.dp(4));
-
         final TextView pct = ui.text("0%", 30, M3.PRIMARY, true);
-        box.addView(pct);
 
         final ProgressBar pb = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -2389,15 +2359,18 @@ public class NativeHome extends Activity {
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
         plp.topMargin = ui.dp(8);
-        box.addView(pb, plp);
 
         final TextView step = ui.text("准备中…", 12, M3.ON_SURFACE_VARIANT, false);
         step.setLayoutParams(ui.matchWrap(10));
-        box.addView(step);
 
-        dlg.setView(box);
-        styleDialog(dlg);
-        dlg.show();
+        final android.app.Dialog dlg = Dlg.show(this, ui, "正在诊断…", null,
+                body -> {
+                    body.addView(pct);
+                    body.addView(pb, plp);
+                    body.addView(step);
+                },
+                null, null, new String[]{"取消"}, new Runnable[]{null});
+        dlg.setCancelable(false);
 
         // 取消标志：用户点取消就不再往下走
         final boolean[] canceled = {false};
@@ -2428,11 +2401,8 @@ public class NativeHome extends Activity {
                         return;
                     }
                     dlg.dismiss();
-                    new android.app.AlertDialog.Builder(this)
-                            .setTitle("诊断失败")
-                            .setMessage(why)
-                            .setPositiveButton("知道了", null)
-                            .show();
+                    Dlg.show(this, ui, "诊断失败", why,
+                            null, "知道了", null, null, null);
                 });
             }
         });
@@ -2449,21 +2419,36 @@ public class NativeHome extends Activity {
     private void showDiagDoneDialog(final DiagnosticsPack.DiagResult r) {
         final java.io.File f = r.file;
         // 完整路径直接显示（爸爸 2026-11-23 要求）：私有目录时用户能照着找
-        String msg = f.getName() + "\n大小 " + NativeData.bytes(f.length())
-                + "\n位置：" + r.location
-                + "\n完整路径：\n" + r.absolutePath
-                + "\n\n保存到本地，或发送给作者排查。";
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("诊断包已生成")
-                .setMessage(msg)
-                .setPositiveButton("发送至作者邮箱",
-                        (d, w) -> sendDiagByEmail(f))
-                .setNeutralButton("保存本地",
-                        (d, w) -> toast("已保存：" + r.location))
-                .setNegativeButton("取消", null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+        Dlg.show(this, ui, "诊断包已生成",
+                f.getName() + " · 大小 " + NativeData.bytes(f.length()),
+                body -> {
+                    LinearLayout card = Dlg.infoCard(ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_folder,
+                            Pastel.hueFor("位置"), "位置", r.location));
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_file_text,
+                            Pastel.hueFor("文件"), "完整路径", r.absolutePath));
+                    body.addView(card);
+                    // 完整路径可长按选中复制（等宽、可多行，比单行省略号找得到）
+                    TextView path = ui.mono(r.absolutePath, 12, M3.ON_SURFACE_VARIANT);
+                    path.setTextIsSelectable(true);
+                    path.setBackground(ui.round(
+                            ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12));
+                    path.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    plp.topMargin = ui.dp(10);
+                    body.addView(path, plp);
+                    TextView note = ui.text("保存到本地，或发送给作者排查。",
+                            12, M3.ON_SURFACE_VARIANT, false);
+                    note.setLayoutParams(ui.matchWrap(10));
+                    body.addView(note);
+                },
+                "发送至作者邮箱", () -> sendDiagByEmail(f),
+                new String[]{"保存本地", "取消"}, new Runnable[]{
+                        () -> toast("已保存：" + r.location),
+                        null});
     }
 
     /**
@@ -2583,13 +2568,11 @@ public class NativeHome extends Activity {
         ScrollView sc = new ScrollView(this);
         sc.addView(box);
 
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("关于")
-                .setView(sc)
-                .setPositiveButton("知道了", null)
-                .create();
-        styleDialog(dlg);
-        dlg.show();
+        Dlg.show(this, ui, "关于", null,
+                body -> body.addView(sc, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "知道了", null, null, null);
     }
 
     /** 关于里的一行：左边标签，下面一行可点的地址。 */

@@ -28,98 +28,73 @@ final class FloatingBallSheet {
     }
 
     static void show(final Activity act, final Ui ui) {
-        ScrollView scroll = new ScrollView(act);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = ui.dp(16);
-        root.setPadding(pad, ui.dp(4), pad, ui.dp(10));
-        scroll.addView(root, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        final android.widget.Switch[] ballSwRef = new android.widget.Switch[1];
+        final android.widget.Switch[] keepSwRef = new android.widget.Switch[1];
+        final TextView[] iconValueRef = new TextView[1];
+        final TextView[] sizeValueRef = new TextView[1];
+        final TextView[] keepValueRef = new TextView[1];
 
-        // ================= 顶部说明 =================
-        LinearLayout hero = ui.column();
-        GradientDrawable heroBg = ui.glowStroke(ui.col(M3.PRIMARY_CONTAINER), 20,
-                ui.col(M3.OUTLINE_VARIANT), 1);
-        hero.setBackground(heroBg);
-        hero.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-        hero.setLayoutParams(ui.matchWrap(12));
+        SheetPanel.show(act, ui, "悬浮球保活",
+                "部分系统即使电源设了「无限制」，息屏后仍会掐掉网关；屏幕上有悬浮窗，冻结判定会宽松很多。",
+                (list, dlg) -> {
+                    // ================= 卡片 1：悬浮球 =================
+                    LinearLayout ballCard = SheetKit.whiteCard(act, ui);
+                    ballCard.addView(cardHead(act, ui, R.drawable.ic_aperture,
+                            "悬浮球", "屏幕上一个小圆球，可拖动、点击进 App"));
 
-        LinearLayout heroHead = ui.row();
-        heroHead.setGravity(Gravity.CENTER_VERTICAL);
-        heroHead.addView(ui.icon(R.drawable.ic_aperture, M3.ON_PRIMARY_CONTAINER, 22));
-        TextView heroTitle = ui.text("为什么要开这个", 14, M3.ON_PRIMARY_CONTAINER, true);
-        LinearLayout.LayoutParams htlp = ui.wrap();
-        htlp.leftMargin = ui.dp(8);
-        heroHead.addView(heroTitle, htlp);
-        hero.addView(heroHead);
+                    ballSwRef[0] = switchRow(act, ui, ballCard, "显示悬浮球",
+                            Prefs.ballEnabled(act));
 
-        TextView heroBody = ui.text(
-                "部分系统（MIUI / 澎湃）即使电源设置选了「无限制」，息屏后仍会掐掉网关，"
-                        + "AI 请求就断了。屏幕上有悬浮窗的应用，系统的冻结判定会宽松很多。",
-                11.5f, M3.ON_PRIMARY_CONTAINER, false);
-        heroBody.setLineSpacing(ui.dp(2), 1f);
-        heroBody.setLayoutParams(ui.matchWrap(6));
-        hero.addView(heroBody);
-        root.addView(hero);
+                    iconValueRef[0] = valueText(act, ui,
+                            Prefs.ballIconMode(act) == Prefs.BALL_ICON_DEFAULT ? "自身图标"
+                                    : Prefs.ballIconMode(act) == Prefs.BALL_ICON_CUSTOM ? "自定义" : "透明");
+                    ballCard.addView(paramRow(act, ui, "图标",
+                            "自身 logo / 相册图片 / 透明", iconValueRef[0],
+                            v -> pickIcon(act, ui, iconValueRef[0])));
 
-        // ================= 卡片 1：悬浮球 =================
-        LinearLayout ballCard = card(act, ui);
-        ballCard.addView(cardHead(act, ui, R.drawable.ic_aperture,
-                "悬浮球", "屏幕上一个小圆球，可拖动、点击进 App"));
+                    sizeValueRef[0] = valueText(act, ui, Prefs.ballSizeDp(act) + " dp");
+                    ballCard.addView(paramRow(act, ui, "大小",
+                            "24 – 96 dp", sizeValueRef[0], v -> editInt(act, ui, "悬浮球直径（dp）",
+                            Prefs.ballSizeDp(act), 24, 96, n -> {
+                                Prefs.setBallSizeDp(act, n);
+                                sizeValueRef[0].setText(n + " dp");
+                                FloatingBall.refresh(act);
+                            })));
 
-        final android.widget.Switch ballSw = switchRow(act, ui, "显示悬浮球",
-                Prefs.ballEnabled(act));
-        ballCard.addView(ballSw);
+                    // 复位位置：球拖到屏幕外（比如状态栏里）够不着时用这个拉回来
+                    TextView resetValue = valueText(act, ui, "复位");
+                    ballCard.addView(paramRow(act, ui, "位置",
+                            "拖到屏幕外够不着了？点这里拉回默认位置",
+                            resetValue, v -> {
+                                Prefs.resetBallPos(act);
+                                FloatingBall.refresh(act);
+                                toast(act, "已复位到默认位置");
+                            }));
+                    list.addView(ballCard);
 
-        final TextView iconValue = valueText(act, ui,
-                Prefs.ballIconMode(act) == Prefs.BALL_ICON_DEFAULT ? "自身图标"
-                        : Prefs.ballIconMode(act) == Prefs.BALL_ICON_CUSTOM ? "自定义" : "透明");
-        ballCard.addView(paramRow(act, ui, "图标",
-                "自身 logo / 相册图片 / 透明", iconValue, v -> pickIcon(act, ui, iconValue)));
+                    // ================= 卡片 2：保活窗口 =================
+                    LinearLayout keepCard = SheetKit.whiteCard(act, ui);
+                    keepCard.addView(cardHead(act, ui, R.drawable.ic_shield_check,
+                            "保活窗口", "一个几乎看不见的小窗口，专门用来防冻结"));
 
-        final TextView sizeValue = valueText(act, ui, Prefs.ballSizeDp(act) + " dp");
-        ballCard.addView(paramRow(act, ui, "大小",
-                "24 – 96 dp", sizeValue, v -> editInt(act, ui, "悬浮球直径（dp）",
-                Prefs.ballSizeDp(act), 24, 96, n -> {
-                    Prefs.setBallSizeDp(act, n);
-                    sizeValue.setText(n + " dp");
-                    FloatingBall.refresh(act);
-                })));
+                    keepSwRef[0] = switchRow(act, ui, keepCard, "启用保活窗口",
+                            Prefs.keepAliveEnabled(act));
 
-        // 复位位置：球拖到屏幕外（比如状态栏里）够不着时用这个拉回来
-        TextView resetValue = valueText(act, ui, "复位");
-        ballCard.addView(paramRow(act, ui, "位置",
-                "拖到屏幕外够不着了？点这里拉回默认位置",
-                resetValue, v -> {
-                    Prefs.resetBallPos(act);
-                    FloatingBall.refresh(act);
-                    toast(act, "已复位到默认位置");
-                }));
-        root.addView(ballCard);
-
-        // ================= 卡片 2：保活窗口 =================
-        LinearLayout keepCard = card(act, ui);
-        keepCard.addView(cardHead(act, ui, R.drawable.ic_shield_check,
-                "保活窗口", "一个几乎看不见的小窗口，专门用来防冻结"));
-
-        final android.widget.Switch keepSw = switchRow(act, ui, "启用保活窗口",
-                Prefs.keepAliveEnabled(act));
-        keepCard.addView(keepSw);
-
-        final TextView keepValue = valueText(act, ui, Prefs.ballKeepAliveDp(act) + " dp");
-        keepCard.addView(paramRow(act, ui, "窗口大小",
-                "1 dp 几乎隐形；个别系统会冻结超小窗口",
-                keepValue, v -> editInt(act, ui, "保活窗口（dp）",
-                Prefs.ballKeepAliveDp(act), 1, 16, n -> {
-                    Prefs.setBallKeepAliveDp(act, n);
-                    keepValue.setText(n + " dp");
-                    FloatingBall.refresh(act);
-                })));
-        root.addView(keepCard);
+                    keepValueRef[0] = valueText(act, ui, Prefs.ballKeepAliveDp(act) + " dp");
+                    keepCard.addView(paramRow(act, ui, "窗口大小",
+                            "1 dp 几乎隐形；个别系统会冻结超小窗口",
+                            keepValueRef[0], v -> editInt(act, ui, "保活窗口（dp）",
+                            Prefs.ballKeepAliveDp(act), 1, 16, n -> {
+                                Prefs.setBallKeepAliveDp(act, n);
+                                keepValueRef[0].setText(n + " dp");
+                                FloatingBall.refresh(act);
+                            })));
+                    list.addView(keepCard, ui.matchWrap(10));
+                });
 
         // ================= 行为 =================
+        final android.widget.Switch ballSw = ballSwRef[0];
+        final android.widget.Switch keepSw = keepSwRef[0];
         ballSw.setOnCheckedChangeListener((b, checked) -> {
             Prefs.setBallEnabled(act, checked);
             if (checked && !ensurePermission(act, ui, () -> ballSw.setChecked(false))) {
@@ -156,57 +131,46 @@ final class FloatingBallSheet {
                 FloatingBall.hideKeepAlive();
             }
         });
-
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setView(scroll)
-                .setPositiveButton("完成", null)
-                .create();
-        styleDialog(act, ui, dlg);
-        dlg.show();
     }
 
     // ------------------------------------------------------------------
     // 小部件
     // ------------------------------------------------------------------
 
-    private static LinearLayout card(Activity act, Ui ui) {
-        LinearLayout c = ui.column();
-        c.setBackground(ui.cardBg());
-        c.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(8));
-        LinearLayout.LayoutParams lp = ui.matchWrap(10);
-        c.setLayoutParams(lp);
-        return c;
-    }
-
     private static View cardHead(Activity act, Ui ui, int icon, String title, String sub) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setLayoutParams(ui.matchWrap(8));
-        LinearLayout iconBox = new LinearLayout(act);
-        iconBox.setGravity(Gravity.CENTER);
-        iconBox.setBackground(ui.round(ui.col(M3.SECONDARY_CONTAINER), 12));
-        iconBox.addView(ui.icon(icon, M3.ON_SECONDARY_CONTAINER, 18));
-        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)));
+        row.addView(Pastel.iconBox(act, ui, icon, Pastel.hueFor(title), 30, 15),
+                new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
 
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = ui.dp(10);
+        tlp.leftMargin = ui.dp(11);
         row.addView(texts, tlp);
-        texts.addView(ui.text(title, 14.5f, M3.ON_SURFACE, true));
-        TextView s = ui.text(sub, 11, M3.ON_SURFACE_VARIANT, false);
-        s.setLayoutParams(ui.matchWrap(2));
+        texts.addView(ui.text(title, 15.5f, M3.ON_SURFACE, true));
+        TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
+        s.setSingleLine(true);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(s);
         return row;
     }
 
-    private static android.widget.Switch switchRow(Activity act, Ui ui, String label, boolean on) {
-        android.widget.Switch sw = new android.widget.Switch(act);
-        sw.setText(label);
-        sw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
-        sw.setTextColor(ui.col(M3.ON_SURFACE));
-        sw.setChecked(on);
-        sw.setPadding(0, ui.dp(6), 0, ui.dp(6));
+    /** 开关行：标题 + 右侧 tintedSwitch，点整行也能切；返回开关供调用方挂监听。 */
+    private static android.widget.Switch switchRow(Activity act, Ui ui,
+                                                   LinearLayout card, String label, boolean on) {
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        TextView lab = ui.text(label, 14.5f, M3.ON_SURFACE, true);
+        row.addView(lab, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final android.widget.Switch sw = SheetKit.tintedSwitch(act, ui, on);
+        row.addView(sw);
+        row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
+        card.addView(row);
+        card.addView(SheetKit.divider(act, ui));
         return sw;
     }
 
@@ -228,9 +192,10 @@ final class FloatingBallSheet {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         row.addView(texts, tlp);
-        texts.addView(ui.text(label, 13, M3.ON_SURFACE, false));
-        TextView s = ui.text(sub, 10.5f, M3.ON_SURFACE_VARIANT, false);
-        s.setLayoutParams(ui.matchWrap(1));
+        texts.addView(ui.text(label, 14.5f, M3.ON_SURFACE, true));
+        TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
+        s.setSingleLine(true);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(s);
 
         value.setOnClickListener(onClick);
@@ -263,30 +228,42 @@ final class FloatingBallSheet {
     }
 
     private static void pickIcon(final Activity act, final Ui ui, final TextView value) {
-        String[] items = {"自身图标（默认）", "从相册选图片", "透明（只剩热区）"};
-        AlertDialog d = new AlertDialog.Builder(act)
-                .setTitle("悬浮球图标")
-                .setItems(items, (dl, which) -> {
-                    if (which == 1) {
-                        Prefs.setBallIconMode(act, Prefs.BALL_ICON_CUSTOM);
-                        Intent i = new Intent(Intent.ACTION_PICK);
-                        i.setType("image/*");
-                        try {
-                            act.startActivityForResult(i, REQ_PICK_ICON);
-                        } catch (Exception e) {
-                            toast(act, "打不开相册");
+        final String[] items = {"自身图标（默认）", "从相册选图片", "透明（只剩热区）"};
+        final int[] hues = {Pastel.SKY, Pastel.MINT, Pastel.SAND};
+        final android.app.Dialog[] dlgRef = new android.app.Dialog[1];
+        dlgRef[0] = Dlg.show(act, ui, "悬浮球图标", null,
+                body -> {
+                    LinearLayout card = SheetKit.whiteCard(act, ui);
+                    for (int i = 0; i < items.length; i++) {
+                        final int which = i;
+                        if (i > 0) {
+                            card.addView(SheetKit.divider(act, ui));
                         }
-                    } else {
-                        Prefs.setBallIconMode(act, which == 2
-                                ? Prefs.BALL_ICON_TRANSPARENT : Prefs.BALL_ICON_DEFAULT);
-                        value.setText(which == 2 ? "透明" : "自身图标");
-                        FloatingBall.refresh(act);
+                        LinearLayout row = SheetKit.iconRow(act, ui,
+                                R.drawable.ic_image, hues[i], items[i], null, null);
+                        row.setOnClickListener(v -> {
+                            dlgRef[0].dismiss();
+                            if (which == 1) {
+                                Prefs.setBallIconMode(act, Prefs.BALL_ICON_CUSTOM);
+                                Intent intent = new Intent(Intent.ACTION_PICK);
+                                intent.setType("image/*");
+                                try {
+                                    act.startActivityForResult(intent, REQ_PICK_ICON);
+                                } catch (Exception e) {
+                                    toast(act, "打不开相册");
+                                }
+                            } else {
+                                Prefs.setBallIconMode(act, which == 2
+                                        ? Prefs.BALL_ICON_TRANSPARENT : Prefs.BALL_ICON_DEFAULT);
+                                value.setText(which == 2 ? "透明" : "自身图标");
+                                FloatingBall.refresh(act);
+                            }
+                        });
+                        card.addView(row);
                     }
-                })
-                .setNegativeButton("取消", null)
-                .create();
-        styleDialog(act, ui, d);
-        d.show();
+                    body.addView(card);
+                },
+                null, null, new String[]{"取消"}, new Runnable[]{null});
     }
 
     static void onActivityResult(Activity act, int req, int result, Intent data) {
@@ -339,32 +316,25 @@ final class FloatingBallSheet {
         input.setText(String.valueOf(cur));
         input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(14f));
         input.setHint(min + " - " + max);
-        AlertDialog d = new AlertDialog.Builder(act)
-                .setTitle(title)
-                .setView(input)
-                .setPositiveButton("保存", (dl, w) -> {
+        input.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12,
+                ui.col(M3.OUTLINE_VARIANT), 1));
+        input.setTextColor(ui.col(M3.ON_SURFACE));
+        input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+        int p = ui.dp(12);
+        input.setPadding(p, p, p, p);
+        Dlg.show(act, ui, title, null,
+                body -> body.addView(input, ui.matchWrap(0)),
+                "保存", () -> {
                     try {
                         int n = Integer.parseInt(input.getText().toString().trim());
                         apply.accept(Math.max(min, Math.min(max, n)));
                     } catch (Exception ignored) {
                     }
-                })
-                .setNegativeButton("取消", null)
-                .create();
-        styleDialog(act, ui, d);
-        d.show();
+                },
+                new String[]{"取消"}, new Runnable[]{null});
     }
 
     private static void toast(Activity act, String s) {
         android.widget.Toast.makeText(act, s, android.widget.Toast.LENGTH_SHORT).show();
-    }
-
-    private static void styleDialog(Activity act, Ui ui, AlertDialog dlg) {
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
-        }
     }
 }

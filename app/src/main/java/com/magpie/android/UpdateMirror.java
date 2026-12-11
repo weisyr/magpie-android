@@ -34,7 +34,7 @@ final class UpdateMirror {
 
     /** 弹出镜像列表：点一行=选用并写 Prefs；每行右侧「测」=后台探测并回填 HTTP码/耗时；末尾「自定义…」。 */
     static void showPicker(final Activity act, final Runnable onPicked) {
-        final int[] c = M3.current(act);
+        final Ui ui = new Ui(act);
         final List<String> prefixes = new ArrayList<>();
         final List<String> names = new ArrayList<>();
         for (int i = 0; i < ShellUpdater.MIRROR_PREFIXES.length; i++) {
@@ -46,197 +46,164 @@ final class UpdateMirror {
             names.add(p);
         }
 
-        final Dialog dlg = new Dialog(act, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(M3.pageBg(act, c));
-        int stroke = (c[M3.PRIMARY] & 0x00FFFFFF) | 0x52000000;
-        bg.setStroke(dp(act, 2), stroke);
-        float r = dp(act, 28);
-        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        root.setBackground(bg);
-        int pad = dp(act, 16);
-        root.setPadding(pad, dp(act, 14), pad,
-                dp(act, 16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
-
-        TextView title = new TextView(act);
-        title.setText(R.string.shell_mirror_dialog_title);
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 21));
-        title.setTextColor(c[M3.ON_SURFACE]);
-        root.addView(title);
-
-        ScrollView sc = new ScrollView(act);
-        LinearLayout list = new LinearLayout(act);
-        list.setOrientation(LinearLayout.VERTICAL);
-
         final String[] curRef = {Prefs.shellMirror(act)};
         final List<TextView> nameViews = new ArrayList<>();
         final List<String> baseNames = new ArrayList<>();
+        final TextView[] customLabelRef = new TextView[1];
 
-        for (int i = 0; i < names.size(); i++) {
-            final String name = names.get(i);
-            final String prefix = prefixes.get(i);
+        SheetPanel.show(act, ui, act.getString(R.string.shell_mirror_dialog_title), null,
+                (list, dlg) -> {
+                    LinearLayout card = SheetKit.whiteCard(act, ui);
+                    for (int i = 0; i < names.size(); i++) {
+                        final String name = names.get(i);
+                        final String prefix = prefixes.get(i);
+                        if (i > 0) {
+                            card.addView(SheetKit.divider(act, ui));
+                        }
 
-            LinearLayout row = new LinearLayout(act);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            GradientDrawable rbg = new GradientDrawable();
-            rbg.setColor(M3.pageBg(act, c));
-            rbg.setCornerRadius(dp(act, 14));
-            rbg.setStroke(dp(act, 1), c[M3.OUTLINE_VARIANT]);
-            row.setBackground(rbg);
-            row.setPadding(dp(act, 12), dp(act, 11), dp(act, 10), dp(act, 11));
+                        LinearLayout row = ui.row();
+                        ui.clickable(row, ui.round(0x00000000, 12));
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+                        row.addView(Pastel.iconBox(act, ui, R.drawable.ic_server,
+                                        Pastel.hueFor(name), 30, 15),
+                                new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
 
-            LinearLayout textWrap = new LinearLayout(act);
-            textWrap.setOrientation(LinearLayout.VERTICAL);
-            boolean isCur = (curRef[0] == null ? "" : curRef[0]).equals(prefix);
-            TextView nameView = new TextView(act);
-            nameView.setText(isCur ? (name + "  ✓") : name);
-            nameView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 15));
-            nameView.setTextColor(c[M3.ON_SURFACE]);
-            textWrap.addView(nameView);
-            nameViews.add(nameView);
-            baseNames.add(name);
-            final TextView resultView = new TextView(act);
-            resultView.setText("");
-            resultView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 11));
-            resultView.setTextColor(c[M3.ON_SURFACE_VARIANT]);
-            textWrap.addView(resultView);
-            row.addView(textWrap, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        LinearLayout texts = ui.column();
+                        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        tlp.leftMargin = ui.dp(11);
+                        row.addView(texts, tlp);
+                        boolean isCur = (curRef[0] == null ? "" : curRef[0]).equals(prefix);
+                        TextView nameView = ui.text(isCur ? (name + "  ✓") : name,
+                                14.5f, M3.ON_SURFACE, isCur);
+                        nameView.setSingleLine(true);
+                        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        texts.addView(nameView);
+                        nameViews.add(nameView);
+                        baseNames.add(name);
+                        final TextView resultView = ui.text("", 12,
+                                M3.ON_SURFACE_VARIANT, false);
+                        resultView.setSingleLine(true);
+                        texts.addView(resultView);
 
-            final TextView test = new TextView(act);
-            test.setText(R.string.update_mirror_test);
-            test.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 13));
-            test.setTextColor(c[M3.PRIMARY]);
-            test.setPadding(dp(act, 12), dp(act, 6), dp(act, 12), dp(act, 6));
-            GradientDrawable tbg = new GradientDrawable();
-            tbg.setColor(0x00000000);
-            tbg.setCornerRadius(dp(act, 999));
-            tbg.setStroke(dp(act, 1), (c[M3.PRIMARY] & 0x00FFFFFF) | 0x52000000);
-            test.setBackground(tbg);
-            test.setClickable(true);
-            test.setOnClickListener(v -> {
-                resultView.setText(R.string.update_testing);
-                test.setEnabled(false);
-                probeAsync(act, prefix, res -> {
-                    resultView.setText(res);
-                    test.setEnabled(true);
+                        final TextView test = ui.textColor(
+                                act.getString(R.string.update_mirror_test), 12,
+                                ui.col(M3.ON_PRIMARY_CONTAINER), true);
+                        test.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 999));
+                        test.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6));
+                        test.setClickable(true);
+                        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        testLp.leftMargin = ui.dp(8);
+                        row.addView(test, testLp);
+                        test.setOnClickListener(v -> {
+                            resultView.setText(R.string.update_testing);
+                            test.setEnabled(false);
+                            probeAsync(act, prefix, res -> {
+                                resultView.setText(res);
+                                test.setEnabled(true);
+                            });
+                        });
+
+                        row.setOnClickListener(v -> {
+                            dlg.dismiss();
+                            Prefs.setShellMirror(act, prefix);
+                            Toast.makeText(act, act.getString(R.string.update_mirror_switched, name),
+                                    Toast.LENGTH_SHORT).show();
+                            if (onPicked != null) {
+                                onPicked.run();
+                            }
+                        });
+                        card.addView(row);
+                    }
+
+                    // ---- 自定义更新源项 ----
+                    card.addView(SheetKit.divider(act, ui));
+                    LinearLayout customRow = ui.row();
+                    ui.clickable(customRow, ui.round(0x00000000, 12));
+                    customRow.setGravity(Gravity.CENTER_VERTICAL);
+                    customRow.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+                    customRow.addView(Pastel.iconBox(act, ui,
+                                    R.drawable.ic_sliders_horizontal, Pastel.SAND, 30, 15),
+                            new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
+                    final TextView customLabel = ui.text("自定义…", 14.5f, M3.ON_SURFACE, true);
+                    customLabel.setSingleLine(true);
+                    customLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    clp.leftMargin = ui.dp(11);
+                    customRow.addView(customLabel, clp);
+                    customRow.addView(ui.text("›", 16, M3.ON_SURFACE_VARIANT, false));
+                    customLabelRef[0] = customLabel;
+                    card.addView(customRow);
+
+                    final Runnable refreshSel = () -> {
+                        String cur2 = curRef[0] == null ? "" : curRef[0];
+                        boolean isStd = false;
+                        for (int i = 0; i < nameViews.size(); i++) {
+                            String pf = prefixes.get(i);
+                            boolean on = pf != null && pf.equals(cur2);
+                            if (on) {
+                                isStd = true;
+                            }
+                            nameViews.get(i).setText(on ? (baseNames.get(i) + "  ✓") : baseNames.get(i));
+                        }
+                        if (!cur2.isEmpty() && !isStd) {
+                            customLabelRef[0].setText("自定义：" + cur2 + "  ✓");
+                        } else {
+                            customLabelRef[0].setText("自定义…");
+                        }
+                    };
+                    refreshSel.run();
+
+                    customRow.setOnClickListener(v -> showCustomInput(act, curRef[0], newPrefix -> {
+                        curRef[0] = newPrefix;
+                        refreshSel.run();
+                    }));
+
+                    list.addView(card);
                 });
-            });
-            row.addView(test, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            row.setOnClickListener(v -> {
-                dlg.dismiss();
-                Prefs.setShellMirror(act, prefix);
-                Toast.makeText(act, act.getString(R.string.update_mirror_switched, name),
-                        Toast.LENGTH_SHORT).show();
-                if (onPicked != null) {
-                    onPicked.run();
-                }
-            });
-
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.setMargins(0, 0, 0, dp(act, 6));
-            list.addView(row, rlp);
-        }
-
-        // ---- 自定义更新源项 ----
-        LinearLayout customRow = new LinearLayout(act);
-        customRow.setOrientation(LinearLayout.HORIZONTAL);
-        customRow.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable cbg = new GradientDrawable();
-        cbg.setColor(M3.pageBg(act, c));
-        cbg.setCornerRadius(dp(act, 14));
-        cbg.setStroke(dp(act, 1), c[M3.OUTLINE_VARIANT]);
-        customRow.setBackground(cbg);
-        customRow.setPadding(dp(act, 12), dp(act, 11), dp(act, 10), dp(act, 11));
-        final TextView customLabel = new TextView(act);
-        customLabel.setText("自定义…");
-        customLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 15));
-        customLabel.setTextColor(c[M3.ON_SURFACE]);
-        customRow.addView(customLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView customArrow = new TextView(act);
-        customArrow.setText("\u203A");
-        customArrow.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Ui.spPxOf(act, 18));
-        customArrow.setTextColor(c[M3.PRIMARY]);
-        customArrow.setPadding(dp(act, 10), 0, dp(act, 6), 0);
-        customRow.addView(customArrow);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.setMargins(0, 0, 0, dp(act, 6));
-        list.addView(customRow, clp);
-
-        final Runnable refreshSel = () -> {
-            String cur2 = curRef[0] == null ? "" : curRef[0];
-            boolean isStd = false;
-            for (int i = 0; i < nameViews.size(); i++) {
-                String pf = prefixes.get(i);
-                boolean on = pf != null && pf.equals(cur2);
-                if (on) {
-                    isStd = true;
-                }
-                nameViews.get(i).setText(on ? (baseNames.get(i) + "  ✓") : baseNames.get(i));
-            }
-            if (!cur2.isEmpty() && !isStd) {
-                customLabel.setText("自定义：" + cur2 + "  ✓");
-            } else {
-                customLabel.setText("自定义…");
-            }
-        };
-        refreshSel.run();
-
-        customRow.setOnClickListener(v -> showCustomInput(act, curRef[0], newPrefix -> {
-            curRef[0] = newPrefix;
-            refreshSel.run();
-        }));
-
-        sc.addView(list);
-        root.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 380)));
-
-        dlg.setContentView(root);
-        android.view.Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(Gravity.BOTTOM);
-        }
-        dlg.show();
     }
 
     /** 自定义更新源输入框：空=GitHub 官方，否则必须是 http(s):// 前缀（自动补尾 /）。 */
+    /** 自定义更新源输入框：空=GitHub 官方，否则必须是 http(s):// 前缀（自动补尾 /）。 */
     private static void showCustomInput(final Activity act, final String current,
                                         final Consumer<String> onSaved) {
+        final Ui ui = new Ui(act);
         final EditText input = new EditText(act);
         input.setSingleLine(true);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(current == null ? "" : current);
         input.setHint(customHint());
-        new android.app.AlertDialog.Builder(act)
-                .setTitle(R.string.update_change_source)
-                .setView(input)
-                .setPositiveButton(android.R.string.ok, (d, w) -> {
-                    String p = normalizePrefix(input.getText().toString());
-                    if (p == null) {
+        input.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13f));
+        input.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12,
+                ui.col(M3.OUTLINE_VARIANT), 1));
+        input.setTextColor(ui.col(M3.ON_SURFACE));
+        input.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+        int pad = ui.dp(12);
+        input.setPadding(pad, pad, pad, pad);
+        Dlg.show(act, ui, act.getString(R.string.update_change_source),
+                "空 = GitHub 官方；否则填 http(s):// 前缀。",
+                body -> body.addView(input, ui.matchWrap(0)),
+                act.getString(android.R.string.ok), () -> {
+                    String pfx = normalizePrefix(input.getText().toString());
+                    if (pfx == null) {
                         Toast.makeText(act, "无效的更新源：需为空或 http(s):// 前缀",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    Prefs.setShellMirror(act, p);
+                    Prefs.setShellMirror(act, pfx);
                     Toast.makeText(act,
                             act.getString(R.string.update_mirror_switched, "自定义"),
                             Toast.LENGTH_SHORT).show();
                     if (onSaved != null) {
-                        onSaved.accept(p);
+                        onSaved.accept(pfx);
                     }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                },
+                new String[]{act.getString(android.R.string.cancel)}, new Runnable[]{null});
     }
 
     /** 规范化：空=官方；必须 http(s):// 且不以 / 结尾补 /；不合法返回 null。 */

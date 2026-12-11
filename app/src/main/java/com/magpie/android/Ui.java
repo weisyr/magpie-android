@@ -1,5 +1,6 @@
 package com.magpie.android;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -8,10 +9,13 @@ import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -229,6 +233,71 @@ final class Ui {
         // 浅色：中性 containerHigh(27) 打底（方案B #EEF0F3），不叠主色相，
         // 保持纯净中性灰；白卡 + 15% 发丝线 + 阴影，边界一眼可辨。
         return c[M3.SURFACE_CONTAINER_HIGH];
+    }
+
+    // ------------------------------------------------------------------
+    // 沉浸状态栏（独立整页用）
+    // ------------------------------------------------------------------
+
+    /**
+     * 独立整页的沉浸状态栏：NativeHome.setupImmersive() 的同款，抽出来给
+     * 设置 / 更新设置 / 更新 / 网页登录这几个独立页复用。
+     *
+     * <p>为什么之前有断层：主题里状态栏虽然已经透明，但这几个页没有设
+     * {@code LAYOUT_FULLSCREEN}，内容默认顶在状态栏下面，同时代码又按
+     * status_bar_height 给顶部补了一份留白——上面是一截主题 windowBackground
+     * 颜色的状态栏区，下面才是 M3 底色的页面，两种底色一接就是一条缝。
+     * 这里让内容铺到状态栏下面（状态栏区直接透出页面自己的底色，和页面
+     * 连成一片），状态栏图标颜色按当前 SURFACE 的深浅实时算（深色主题
+     * 用浅色图标，浅色主题用深色图标），顶部留白仍由各页已有的那份
+     * status_bar_height padding 负责，不再双份。
+     *
+     * <p>只动窗口 flag 和图标色，不动布局、不动数据。调用方在
+     * {@code onCreate} 里 {@code new Ui(this)} 之后调一次即可。
+     */
+    static void setupImmersive(Activity act, Ui ui) {
+        Window w = act.getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android 10+ 关掉系统栏的对比度遮罩，不然透明系统栏底下会垫一层
+            // 半透明的深色/白色，缝就是这么来的。
+            w.setNavigationBarContrastEnforced(false);
+            w.setStatusBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // 刘海/挖孔屏也让内容铺到短边下面。
+            w.getAttributes().layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        int surface = ui.col(M3.SURFACE);
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        boolean light = !MainActivity.darkColor(surface);
+        if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        }
+        if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        act.getWindow().getDecorView().setSystemUiVisibility(flags);
+        // Android 11+ 显式声明内容自己铺到系统栏后面，只靠 flag 有时仍会留缝。
+        if (Build.VERSION.SDK_INT >= 30) {
+            act.getWindow().setDecorFitsSystemWindows(false);
+        }
+    }
+
+    /** 状态栏高度（px）：复用 MainActivity.barHeightOf，不各自查一遍。 */
+    static int statusBarHeight(Activity act) {
+        return MainActivity.barHeightOf(act, "status_bar_height");
+    }
+
+    /** 导航栏高度（px）。 */
+    static int navBarHeight(Activity act) {
+        return MainActivity.barHeightOf(act, "navigation_bar_height");
     }
 
     /**

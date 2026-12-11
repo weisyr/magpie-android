@@ -27,40 +27,19 @@ final class CheckinPanel {
 
     static void show(final NativeHome host) {
         final Ui ui = host.ui;
-        final Dialog dlg = new Dialog(host, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = new LinearLayout(host);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(ui.dialogBg());
-        root.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-
-        TextView title = ui.text("签到状态检查", 17, M3.ON_SURFACE, true);
-        root.addView(title);
         final LinearLayout summaryBox = ui.column();
-        root.addView(summaryBox);
-
         final LinearLayout listBox = ui.column();
-        ScrollView sc = new ScrollView(host);
-        sc.setVerticalScrollBarEnabled(false);
-        sc.addView(listBox, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(360)));
-
-        TextView note = ui.text("说明：只能补「今天」这一签；之前漏掉的上游不接受补签。",
-                11, M3.ON_SURFACE_VARIANT, false);
-        note.setPadding(0, ui.dp(8), 0, 0);
-        root.addView(note);
-
-        dlg.setContentView(root);
-        android.view.Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            android.util.DisplayMetrics dm = host.getResources().getDisplayMetrics();
-            w.setLayout(Math.max(ui.dp(260), dm.widthPixels - ui.dp(48)),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setGravity(Gravity.CENTER);
-        }
-        dlg.show();
+        SheetPanel.show(host, ui, "签到状态检查",
+                "只能补「今天」这一签；之前漏掉的上游不接受补签。",
+                (list, dlg) -> {
+                    list.addView(summaryBox);
+                    ScrollView sc = new ScrollView(host);
+                    sc.setVerticalScrollBarEnabled(false);
+                    sc.addView(listBox, new ScrollView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    list.addView(sc, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(360)));
+                });
 
         final JSONObject[] stateRef = {null};
         final JSONObject[] provRef = {null};
@@ -192,9 +171,12 @@ final class CheckinPanel {
                                  JSONObject prov, final String pid, final Map<String, String> errs,
                                  final Runnable[] renderRef, final JSONObject[] stateRef) {
         LinearLayout item = ui.column();
-        item.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        item.setPadding(0, ui.dp(6), 0, ui.dp(6));
+        item.setBackground(ui.card(18));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.bottomMargin = ui.dp(8);
+        item.setLayoutParams(ilp);
+        item.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
 
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -202,7 +184,7 @@ final class CheckinPanel {
         item.addView(row);
 
         String name = displayName(pid, prov);
-        TextView nameView = ui.text(name, 13, M3.ON_SURFACE, true);
+        TextView nameView = ui.text(name, 14.5f, M3.ON_SURFACE, true);
         nameView.setSingleLine(true);
         nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(nameView, new LinearLayout.LayoutParams(
@@ -260,7 +242,7 @@ final class CheckinPanel {
 
         String err = errs.get(pid);
         if (err != null && !err.isEmpty()) {
-            TextView e = ui.text(err, 11, M3.ERROR, false);
+            TextView e = ui.text(err, 12, M3.ERROR, false);
             e.setPadding(0, ui.dp(2), 0, 0);
             item.addView(e);
         }

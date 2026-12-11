@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- M3 设置页：五张 tonal 卡片 + 两个按钮。卡片底色、描边、文字色都在
-     SettingsActivity.applyTheme() 里按令牌刷。 -->
+<!-- M3 设置页（v3）：白卡 + 分段选择 + 渐变主按钮。卡片底色、文字色、
+     开关 tint、按钮样式都在 SettingsActivity.paint() 里按令牌刷。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/settings_root"
     android:layout_width="match_parent"
@@ -24,7 +24,7 @@
             android:layout_marginStart="4dp"
             android:layout_marginBottom="14dp"
             android:text="@string/act_settings"
-            android:textSize="26sp"
+            android:textSize="22sp"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -39,7 +39,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_gateway_port"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -48,7 +48,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/settings_gateway_port_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
             <EditText
                 android:id="@+id/port"
@@ -79,14 +79,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:text="@string/settings_lan"
-                android:textSize="15sp" />
+                android:textSize="14.5sp" />
 
             <TextView
                 android:id="@+id/hint_lan"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_lan_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -102,7 +102,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_web_memory"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -111,51 +111,21 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/settings_web_memory_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
-            <RadioGroup
-                android:id="@+id/web_release_group"
+            <!-- 后台释放时间：分段选择（代码填入），自定义时间仍用下面的输入框 -->
+            <LinearLayout
+                android:id="@+id/web_release_seg"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/web_release_never"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="@string/settings_web_never" />
-
-                <RadioButton
-                    android:id="@+id/web_release_10"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="@string/settings_web_10" />
-
-                <RadioButton
-                    android:id="@+id/web_release_15"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="@string/settings_web_15" />
-
-                <RadioButton
-                    android:id="@+id/web_release_30"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="@string/settings_web_30" />
-
-                <RadioButton
-                    android:id="@+id/web_release_custom"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="@string/settings_web_custom" />
-            </RadioGroup>
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
 
             <EditText
                 android:id="@+id/web_release_custom_minutes"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:hint="@string/settings_web_custom_hint"
                 android:inputType="number"
@@ -178,7 +148,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_background_guide"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -187,31 +157,37 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/settings_background_guide_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
             <Button
                 android:id="@+id/open_notification_settings"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="12dp"
-                android:text="@string/settings_open_notifications" />
+                android:text="@string/settings_open_notifications"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/open_battery_settings"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="8dp"
-                android:text="@string/settings_open_battery" />
+                android:text="@string/settings_open_battery"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/open_background_guide"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="8dp"
-                android:text="@string/settings_open_background_guide" />
+                android:text="@string/settings_open_background_guide"
+                android:textSize="14sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 外观：深色 / 浅色 / 跟随系统 -->
+        <!-- 外观：深色 / 浅色 / 跟随系统（分段选择，代码填入） -->
         <LinearLayout
             android:id="@+id/card_appearance"
             android:layout_width="match_parent"
@@ -225,7 +201,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_appearance"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -234,39 +210,14 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/settings_appearance_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
-            <RadioGroup
-                android:id="@+id/theme_group"
+            <LinearLayout
+                android:id="@+id/theme_seg"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:orientation="horizontal">
-
-                <RadioButton
-                    android:id="@+id/theme_system"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/settings_theme_system"
-                    android:textSize="13sp" />
-
-                <RadioButton
-                    android:id="@+id/theme_dark"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/settings_theme_dark"
-                    android:textSize="13sp" />
-
-                <RadioButton
-                    android:id="@+id/theme_light"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/settings_theme_light"
-                    android:textSize="13sp" />
-            </RadioGroup>
+                android:orientation="vertical" />
         </LinearLayout>
 
         <LinearLayout
@@ -282,7 +233,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_units"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -291,31 +242,14 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="@string/settings_units_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
-            <RadioGroup
-                android:id="@+id/units_group"
+            <LinearLayout
+                android:id="@+id/units_seg"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:orientation="horizontal">
-
-                <RadioButton
-                    android:id="@+id/units_en"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/settings_units_en"
-                    android:textSize="14sp" />
-
-                <RadioButton
-                    android:id="@+id/units_zh"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/settings_units_zh"
-                    android:textSize="14sp" />
-            </RadioGroup>
+                android:orientation="vertical" />
         </LinearLayout>
 
         <!-- 壳（APK）自更新：自动检查开关、下载镜像选择 -->
@@ -335,7 +269,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_shell_update"
-                android:textSize="15sp"
+                android:textSize="15.5sp"
                 android:textStyle="bold" />
 
             <Switch
@@ -344,14 +278,14 @@
                 android:layout_height="52dp"
                 android:layout_marginTop="8dp"
                 android:text="@string/settings_shell_auto_check"
-                android:textSize="15sp" />
+                android:textSize="14.5sp" />
 
             <TextView
                 android:id="@+id/hint_shell_auto_check"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_shell_auto_check_hint"
-                android:textSize="12sp" />
+                android:textSize="12.5sp" />
 
         </LinearLayout>
 
@@ -360,14 +294,18 @@
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:layout_marginTop="20dp"
-            android:text="@string/settings_save" />
+            android:text="@string/settings_save"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/restart"
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:layout_marginTop="10dp"
-            android:text="@string/settings_restart_now" />
+            android:text="@string/settings_restart_now"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
     </LinearLayout>
 </ScrollView>
