@@ -318,7 +318,7 @@
             </RadioGroup>
         </LinearLayout>
 
-        <!-- 壳（APK）自更新：自动检查开关、下载镜像选择、蓝奏云入口 -->
+        <!-- 壳（APK）自更新：自动检查开关、下载镜像选择 -->
         <LinearLayout
             android:id="@+id/card_shell_update"
             android:layout_width="match_parent"
@@ -353,18 +353,6 @@
                 android:text="@string/settings_shell_auto_check_hint"
                 android:textSize="12sp" />
 
-            <Button
-                android:id="@+id/shell_lanzou"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:text="@string/settings_shell_lanzou" />
-
-            <TextView
-                android:id="@+id/hint_shell_lanzou"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textSize="12sp" />
         </LinearLayout>
 
         <Button

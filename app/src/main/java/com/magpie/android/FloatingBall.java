@@ -249,12 +249,12 @@ final class FloatingBall {
             try {
                 iv.setImageURI(Uri.parse(path));
             } catch (Exception e) {
-                iv.setImageResource(R.drawable.ic_magpie_bird);
+                iv.setImageResource(R.drawable.ic_launcher_round);
             }
         } else if (mode == Prefs.BALL_ICON_TRANSPARENT) {
             iv.setImageDrawable(null);
         } else {
-            iv.setImageResource(R.drawable.ic_magpie_bird);
+            iv.setImageResource(R.drawable.ic_launcher_round);
         }
 
         // 拖动 + 点击

@@ -783,14 +783,11 @@ final class NativePageOverview extends NativePage {
 
         // 请求卡：失败红 / 重试绿 / 取消黄 分色，流量在数字右侧竖排
         // 请求数量：大数字独占整行；流量角标放卡片底部右对齐
-        // 请求卡：↑↓流量不再贴在大数字右侧（没标签、和 64 抢注意力），
-        // 改成副文下面单独一行，写全称。数字行只留 64。
+        // 请求卡：流量做成大数字右侧的两行角标（↑95K / ↓79K），右对齐、垂直居中，
+        // 不占副文那几行、也不增加卡片高度。trafficCorner() 就是这两行。
         LinearLayout reqCell = designCell("请求数量", NativeData.count(calls),
-                coloredNotes(errors, calls, retried, canceled));
-        if (upBytes + downBytes > 0) {
-            reqCell.addView(note("上传 " + compactBytes(upBytes)
-                    + " · 下载 " + compactBytes(downBytes), M3.ON_SURFACE_VARIANT));
-        }
+                coloredNotes(errors, calls, retried, canceled),
+                trafficCorner(upBytes, downBytes));
         row1.addView(reqCell, designCellLp(true));
         grid.addView(row1);
 
@@ -1078,7 +1075,8 @@ final class NativePageOverview extends NativePage {
      * 量不准就返回 false（竖排），安全优先。
      */
     /** 并排时副文/流量的字号（比竖排小一号，换来不额外占行）。 */
-    private static final float SIDE_SUB_SP = 10.5f, SIDE_CORNER_SP = 10f;
+    // 角标字号：请求卡的 ↑↑/↓↓ 流量是主要信息之一，10sp 偏小，抬到 11.5sp
+    private static final float SIDE_SUB_SP = 10.5f, SIDE_CORNER_SP = 11.5f;
 
     private boolean canSideBySide(CharSequence sub, String corner) {
         try {

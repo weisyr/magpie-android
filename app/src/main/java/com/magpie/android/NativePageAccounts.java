@@ -472,9 +472,14 @@ final class NativePageAccounts extends NativePage {
                 }
             }
 
-            TextView foot = ui.text("额度由各家供应商接口读取，可能滞后几分钟；"
-                            + "点账号那一行展开明细，右边「刷新」重读单个账号。",
-                    11, M3.ON_SURFACE_VARIANT, false);
+            // 页脚提示：居中、自动换行、50% 透明度的黑（#80000000）。
+            // 注意 ui.text 的第三个参数是令牌下标，直接传 ARGB 要用 ui.textColor。
+            TextView foot = ui.textColor(
+                    "额度从供应商接口读取，可能滞后，点卡片里的「刷新」重读",
+                    11, 0x80000000, false);
+            foot.setGravity(Gravity.CENTER_HORIZONTAL);
+            foot.setSingleLine(false);
+            foot.setMaxLines(Integer.MAX_VALUE);
             foot.setPadding(ui.dp(24), ui.dp(16), ui.dp(24), 0);
             foot.setLineSpacing(ui.dp(2), 1f);
             content.addView(foot, new LinearLayout.LayoutParams(
@@ -1488,8 +1493,17 @@ final class NativePageAccounts extends NativePage {
         // 总使用进度条：**条走剩余**（剩余越多越满），颜色按剩余分四档，
         // 耗尽时缩成一个红点。和概览页「账号额度」卡同一个 ui.quotaBar(remaining)。
         // 这家合计独占一行（可换行到两行），用标题下方的空白，不再被挤掉
+        // 先算「有没有进度条」：无上限的供应商（只有「余额 400 积分」这种）返回 -1，
+        // 那时不画条，卡片底部就只剩这行字——所以要自己留出和进度条一样的下边距，
+        // 否则文字会贴到卡片边缘（用户实测 OmniAI 那张）。
+        double leftPct = QuotaAgg.headlineLeft(list);
+
         LinearLayout quotaBox = ui.column();
+        // 注意 matchWrap(int) 设的是**上边距**，要贴底留白必须显式设 bottomMargin。
         LinearLayout.LayoutParams qlp = ui.matchWrap(0);
+        if (leftPct < 0) {
+            qlp.bottomMargin = ui.dp(11);   // 和进度条离底边的距离一致
+        }
         qlp.leftMargin = ui.dp(14);
         qlp.rightMargin = ui.dp(14);
         quotaBox.setLayoutParams(qlp);
@@ -1501,9 +1515,7 @@ final class NativePageAccounts extends NativePage {
         quotaBox.addView(total);
         header.addView(quotaBox);
 
-        // 用 headlineLeft（剩余百分比）：无上限的供应商（只有「余额 400 积分」
-        // 这种）返回 -1，这时不画条——画满条会让人误以为额度充足。
-        double leftPct = QuotaAgg.headlineLeft(list);
+        // 有进度条时才画（leftPct 上面已经算过）
         if (leftPct >= 0) {
             LinearLayout barBox = ui.column();
             LinearLayout.LayoutParams blp = ui.matchWrap(0);

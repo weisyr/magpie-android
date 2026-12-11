@@ -157,14 +157,11 @@ public class SettingsActivity extends Activity {
             finish();
         });
 
-        // App 自更新：自动检查开关 + 下载镜像选择 + 蓝奏云入口
+        // App 自更新：自动检查开关 + 下载镜像选择
         shellAutoCheck = findViewById(R.id.shell_auto_check);
         shellAutoCheck.setChecked(Prefs.shellAutoCheck(this));
         shellAutoCheck.setOnCheckedChangeListener((button, checked) ->
                 Prefs.setShellAutoCheck(SettingsActivity.this, checked));
-        findViewById(R.id.shell_lanzou).setOnClickListener(v -> openLanzou());
-        ((TextView) findViewById(R.id.hint_shell_lanzou)).setText(
-                getString(R.string.shell_lanzou_hint, getString(R.string.shell_lanzou_password)));
 
         paint();
     }
@@ -374,8 +371,7 @@ public class SettingsActivity extends Activity {
         }
         int[] hints = {R.id.hint_port, R.id.hint_lan, R.id.hint_web_memory,
                 R.id.hint_background_guide, R.id.hint_appearance, R.id.hint_units,
-                R.id.hint_shell_auto_check,
-                R.id.hint_shell_lanzou};
+                R.id.hint_shell_auto_check};
         for (int id : hints) {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE_VARIANT]);
         }
@@ -400,7 +396,6 @@ public class SettingsActivity extends Activity {
         outlined(findViewById(R.id.open_notification_settings));
         outlined(findViewById(R.id.open_battery_settings));
         outlined(findViewById(R.id.open_background_guide));
-        outlined(findViewById(R.id.shell_lanzou));
 
         filled(findViewById(R.id.save));
         tonal(findViewById(R.id.restart));
@@ -467,26 +462,6 @@ public class SettingsActivity extends Activity {
         b.setTextColor(c[M3.ON_SECONDARY_CONTAINER]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
-    }
-
-    // ------------------------------------------------------------------
-    // App 自更新：蓝奏云入口
-    // ------------------------------------------------------------------
-
-    /** 蓝奏云：复制密码到剪贴板 + 打开分享页。 */
-    private void openLanzou() {
-        String pwd = getString(R.string.shell_lanzou_password);
-        copyText(pwd);
-        openUrl(getString(R.string.shell_lanzou_url));
-        Toast.makeText(this, getString(R.string.lanzou_pwd_copied, pwd), Toast.LENGTH_LONG).show();
-    }
-
-    private void copyText(String text) {
-        android.content.ClipboardManager cm =
-                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("magpie", text));
-        }
     }
 
     private int dp(int v) {

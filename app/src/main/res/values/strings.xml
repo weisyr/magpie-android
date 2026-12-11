@@ -137,7 +137,7 @@
     <string name="update_settings_save_restart">保存并重启</string>
     <string name="update_settings_saved">已保存，正在重启 App…</string>
 
-    <!-- 壳（APK）自更新：方案一 App 内下载 + 系统安装器，镜像选择，蓝奏云入口 -->
+    <!-- 壳（APK）自更新：方案一 App 内下载 + 系统安装器，镜像选择 -->
     <string name="shell_update_available_download">发现新版本 %1$s（下载源：%2$s），点「下载并安装」在 App 内直接更新。</string>
     <string name="shell_download_install">下载并安装</string>
     <string name="shell_open_page">打开发布页</string>
@@ -154,14 +154,9 @@
     <string name="settings_shell_mirror">下载镜像</string>
     <string name="settings_shell_mirror_hint">GitHub 直连慢或连不上时选国内加速镜像，也可以手动添加自定义镜像前缀</string>
     <string name="settings_shell_add_mirror">添加自定义镜像</string>
-    <string name="settings_shell_lanzou">蓝奏云更新</string>
     <string name="shell_mirror_dialog_title">选择下载镜像</string>
     <string name="shell_mirror_add_title">添加自定义镜像</string>
     <string name="shell_mirror_add_hint">输入镜像前缀（拼在 GitHub 直链前面），例如 https://example.com/</string>
-    <string name="shell_lanzou_hint">蓝奏云下载（密码 %1$s），点此打开</string>
-    <string name="shell_lanzou_url">https://wwbcx.lanzout.com/b0rbkmqxa</string>
-    <string name="shell_lanzou_password">9vgx</string>
-    <string name="lanzou_pwd_copied">密码 %1$s 已复制，正在打开蓝奏云</string>
     <string name="update_local_newer">当前版本比更新源更新（源上最新 %1$s），可手动安装源上的版本</string>
     <string name="update_change_source">更换更新源</string>
     <string name="update_tip_on">内核更新提示：已开启（点击关闭）</string>

@@ -774,7 +774,7 @@ public class NativeHome extends Activity {
         header.setMinimumHeight(ui.dp(60));
 
         avatar = new ImageView(this);
-        avatar.setImageResource(R.drawable.ic_magpie_bird);
+        avatar.setImageResource(R.drawable.ic_launcher_round);
         avatar.setScaleType(ImageView.ScaleType.FIT_CENTER);
         // 位图自己带一圈白色圆角底，再叠 PRIMARY_CONTAINER 椭圆就成了「白底套色圈」。
         // 顶栏只要那只鸟：不画背景。

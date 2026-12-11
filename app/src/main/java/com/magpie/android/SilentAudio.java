@@ -459,7 +459,7 @@ final class SilentAudio {
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(app, CHANNEL)
                     : new Notification.Builder(app);
-            b.setSmallIcon(R.drawable.ic_shield_check)
+            b.setSmallIcon(R.drawable.ic_notif_magpie)
                     .setContentTitle("Magpie 后台运行中")
                     .setContentText("静音保活已启用")
                     .setOngoing(true)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面图标底：竖直三段渐变（上 #FEF4FE → 中 #FAEDFB → 下 #F6E6FF）。
+     Android 的 gradient angle：0=左→右，90=下→上，270=上→下，正好对应「上中下」。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:type="linear"
+        android:angle="270"
+        android:startColor="#FFFEF4FE"
+        android:centerColor="#FFFAEDFB"
+        android:endColor="#FFF6E6FF" />
+</shape>

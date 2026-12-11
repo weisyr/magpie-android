@@ -1953,7 +1953,8 @@ public class GatewayService extends Service {
         return b
                 .setContentTitle(title)
                 .setContentText(body)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                // 通知栏 smallIcon：不再是系统下载图标，用喜鹊剪影
+                .setSmallIcon(R.drawable.ic_notif_magpie)
                 .setContentIntent(pi)
                 .setOngoing((flags & Notification.FLAG_ONGOING_EVENT) != 0)
                 .setWhen(System.currentTimeMillis())
