@@ -164,5 +164,5 @@ sh scripts/build-apk-local.sh
 - 问题反馈请发 [GitHub Issues](https://github.com/yqing004-boop/magpie-android/issues)。
 - **侵权联系删除**：如认为本仓库内容或 APK 涉及版权、商标或其他权益问题，请通过 GitHub Issue 联系维护者并说明权利归属及涉及内容；收到后会核实并及时处理。
 
-> App 内也有赞赏入口：菜单 → 赞赏作者（含支付宝一键跳转）
+> 上游App 内有赞赏入口：菜单 → 赞赏作者（含支付宝一键跳转）
 
