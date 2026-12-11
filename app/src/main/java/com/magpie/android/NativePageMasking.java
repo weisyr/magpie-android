@@ -893,6 +893,8 @@ final class NativePageMasking extends NativePage {
         LinearLayout bar = new LinearLayout(ui.ctx);
         bar.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams lp = ui.matchWrap(8);
+        // 底下数据列表与这排按钮的距离：在现有基础上再多 1dp
+        lp.bottomMargin = ui.dp(1);
         bar.setLayoutParams(lp);
 
         // 第一行：按请求 / 按值 + 类型筛选胶囊（全部/机密/规则/本地模型/拦截）。
@@ -951,8 +953,11 @@ final class NativePageMasking extends NativePage {
         row2.addView(provDrop);
         hs2.addView(row2, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(hs2, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 两行之间原来贴在一起（都是紧挨着 addView），这里给第二行留出竖直间距
+        LinearLayout.LayoutParams hs2lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hs2lp.topMargin = ui.dp(8);
+        bar.addView(hs2, hs2lp);
         return bar;
     }
 
