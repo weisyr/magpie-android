@@ -140,23 +140,31 @@ public final class MenuSheet {
                     dialog.dismiss();
                     host.onMenuAction(gg, ii, titles[gg][ii]);
                 };
-                // 「隐藏最近任务」这一行右侧带一个开关（其余项不加）
-                if (g == 1 && i == 7) {
+                // 「隐藏最近任务」这一行右侧带一个开关（其余项不加）。
+                // 注意索引：网关组删过两项后它是第 7 个（i==6），
+                // 不是自定义顶栏那一行（i==7）——之前挂在 i==7 上，开关跑错了行。
+                if (g == 1 && i == 6) {
                     android.widget.Switch sw = new android.widget.Switch(act);
                     sw.setChecked(Prefs.hideFromRecents(act));
                     sw.setClickable(true);
                     try {
-                        int blue = ui.col(M3.PRIMARY);   // 主题蓝
-                        int red = ui.col(M3.ERROR);       // 红
+                        // 和设置页 tintSwitch 同一套：关闭时不是红色（红=错误/危险，
+                        // 这里只是「没开」），用的是中性灰。打开=主色。
+                        android.content.res.ColorStateList thumb =
+                                new android.content.res.ColorStateList(
+                                        new int[][]{
+                                                {android.R.attr.state_checked},
+                                                {-android.R.attr.state_checked}},
+                                        new int[]{ui.col(M3.ON_PRIMARY), ui.col(M3.OUTLINE)});
                         android.content.res.ColorStateList track =
                                 new android.content.res.ColorStateList(
                                         new int[][]{
                                                 {android.R.attr.state_checked},
                                                 {-android.R.attr.state_checked}},
-                                        new int[]{blue, red});
-                        sw.setTrackTintList(track);          // 打开=蓝、关闭=红
-                        sw.setThumbTintList(
-                                android.content.res.ColorStateList.valueOf(0xFFFFFFFF)); // thumb 白色
+                                        new int[]{ui.col(M3.PRIMARY),
+                                                ui.col(M3.SURFACE_CONTAINER_HIGHEST)});
+                        sw.setTrackTintList(track);
+                        sw.setThumbTintList(thumb);
                     } catch (Exception ignored) {
                     }
                     sw.setOnClickListener(v -> run.run());
