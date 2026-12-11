@@ -1475,7 +1475,8 @@ final class NativePageAccounts extends NativePage {
         // ---- 二级：账号列表（缩进，一眼能看出是这家的子项）----
         LinearLayout body = ui.column();
         for (final JSONObject q : list) {
-            addSafe(body, "accounts-row " + accountKey(q), () -> accountRow(q));
+            final boolean onlyOne = list.size() == 1;
+            addSafe(body, "accounts-row " + accountKey(q), () -> accountRow(q, onlyOne));
         }
 
         Collapse.wire(host, header, new Collapse.Unit(arrow, body, null, expanded), key);
@@ -1739,7 +1740,7 @@ final class NativePageAccounts extends NativePage {
      *
      * <p>收起时两行：账号名 + 关键数字；展开后在里面摆额度窗口、重置倒计时。
      */
-    private View accountRow(JSONObject q) {
+    private View accountRow(JSONObject q, boolean onlyAccount) {
         String key = accountKey(q);
         boolean expanded = Collapse.expanded(host, key, false);
 
@@ -1800,21 +1801,34 @@ final class NativePageAccounts extends NativePage {
         titleBox.addView(teaser);
 
         // 收起态只留「停用/启用」一个胶囊 —— 它是唯一改变系统状态的操作。
-        // kind 标签和「刷新」都下沉到明细里，一行六件在窄屏上必然挤压。
+        // 但**登录账号只有一个**时，内核不允许暂停那唯一的账号（会 400），
+        // 所以这种卡片干脆不显示停用，改把「刷新额度」提上来占这个位置。
         boolean on = accountIsOn(q);
-        TextView toggle = ui.pill(on ? "停用" : "启用",
-                on ? M3.ERROR_CONTAINER : M3.TERTIARY_CONTAINER,
-                on ? M3.ON_ERROR_CONTAINER : M3.ON_TERTIARY_CONTAINER);
-        toggle.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
-        LinearLayout.LayoutParams glp = ui.wrap();
-        glp.leftMargin = ui.dp(6);
-        toggle.setOnClickListener(v -> toggleAccount(providerId, user, q, toggle));
-        head.addView(toggle, glp);
+        boolean hideToggle = onlyAccount && isLoginAccount(q);
+        if (hideToggle) {
+            TextView refreshTop = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
+            refreshTop.setTextColor(UI_GRAY);
+            refreshTop.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10f));
+            refreshTop.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            LinearLayout.LayoutParams rlp = ui.wrap();
+            rlp.leftMargin = ui.dp(6);
+            refreshTop.setOnClickListener(v -> refreshOne(providerId, user, refreshTop));
+            head.addView(refreshTop, rlp);
+        } else {
+            TextView toggle = ui.pill(on ? "停用" : "启用",
+                    on ? M3.ERROR_CONTAINER : M3.TERTIARY_CONTAINER,
+                    on ? M3.ON_ERROR_CONTAINER : M3.ON_TERTIARY_CONTAINER);
+            toggle.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            LinearLayout.LayoutParams glp = ui.wrap();
+            glp.leftMargin = ui.dp(6);
+            toggle.setOnClickListener(v -> toggleAccount(providerId, user, q, toggle));
+            head.addView(toggle, glp);
+        }
         card.addView(head);
 
         // ---- 展开的明细：顶部先放 kind 标签 + 刷新额度 ----
         LinearLayout detail = ui.column();
-        detail.addView(detailActionBar(providerId, user, q, kind));
+        detail.addView(detailActionBar(providerId, user, q, kind, !hideToggle));
         buildDetail(q, detail);
 
         Collapse.wire(host, head, new Collapse.Unit(arrow, detail, teaser, expanded), key);
@@ -1828,7 +1842,8 @@ final class NativePageAccounts extends NativePage {
      * <p>为什么把「刷新」挪进来：收起态一屏能看到十几家供应商，多一颗胶囊
      * 就多一次视觉干扰；而刷新是深度操作，用户展开了才想刷。
      */
-    private View detailActionBar(String providerId, String user, JSONObject q, String kind) {
+    private View detailActionBar(String providerId, String user, JSONObject q, String kind,
+                                 boolean withRefresh) {
         LinearLayout bar = ui.row();
         bar.setPadding(0, ui.dp(10), 0, ui.dp(2));
 
@@ -1841,6 +1856,10 @@ final class NativePageAccounts extends NativePage {
 
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
+        if (!withRefresh) {
+            // 刷新已经提到收起态的头部了，这里留白即可
+            return bar;
+        }
         // 文字用和三枚按钮、签到站/设置 一样的统一灰
         TextView refresh = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
         refresh.setTextColor(UI_GRAY);
@@ -2099,6 +2118,19 @@ final class NativePageAccounts extends NativePage {
      * 这两处都没读到（比如 providers 读失败）就当作开着 —— 宁可让用户点一下
      * 「停用」，也不要凭空把账号标成关闭。
      */
+    /** 这个账号是不是「登录型」（订阅账号）：onState 的键是 provider|user。 */
+    private boolean isLoginAccount(JSONObject q) {
+        String provider = NativeData.str(q, "provider", "");
+        String user = NativeData.str(q, "user", "");
+        String loginKey = provider + "|" + user;
+        for (Map.Entry<String, Boolean> e : onState.entrySet()) {
+            if (e.getKey().equals(loginKey)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean accountIsOn(JSONObject q) {
         String provider = NativeData.str(q, "provider", "");
         String user = NativeData.str(q, "user", "");
@@ -2441,7 +2473,7 @@ final class NativePageAccounts extends NativePage {
             }
             MagpieApi.Result r = MagpieApi.post(host, path, "{}", 30000);
             host.post(() -> {
-                button.setText("刷新");
+                button.setText("刷新额度");
                 button.setEnabled(true);
                 if (!r.ok()) {
                     android.widget.Toast.makeText(host, "刷新失败：" + r.why(),
