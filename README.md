@@ -128,7 +128,7 @@ magpie
 | 更新对象 | 入口 | 是否需要重装 APK |
 | --- | --- | --- |
 | **magpie 内核** | App 右上角菜单 →「检查 magpie 更新」 | 不需要；仅替换应用私有目录中的内核二进制 |
-| **Android App** | 更新页 →「检查 App 更新」或 [GitHub Releases](https://github.com/yqing004-boop/magpie-android/releases/latest) | 需要下载新版 APK 并覆盖安装 |
+| **Android App** | 更新页 →「检查 App 更新」或 [GitHub Releases](https://github.com/weisyr/magpie-android/releases/latest) | 需要下载新版 APK 并覆盖安装 |
 
 内核更新会进行下载进度、断点续传、SHA-256、版本冒烟测试与备份回滚。App 升级必须保持同一签名，才能在不卸载的情况下保留数据。
 
