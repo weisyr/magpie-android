@@ -96,6 +96,26 @@ final class MagpieApi {
             }
         }
 
+        /**
+         * 服务端错误正文里的那句话（magpie 返回的是 {@code {"error":"..."}}）。
+         *
+         * <p>为什么需要：为什么失败只有内核知道，比如「这是唯一在用的账号，
+         * 先启用另一个再暂停」。只显示「magpie 返回 400」用户根本没法处理。
+         */
+        String detail() {
+            if (body != null && !body.isEmpty()) {
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject(body);
+                    String e = o.optString("error", "");
+                    if (!e.isEmpty()) {
+                        return e;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return why();
+        }
+
         /** 给界面看的一句话：连不上 / 401 / 500 / 解析失败。 */
         String why() {
             if (error != null) {

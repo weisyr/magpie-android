@@ -2129,6 +2129,27 @@ final class NativePageAccounts extends NativePage {
      *   <li>否则当成 key，{@code POST /api/keys/on|off} body {id,ref}</li>
      * </ul>
      */
+    /**
+     * 把内核的错误翻成人话。
+     *
+     * <p>最常见的两种：
+     * <ul>
+     *   <li>只有一个账号在用，还要暂停它 —— 内核不让，得先启用另一个；</li>
+     *   <li>magpie 里没有这个账号的登录记录（没签过 / 已在网页里删了）。</li>
+     * </ul>
+     */
+    private static String friendlyToggleError(MagpieApi.Result r) {
+        String d = r.detail();
+        String low = d.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("account in use") && low.contains("only")) {
+            return "这是当前唯一在用的账号，先启用另一个账号，再暂停它";
+        }
+        if (low.contains("no saved")) {
+            return "magpie 里没有这个账号的登录记录，去网页控制后台看看";
+        }
+        return d;
+    }
+
     private void toggleAccount(final String provider, final String user,
                                JSONObject card, final TextView button) {
         final boolean nowOn = accountIsOn(card);
@@ -2164,9 +2185,11 @@ final class NativePageAccounts extends NativePage {
             String path;
             String body;
             if (isLogin) {
+                // agent 优先用 account.agent（resolveRef 带回），没有才退回 provider id
+                String agentId = (refFound != null && !refFound.isEmpty()) ? refFound : provider;
                 path = "/api/login/" + (wantOn ? "on" : "off");
-                body = "{\"agent\":\"" + esc(provider) + "\",\"user\":\""
-                        + esc(user) + "\"}";
+                body = "{\"agent\":\"" + esc(agentId) + "\",\"user\":\""
+                        + esc(user) + "\",\"hours\":0}";
             } else {
                 if (refFound == null || refFound.isEmpty()) {
                     host.post(() -> {
@@ -2188,7 +2211,7 @@ final class NativePageAccounts extends NativePage {
                 button.setEnabled(true);
                 button.setText(wantOn ? "停用" : "启用");
                 if (!r.ok()) {
-                    toast("操作失败：" + r.why());
+                    toast("操作失败：" + friendlyToggleError(r));
                     return;
                 }
                 // 本地状态先改：/api/providers 是缓存版，刷新时可能还没转过来，
@@ -2238,7 +2261,11 @@ final class NativePageAccounts extends NativePage {
                 for (int j = 0; j < logins.length(); j++) {
                     JSONObject l = NativeData.at(logins, j);
                     if (l != null && user.equals(NativeData.str(l, "user", ""))) {
-                        return new String[]{"login", ""};
+                        // 第二个位置必须回传 **agent**（account.agent），
+                        // /api/login/off 要的是 agent，不是 provider id。
+                        // 插件型供应商（如 OmniAI）两者并不相同，传错就 400。
+                        String agent = NativeData.str(acct, "agent", "");
+                        return new String[]{"login", agent};
                     }
                 }
             }
