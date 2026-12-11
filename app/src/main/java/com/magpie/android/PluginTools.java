@@ -247,6 +247,12 @@ final class PluginTools {
 
         // 普通单文件：原子替换文件（不涉及 package.json 目录校验）
         if (!dir && !archive) {
+            // 只接受 JS 入口：以前选到 README.md 之类也会被当插件装，然后 magpie
+            // 报「exports no OpenCode plugin function」，白折腾一趟。
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
+            if (!(lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs"))) {
+                throw new IOException("单个文件只收 .js / .mjs / .cjs（选的是 " + name + "）");
+            }
             File dst = new File(pluginsDir, name);
             File tmpFile = new File(pluginsDir, "." + name + ".tmp-" + ts);
             File oldFile = new File(pluginsDir, "." + name + ".old-" + ts);
@@ -309,6 +315,7 @@ final class PluginTools {
                 }
                 deleteRecursive(archTmp);
             }
+            unwrapSingleWrapper(tmp);
             validatePackageJson(tmp);
             boolean had = dst.exists();
             if (had) {
@@ -351,11 +358,83 @@ final class PluginTools {
         }
     }
 
+    /**
+     * 拆掉多余的一层包装目录：{@code package/xxx} -> {@code xxx}。
+     *
+     * <p>为什么：{@code npm pack} 产出的 tgz、GitHub Release 上的插件包，内容一律
+     * 放在最外层 package/ 里；用户手动压缩也常多套一层。不拆就会报「缺 package.json」，
+     * 用户只能反复重试。判定保守：只有当「除隐藏项和 __MACOSX 外只剩一个目录」才拆，最多三层。
+     */
+    private static void unwrapSingleWrapper(File dir) {
+        for (int depth = 0; depth < 3; depth++) {
+            if (new File(dir, "package.json").isFile()) {
+                return;
+            }
+            File[] kids = dir.listFiles();
+            if (kids == null) {
+                return;
+            }
+            File only = null;
+            int real = 0;
+            for (File k : kids) {
+                String n = k.getName();
+                if (n.startsWith(".") || n.equals("__MACOSX")) {
+                    continue;
+                }
+                real++;
+                only = k;
+            }
+            if (real != 1 || only == null || !only.isDirectory()) {
+                return;
+            }
+            File[] inner = only.listFiles();
+            if (inner == null) {
+                return;
+            }
+            for (File f : inner) {
+                File target = new File(dir, f.getName());
+                if (target.exists()) {
+                    deleteRecursive(target);
+                }
+                if (!f.renameTo(target)) {
+                    return;   // 移动失败就保留原样，交给校验报错，别丢用户文件
+                }
+            }
+            only.delete();
+        }
+    }
+
+    /** 列出一层目录里有什么（给「缺 package.json」错误提示用）。 */
+    private static String listTop(File dir) {
+        File[] kids = dir.listFiles();
+        if (kids == null || kids.length == 0) {
+            return "（空）";
+        }
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (File k : kids) {
+            String nm = k.getName();
+            if (nm.equals("__MACOSX")) {
+                continue;
+            }
+            if (n > 0) {
+                sb.append("、");
+            }
+            sb.append(nm).append(k.isDirectory() ? "/" : "");
+            if (++n >= 6) {
+                sb.append(" …");
+                break;
+            }
+        }
+        return sb.toString();
+    }
+
     /** 校验目录里 package.json 存在、能解析、有 name。不合格抛 IOException。 */
     private static void validatePackageJson(File dir) throws IOException {
         File pj = new File(dir, "package.json");
         if (!pj.isFile()) {
-            throw new IOException("这个文件夹不是 magpie 插件（缺 package.json）");
+            throw new IOException("这个文件夹不是 magpie 插件（缺 package.json）；里面有："
+                    + listTop(dir));
         }
         JSONObject o;
         try {

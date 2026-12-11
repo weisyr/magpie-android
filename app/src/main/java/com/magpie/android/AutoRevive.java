@@ -40,24 +40,102 @@ final class AutoRevive {
         }
     }
 
-    /** 健康检查 + 必要时拉起。JobService 和 AlarmReceiver 共用这一份。 */
-    static boolean checkAndRevive(Context ctx) {
+    /**
+     * 一次同步健康探测（最长约 3.7s 的 HTTP）。
+     *
+     * <p><b>必须在后台线程调用</b>：主线程会抛
+     * {@code NetworkOnMainThreadException}，被 catch 吞掉后会被当成
+     * 「网关没响应」而误重启。
+     */
+    static boolean probe(Context ctx) {
         try {
-            int web = GatewayService.webPort(ctx);
-            if (GatewayService.gatewayIsOursPublic(ctx, web)) {
-                return true; // 活着
+            return GatewayService.gatewayIsOursPublic(ctx, GatewayService.webPort(ctx));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 健康检查 + 必要时拉起。JobService 和 AlarmReceiver 共用这一份。
+     *
+     * <p>连探两次再判定：单次慢（内核刚起、机器卡）不该算死。真拉起后再等
+     * 最多 10s 确认；还是不通就发一条通知，不再静默失败。
+     */
+    static boolean checkAndRevive(Context ctx) {
+        if (probe(ctx)) {
+            return true;
+        }
+        quietSleep(1500);
+        if (probe(ctx)) {
+            return true;   // 只是慢了一次，不算死
+        }
+        GatewayService.appendLog("[自动恢复] 连探两次都不通，触发重启");
+        startGateway(ctx);
+        for (int i = 0; i < 20; i++) {
+            quietSleep(500);
+            if (probe(ctx)) {
+                GatewayService.appendLog("[自动恢复] 重启后已恢复");
+                return true;
             }
-            GatewayService.appendLog("[自动恢复] 网关无响应，触发重启");
+        }
+        GatewayService.appendLog("[自动恢复] 重启后仍不通，发通知");
+        notifyFailed(ctx);
+        return false;
+    }
+
+    private static void startGateway(Context ctx) {
+        try {
             Intent i = new Intent(ctx, GatewayService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i);
             } else {
                 ctx.startService(i);
             }
-            return false;
         } catch (Throwable t) {
             GatewayService.appendLog("[自动恢复] 拉起失败：" + t);
-            return false;
+        }
+    }
+
+    private static void quietSleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 恢复失败时告诉用户，不静默：发一条可点的通知。 */
+    private static void notifyFailed(Context ctx) {
+        try {
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            final String chId = "magpie_revive";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && nm.getNotificationChannel(chId) == null) {
+                nm.createNotificationChannel(new android.app.NotificationChannel(
+                        chId, "Magpie 自动恢复",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT));
+            }
+            Intent open = new Intent(ctx, NativeHome.class)
+                    .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getActivity(ctx, 9303, open, flags);
+            android.app.Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new android.app.Notification.Builder(ctx, chId)
+                    : new android.app.Notification.Builder(ctx);
+            b.setContentTitle("Magpie 自动恢复失败")
+                    .setContentText("网关连续两次无响应，重启后仍不通，点开看一下")
+                    .setSmallIcon(R.drawable.ic_notif_magpie)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true);
+            nm.notify(9303, b.getNotification());
+        } catch (Throwable ignored) {
         }
     }
 
