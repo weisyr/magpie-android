@@ -16,6 +16,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -272,6 +275,12 @@ public class NativeHome extends Activity {
 
         // 若这次重建来自切主题：新内容从透明淡入，把重建卡顿藏成一次渐变
         ThemeSwitch.fadeInIfPending(this);
+
+        // v3：抽屉里换主题/字号不再走「关抽屉 → 重建 → 350ms 后弹回来」
+        // 那条路，抽屉里直接原地生效、重建推迟到菜单关掉以后。所以这里
+        // 不管什么重建都只要清掉挂起的重建标志——新 Activity 本来就是
+        // 新主题，没必要再重建一次。
+        ThemeSwitch.takePendingRecreate();
 
         // 从网页「原生菜单」按钮进来：等界面建好后弹菜单
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_MENU, false)) {
@@ -927,7 +936,7 @@ public class NativeHome extends Activity {
      * 胶囊本身是一层半透明的亮色玻璃（{@link M3#SURFACE_BRIGHT} + alpha）。
      */
     private View buildTabBar() {
-        tabBar = new LinearLayout(this);
+        tabBar = new TabBarSwipeView(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setGravity(Gravity.CENTER);
 
@@ -1024,6 +1033,152 @@ public class NativeHome extends Activity {
             tabItems.add(item);
         }
         return tabBar;
+    }
+
+    /**
+     * 底栏上滑开菜单：五个 tab 按钮那一行往上滑，菜单抽屉跟手升起来。
+     *
+     * <p>只拦截「往上 + 纵向为主 + 超过触摸阈值」的拖动：点按钮、横向滑、
+     * 小幅抖动一律不拦截，tab 点击原样走。拦截成功后子按钮收到 ACTION_CANCEL，
+     * 按压缩放回弹（Motion.press 的 UP/CANCEL 分支）。菜单升起来以后手势
+     * 归菜单自己的下滑关闭管。
+     */
+    private final class TabBarSwipeView extends LinearLayout {
+        private final int touchSlop;
+        private float downX;
+        private float downY;
+        /** 按下那一刻手指的屏幕 Y：上滑跟手从 0 像素开始锚定（v3，
+         *  原来按阈值越过那一点锚定，前面一截白丢了）。 */
+        private float downRawY;
+        private int activeId = -1;
+        private float dragStartY;
+        private boolean dragging;
+        private VelocityTracker vt;
+        private MenuSheet.SwipeUpSession session;
+
+        TabBarSwipeView(android.content.Context ctx) {
+            super(ctx);
+            touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    downRawY = e.getRawY();
+                    activeId = e.getPointerId(e.getActionIndex());
+                    dragging = false;
+                    if (vt != null) {
+                        vt.recycle();
+                    }
+                    vt = VelocityTracker.obtain();
+                    vt.addMovement(e);
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    if (!dragging) {
+                        int idx = e.findPointerIndex(activeId);
+                        if (idx < 0) {
+                            return false;
+                        }
+                        float dx = e.getX(idx) - downX;
+                        float dy = e.getY(idx) - downY;
+                        // 只认往上的清晰拖动：纵向为主、4px 就认（原来等系统
+                        // touchSlop，前面一截手指动了菜单不动）。
+                        if (dy < -SheetPanel.SwipeDrag.MIN_DRAG_PX
+                                && Math.abs(dy) > Math.abs(dx)) {
+                            if (MenuSheet.isMenuShowing()) {
+                                return false;
+                            }
+                            session = MenuSheet.beginSwipeUp(NativeHome.this, ui,
+                                    NativeHome.this::runMenuAction);
+                            if (session == null) {
+                                return false;
+                            }
+                            dragging = true;
+                            dragStartY = downRawY;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    activeId = -1;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (dragging && session != null) {
+                if (vt != null) {
+                    vt.addMovement(e);
+                }
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        float pulled = dragStartY - rawY(e);
+                        session.onDrag(Math.max(0f, pulled));
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP: {
+                        // 正在拖的那根手指抬起：按当前带起来的距离结算；
+                        // 别的手指抬起不管，继续拖。
+                        int id = e.getPointerId(e.getActionIndex());
+                        if (id != activeId) {
+                            return true;
+                        }
+                        dragging = false;
+                        MenuSheet.SwipeUpSession s = session;
+                        session = null;
+                        if (vt != null) {
+                            vt.recycle();
+                            vt = null;
+                        }
+                        s.onEnd(0);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        dragging = false;
+                        activeId = -1;
+                        float vy = 0;
+                        if (vt != null) {
+                            try {
+                                vt.computeCurrentVelocity(1000);
+                                vy = vt.getYVelocity();
+                            } catch (Exception ignored) {
+                            }
+                            vt.recycle();
+                            vt = null;
+                        }
+                        MenuSheet.SwipeUpSession s = session;
+                        session = null;
+                        s.onEnd(e.getActionMasked() == MotionEvent.ACTION_CANCEL ? 0 : vy);
+                        return true;
+                    }
+                    default:
+                        return true;
+                }
+            }
+            return super.onTouchEvent(e);
+        }
+
+        /** 正在拖的那根手指的屏幕 Y（minSdk 24，没有 getRawY(int)，同 SwipeDrag）。 */
+        private float rawY(MotionEvent e) {
+            if (activeId < 0) {
+                return e.getRawY();
+            }
+            int idx = e.findPointerIndex(activeId);
+            if (idx < 0) {
+                return e.getRawY();
+            }
+            return e.getRawY() - e.getY() + e.getY(idx);
+        }
     }
 
     // ------------------------------------------------------------------

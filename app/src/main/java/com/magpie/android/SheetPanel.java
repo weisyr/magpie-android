@@ -56,6 +56,9 @@ final class SheetPanel {
 
     static Dialog show(Activity act, Ui ui, String title, String subtitle, Body body) {
         Dialog dlg = new Dialog(act, R.style.Theme_Magpie_Sheet);
+        // v2：点抽屉外的空白处不给任何响应（原来样式里 windowCloseOnTouchOutside=true，
+        // 点一下外面就关了）。退出只剩返回键、下滑、和页里自己的关闭按钮。
+        dlg.setCanceledOnTouchOutside(false);
 
         LinearLayout root = new LinearLayout(act);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -92,14 +95,16 @@ final class SheetPanel {
             root.addView(t);
             titleView = t;
         }
+        TextView subtitleView = null;
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView s = ui.text(subtitle, 12.5f, M3.ON_SURFACE_VARIANT, false);
             s.setLineSpacing(ui.dp(2), 1f);
             s.setPadding(ui.dp(4), 0, 0, ui.dp(10));
             root.addView(s);
+            subtitleView = s;
         }
 
-        ScrollView scroll = new ScrollView(act);
+        DragScrollView scroll = new DragScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list = new LinearLayout(act);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -130,170 +135,519 @@ final class SheetPanel {
         } else {
             attachSwipeDismiss(dlg, root, scroll, handleWrap);
         }
+        STATES.put(dlg, new SheetState(act, ui, body, root, bg,
+                handleWrap, handle, titleView, subtitleView, scroll, list));
         dlg.show();
         return dlg;
     }
 
     // ------------------------------------------------------------------
+    // 原地重建（主题 / 布局档位抽屉里直接生效用）
+    // ------------------------------------------------------------------
+    /** 一扇抽屉的重建状态：主题/字号抽屉原地换肤时用（见 {@link #rebuild}）。 */
+    private static final class SheetState {
+        final Activity act;
+        final Ui ui;
+        final Body body;
+        final LinearLayout root;
+        final GradientDrawable bg;
+        final android.widget.FrameLayout handleWrap;
+        final View handle;
+        final TextView titleView;
+        final TextView subtitleView;
+        final DragScrollView scroll;
+        final LinearLayout list;
+
+        SheetState(Activity act, Ui ui, Body body, LinearLayout root,
+                   GradientDrawable bg, android.widget.FrameLayout handleWrap,
+                   View handle, TextView titleView, TextView subtitleView,
+                   DragScrollView scroll, LinearLayout list) {
+            this.act = act;
+            this.ui = ui;
+            this.body = body;
+            this.root = root;
+            this.bg = bg;
+            this.handleWrap = handleWrap;
+            this.handle = handle;
+            this.titleView = titleView;
+            this.subtitleView = subtitleView;
+            this.scroll = scroll;
+            this.list = list;
+        }
+    }
+
+    private static final java.util.WeakHashMap<Dialog, SheetState> STATES =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * 原地重建一扇已经打开的抽屉：主题 / 布局档位改了之后用。
+     *
+     * <p>做法：先让这扇抽屉的 {@link Ui} 原地重拍快照（{@link Ui#refresh}，
+     * 令牌表和缩放因子都换成新的），再把面板铬层（底色、抓手条、标题字号
+     * 颜色、边距）按新 Ui 重涂一遍，最后把内容区清空、按新 Ui 重新跑一遍
+     * {@link Body#build}。弹窗本身不关、窗口不重建、手势状态
+     * （{@link DragScrollView} / {@link SwipeDrag}）都活在滚动区和根布局
+     * 上、原样保留；滚动位置也留住。整页（Activity 背后那套）要等菜单关
+     * 掉后才重建（{@link ThemeSwitch#requestRecreateOnClose}），抽屉里先
+     * 看到新主题——这就是 v3「不关抽屉直接生效」的做法。
+     */
+    static void rebuild(Dialog dlg) {
+        SheetState st = STATES.get(dlg);
+        if (st == null || dlg == null || !dlg.isShowing()) {
+            return;
+        }
+        Ui ui = st.ui;
+        ui.refresh();
+        st.bg.setColor(ui.pageBg());
+        st.root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
+                ui.dp(16) + MainActivity.barHeightOf(st.act, "navigation_bar_height"));
+        st.handleWrap.getLayoutParams().height = ui.dp(28);
+        st.handleWrap.requestLayout();
+        st.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
+        if (st.titleView != null) {
+            st.titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(21));
+            st.titleView.setTextColor(ui.col(M3.ON_SURFACE));
+            st.titleView.setPadding(ui.dp(4), 0, 0, ui.dp(4));
+        }
+        if (st.subtitleView != null) {
+            st.subtitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12.5f));
+            st.subtitleView.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+            st.subtitleView.setLineSpacing(ui.dp(2), 1f);
+            st.subtitleView.setPadding(ui.dp(4), 0, 0, ui.dp(10));
+        }
+        int sy = st.scroll.getScrollY();
+        st.list.removeAllViews();
+        try {
+            st.body.build(st.list, dlg);
+        } catch (Throwable t) {
+            AppTrace.add("ui", "sheet !! " + t.getClass().getSimpleName());
+        }
+        st.scroll.post(new Runnable() {
+            @Override
+            public void run() {
+                st.scroll.scrollTo(0, sy);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
     // 下滑关闭（所有抽屉共用，菜单也走这里）
     // ------------------------------------------------------------------
-
     /**
      * 下滑关闭手势：往下拖就跟手 1:1 下移，背后遮罩跟着变淡；
      * 松手时下滑超过面板高度 25% 或向下甩得够快（&gt; 1400px/s）就滑出关闭，
      * 否则回弹归位。点抓手条（没拖动）还是点一下关闭。
      *
-     * <p>接管规则，滚动不能坏：
+     * <p>v2 改成拦截式，不再是事后监听（原来那套是 bug 1 / bug 3 的根因）：
      * <ul>
-     *   <li>抓手条 / 标题区：直接拖，下滑就跟手。</li>
-     *   <li>内容 ScrollView：只有已经滚到顶（scrollY == 0）且往下拉时才接管；
-     *       内容没到顶、或往上滑时，一律交给 ScrollView 自己滚。</li>
-     *   <li>只响应向下的拖动，向上拖永远不接管。</li>
+     *   <li>抓手条 / 标题区：直接拖，下滑就跟手；这里把 dragView 置成可点，
+     *       不然 DOWN 没人接、后面的 MOVE 根本到不了监听器。</li>
+     *   <li>内容区用 {@link DragScrollView}：它在 onInterceptTouchEvent 里
+     *       从 ACTION_DOWN 就开始盯手势，往下拉 + 已滚到顶时直接拦截，
+     *       子 View 还没拿到手势就先收到 ACTION_CANCEL——行是可点的也抢
+     *       不走手势；往上滑、横向滑、内容没到顶时一律不拦截，正常滚动。</li>
+     *   <li>只响应向下的拖动，向上拖永远不接管，面板 translationY 恒 ≥ 0，
+     *       所以上滑再也不会让抽屉从屏幕下方往上滑。</li>
      * </ul>
      *
-     * @param dlg       要关的弹窗
-     * @param sheet     跟着手指移动的整张面板（root）
-     * @param scroll    面板里的内容滚动区（可为 null，就只有抓手/标题能拖）
-     * @param dragViews 抓手条、标题这些直接能拖的区域
+     * @return 共用的手势状态机（上滑开菜单的收尾动画复用它结算）。
      */
-    static void attachSwipeDismiss(final Dialog dlg, final View sheet,
-                                   final ScrollView scroll, final View... dragViews) {
-        final SwipeDismiss swipe = new SwipeDismiss(dlg, sheet, scroll);
+    static SwipeDrag attachSwipeDismiss(final Dialog dlg, final View sheet,
+                                        final ScrollView scroll, final View... dragViews) {
+        final SwipeDrag swipe = new SwipeDrag(dlg, sheet);
         if (dragViews != null) {
             for (View v : dragViews) {
                 if (v != null) {
-                    v.setOnTouchListener(swipe);
+                    // 必须是可点：不可点的 View 接不住 DOWN，整串手势就不到监听器。
+                    v.setClickable(true);
+                    v.setOnTouchListener(new View.OnTouchListener() {
+                        @Override
+                        public boolean onTouch(View view, MotionEvent e) {
+                            switch (e.getActionMasked()) {
+                                case MotionEvent.ACTION_DOWN:
+                                    swipe.onDown(e);
+                                    // 先不消费：点抓手条（没拖动）要能走到原来的点一下关闭。
+                                    return false;
+                                case MotionEvent.ACTION_MOVE:
+                                    return swipe.onMove(e);
+                                case MotionEvent.ACTION_POINTER_UP:
+                                    // 正在拖的那根手指抬起：干净结算；别的手指抬起不管。
+                                    if (swipe.isDragging()
+                                            && e.getPointerId(e.getActionIndex())
+                                                    == swipe.activePointerId()) {
+                                        return swipe.onUp(e);
+                                    }
+                                    return false;
+                                case MotionEvent.ACTION_UP:
+                                case MotionEvent.ACTION_CANCEL:
+                                    return swipe.onUp(e);
+                                default:
+                                    return false;
+                            }
+                        }
+                    });
                 }
             }
         }
-        if (scroll != null) {
-            scroll.setOnTouchListener(swipe);
+        if (scroll instanceof DragScrollView) {
+            ((DragScrollView) scroll).setSwipeDrag(swipe);
+        }
+        return swipe;
+    }
+
+    /**
+     * 拦截式内容滚动区：下滑关闭的手势从这里抢，而不是等子 View 吃完再监听。
+     *
+     * <p>关键在分发顺序：父 View 的 onInterceptTouchEvent 每一个事件都会先过一遍，
+     * 哪怕 DOWN 已经被某个可点的行接住了；一旦这里返回 true，那行立刻收到
+     * ACTION_CANCEL，整串手势归我们。所以从行上起手往下拉也能关抽屉，
+     * 而往上滑、横向滑、内容没到顶时一律不拦截，滚动原样。
+     */
+    static final class DragScrollView extends ScrollView {
+        private SwipeDrag swipe;
+        private final int touchSlop;
+        private float downX;
+        private float downY;
+        private int downScrollY;
+        private int activeId = -1;
+        private boolean dragging;
+
+        DragScrollView(android.content.Context ctx) {
+            super(ctx);
+            touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        }
+
+        void setSwipeDrag(SwipeDrag swipe) {
+            this.swipe = swipe;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (swipe == null) {
+                return super.onInterceptTouchEvent(e);
+            }
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    downScrollY = getScrollY();
+                    activeId = e.getPointerId(e.getActionIndex());
+                    dragging = false;
+                    // 正在跑的 fling 立刻停住：不然抓一半时内容还在自己滑，
+                    // 手势要等它滑完才轮得到（「有时候失灵」的一半原因）。
+                    try {
+                        fling(0);
+                    } catch (Exception ignored) {
+                    }
+                    swipe.onDown(e);
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    if (!dragging) {
+                        int idx = e.findPointerIndex(activeId);
+                        if (idx < 0) {
+                            break;
+                        }
+                        float dx = e.getX(idx) - downX;
+                        float dy = e.getY(idx) - downY;
+                        // v3：4px 就认拖（原来等系统 touchSlop，前面 16~24px
+                        // 手指动了面板不动）；「纵向为主」只在 4px 小窗口里
+                        // 要求，超过 touchSlop 的清晰下滑直接认——内容已到
+                        // 顶时往下拉本来就滚不动内容，拦截不伤滚动。
+                        // 「到顶」按 scrollY <= 1 算：差 1px 没回顶就整串
+                        // 手势作废，是原来「有时候失灵」的另一半原因。
+                        if (dy > 0 && getScrollY() <= 1
+                                && (dy > touchSlop
+                                        || (dy > SwipeDrag.MIN_DRAG_PX
+                                                && dy > Math.abs(dx)))) {
+                            dragging = true;
+                            // 内容没滚过（一下就到顶的）按 DOWN 的位置锚定，
+                            // 跟手从 0 像素开始；内容先滚回顶才轮到抽屉的，
+                            // 按当前手指位置锚定，不然面板会一下蹦出去。
+                            swipe.beginDrag(e, getScrollY() == downScrollY);
+                            return true;
+                        }
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_POINTER_UP: {
+                    int id = e.getPointerId(e.getActionIndex());
+                    if (id == activeId) {
+                        if (dragging) {
+                            dragging = false;
+                            swipe.onUp(e);
+                            return true;
+                        }
+                        // 还没拖起来：把锚点换到留下的那根手指，免得
+                        // 后面 MOVE 用旧坐标算出一个跳变。
+                        int other = e.getActionIndex() == 0 ? 1 : 0;
+                        if (e.getPointerCount() > 1 && other < e.getPointerCount()) {
+                            activeId = e.getPointerId(other);
+                            downX = e.getX(other);
+                            downY = e.getY(other);
+                            downScrollY = getScrollY();
+                        }
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    activeId = -1;
+                    break;
+                default:
+                    break;
+            }
+            return super.onInterceptTouchEvent(e);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (dragging && swipe != null) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE:
+                        return swipe.onDragMove(e);
+                    case MotionEvent.ACTION_POINTER_UP: {
+                        int id = e.getPointerId(e.getActionIndex());
+                        if (id == swipe.activePointerId()) {
+                            dragging = false;
+                            return swipe.onUp(e);
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        dragging = false;
+                        return swipe.onUp(e);
+                    default:
+                        return true;
+                }
+            }
+            if (swipe != null && !swipe.isDragging() && getScrollY() <= 1) {
+                // 内容滚回顶的半路接管：这串手势一开始内容没到顶，拦截没接上，
+                // ScrollView 自己滚回顶了；手指还在往下拉，就从当前位置把
+                // 抽屉接过来（锚定当前手指，不跳变），不用松手再拖一次。
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        int idx = e.findPointerIndex(activeId);
+                        if (idx >= 0) {
+                            float dy = e.getY(idx) - downY;
+                            float dx = e.getX(idx) - downX;
+                            if (dy > 0 && (dy > touchSlop
+                                    || (dy > SwipeDrag.MIN_DRAG_PX
+                                            && dy > Math.abs(dx)))) {
+                                dragging = true;
+                                swipe.beginDrag(e, false);
+                                return swipe.onDragMove(e);
+                            }
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+            return super.onTouchEvent(e);
         }
     }
 
-    /** 一份手势状态，供抓手区和内容区共用。 */
-    private static final class SwipeDismiss implements View.OnTouchListener {
+    /** 下滑关闭的手势状态机：抓手区、内容区、上滑开菜单共用同一份。 */
+    static final class SwipeDrag {
         /** 松手即关的距离阈值：面板高度的 25%。 */
         private static final float DISMISS_FRACTION = 0.25f;
-        /** 松手即关的速度阈值：向下 1400px/s。 */
+        /** 松手即关的速度阈值：向下 1400px/s（上滑开菜单是反向的 -1400）。 */
         private static final float FLING_VELOCITY = 1400f;
-        /** 滑出关闭 240ms，加速出场；回弹归位 300ms，减速收尾。 */
-        private static final int DISMISS_DURATION = 240;
-        private static final int SPRING_DURATION = 300;
+        /** 跟手从几个像素就开始认：v3 不再等系统 touchSlop（约 16~24px），
+         *  前面那截手指动了、面板不动的半拍就是这么来的。 */
+        static final int MIN_DRAG_PX = 4;
+        /** 滑出关闭：甩得猛 120ms，一般 160ms，加速出场、不带阻尼；
+         *  回弹归位 180ms，减速收尾、不带过冲。 */
+        private static final int DISMISS_DURATION = 160;
+        private static final int DISMISS_DURATION_FAST = 120;
+        private static final int SPRING_DURATION = 180;
+        /** 甩出速度超过这个就按最快那档关（见 {@link #settle}）。 */
+        private static final float FAST_FLING_VELOCITY = 3000f;
 
         private final Dialog dlg;
         private final View sheet;
-        private final ScrollView scroll;
-        private final int touchSlop;
 
         private float downY;
+        private float dragStartY;
+        private float baseY;
         private float dy;
         private boolean dragging;
         private VelocityTracker vt;
         private ValueAnimator settleAnim;
+        /** 结算动画是不是被新的触摸取消的：是则 onAnimationEnd 什么都不做，绝不误关/回弹。 */
+        private boolean settleCancelled;
+        /** 正在拖的那根手指（DOWN 时记下，第二根手指上下都不干扰它）。 */
+        private int activeId = -1;
+        /** 上次实际写进窗口的遮罩淡度：变化不到 0.02 就不调窗口属性，
+         *  免得每个 MOVE 事件都触发一次窗口重布局、拖起来发卡。 */
+        private float lastDimFactor = -1f;
 
-        SwipeDismiss(Dialog dlg, View sheet, ScrollView scroll) {
+        SwipeDrag(Dialog dlg, View sheet) {
             this.dlg = dlg;
             this.sheet = sheet;
-            this.scroll = scroll;
-            this.touchSlop = ViewConfiguration.get(sheet.getContext()).getScaledTouchSlop();
         }
 
-        @Override
-        public boolean onTouch(View v, MotionEvent e) {
-            boolean isScrollView = (scroll != null && v == scroll);
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downY = e.getRawY();
-                    dy = 0;
-                    dragging = false;
-                    cancelSettle();
-                    if (vt != null) {
-                        vt.recycle();
-                    }
-                    vt = VelocityTracker.obtain();
-                    vt.addMovement(e);
-                    // 先不消费：点抓手条（没拖动）要能走到原来的点一下关闭；
-                    // 内容区同理，小幅移动先交给 ScrollView。
-                    return false;
-                case MotionEvent.ACTION_MOVE: {
-                    if (vt != null) {
-                        vt.addMovement(e);
-                    }
-                    float cur = e.getRawY() - downY;
-                    if (!dragging) {
-                        // 还没开始拖：只有「往下拉 + 超过系统触摸阈值」才接管。
-                        // 内容区额外要求已经滚到顶，否则就是正常滚动。
-                        if (cur <= touchSlop) {
-                            return false;
-                        }
-                        if (isScrollView && scroll != null && scroll.getScrollY() > 0) {
-                            return false;
-                        }
-                        dragging = true;
-                        // 接管手势后把按压态清掉：回弹回来时抓手条不能还残留按下去的样子。
-                        v.setPressed(false);
-                    }
-                    if (!dragging) {
-                        return false;
-                    }
-                    dy = Math.max(0, cur);
-                    applyDrag(dy);
-                    return true;
-                }
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL: {
-                    if (vt != null) {
-                        vt.addMovement(e);
-                    }
-                    boolean wasDragging = dragging;
-                    dragging = false;
-                    if (!wasDragging) {
-                        if (vt != null) {
-                            vt.recycle();
-                            vt = null;
-                        }
-                        // 没拖动过：不消费，点抓手条的点击、内容的点击都照常走。
-                        return false;
-                    }
-                    float vy = 0;
-                    if (vt != null) {
-                        try {
-                            vt.computeCurrentVelocity(1000);
-                            vy = vt.getYVelocity();
-                        } catch (Exception ignored) {
-                        }
-                        vt.recycle();
-                        vt = null;
-                    }
-                    int h = sheetHeight();
-                    boolean dismiss = e.getActionMasked() != MotionEvent.ACTION_CANCEL
-                            && (dy > h * DISMISS_FRACTION || vy > FLING_VELOCITY);
-                    settle(dismiss, dy, h);
-                    return true;
-                }
-                default:
-                    return false;
+        /**
+         * ACTION_DOWN：只停掉正在跑的结算动画（被取消的绝不误关/回弹），
+         * 并记下这根手指和面板起点——v3 不再像原来那样先起一个回弹动画：
+         * 那个 300ms 减速动画会在手指按下后继续把面板往上推、跟手指反着走，
+         * 就是「慢半拍」的另一半原因。面板若还停在半路，松手时 onUp 自会弹回去。
+         */
+        void onDown(MotionEvent e) {
+            cancelSettle();
+            activeId = e.getPointerId(e.getActionIndex());
+            downY = rawY(e);
+            baseY = sheet.getTranslationY();
+            dy = baseY;
+            dragging = false;
+            if (vt != null) {
+                vt.recycle();
             }
+            vt = VelocityTracker.obtain();
+            vt.addMovement(e);
+        }
+
+        /** 拖动确认的那一刻：默认以 DOWN 的位置为锚点（{@code anchorAtDown}），
+         * 手指从按下那一刻起动多少、面板就跟多少，前面丢的那截 touchSlop 不再
+         * 欠着——那是「慢半拍」的根因。内容区晚接管时（内容先滚回顶才轮到
+         * 抽屉）则以当前手指位置为锚点，不然面板会一下蹦出去
+         * （{@link DragScrollView} 里那路传 false）。 */
+        void beginDrag(MotionEvent e) {
+            beginDrag(e, true);
+        }
+
+        void beginDrag(MotionEvent e, boolean anchorAtDown) {
+            cancelSettle();
+            dragging = true;
+            dragStartY = anchorAtDown ? downY : rawY(e);
+            if (vt == null) {
+                vt = VelocityTracker.obtain();
+            }
+            vt.addMovement(e);
+        }
+
+        /** 正在拖的那根手指 id（-1 = 没在拖）。 */
+        int activePointerId() {
+            return activeId;
+        }
+
+        boolean isDragging() {
+            return dragging;
+        }
+
+        /** 抓手/标题区的 MOVE：4px 就认拖（原来等系统 touchSlop，前面
+         *  16~24px 手指动了面板不动）；没拖够阈值就不消费，点一下关闭照常。 */
+        boolean onMove(MotionEvent e) {
+            if (vt != null) {
+                vt.addMovement(e);
+            }
+            if (!dragging) {
+                if (rawY(e) - downY <= MIN_DRAG_PX) {
+                    return false;
+                }
+                beginDrag(e);
+            }
+            return onDragMove(e);
+        }
+
+        /** 已确认拖动后的 MOVE：只认向下，跟手 1:1，translationY 恒 ≥ 0。
+         *  用正在拖的那根手指的坐标（第二根手指上下不干扰）。 */
+        boolean onDragMove(MotionEvent e) {
+            if (vt != null) {
+                vt.addMovement(e);
+            }
+            float cur = rawY(e) - dragStartY;
+            dy = Math.max(0f, baseY + cur);
+            applyDrag(dy);
+            return true;
+        }
+
+        /**
+         * 正在拖的那根手指的屏幕 Y（minSdk 24，没有 API 29 的
+         * {@code getRawY(int)}，用「原始坐标 − 相对坐标」这个恒等式换算）。
+         */
+        private float rawY(MotionEvent e) {
+            if (activeId < 0) {
+                return e.getRawY();
+            }
+            int idx = e.findPointerIndex(activeId);
+            if (idx < 0) {
+                return e.getRawY();
+            }
+            return e.getRawY() - e.getY() + e.getY(idx);
+        }
+
+        /** UP/CANCEL/主动手指抬起：拖过就结算，没拖过不消费；面板若还停在半路就弹回去。 */
+        boolean onUp(MotionEvent e) {
+            if (vt != null) {
+                vt.addMovement(e);
+            }
+            boolean wasDragging = dragging;
+            dragging = false;
+            activeId = -1;
+            if (!wasDragging) {
+                if (vt != null) {
+                    vt.recycle();
+                    vt = null;
+                }
+                float cur = sheet.getTranslationY();
+                if (cur > 0) {
+                    settle(false, cur, sheetHeight(), 0);
+                }
+                return false;
+            }
+            float vy = 0;
+            if (vt != null) {
+                try {
+                    vt.computeCurrentVelocity(1000);
+                    vy = vt.getYVelocity();
+                } catch (Exception ignored) {
+                }
+                vt.recycle();
+                vt = null;
+            }
+            int h = sheetHeight();
+            boolean dismiss = e.getActionMasked() != MotionEvent.ACTION_CANCEL
+                    && (dy > h * DISMISS_FRACTION || vy > FLING_VELOCITY);
+            settle(dismiss, dy, h, vy);
+            return true;
         }
 
         /** 跟手：面板下移 dy，背后遮罩按进度变淡。 */
-        private void applyDrag(float dy) {
+        void applyDrag(float dy) {
+            if (!dlg.isShowing()) {
+                return;
+            }
             sheet.setTranslationY(dy);
             setDim(1f - clamp(dy / sheetHeight(), 0f, 1f));
         }
 
-        /** 松手结算：关就滑出屏幕再 dismiss，留就减速回弹到 0。 */
-        private void settle(final boolean dismiss, float fromDy, final int height) {
+        /**
+         * 松手结算：关就滑出屏幕再 dismiss，留就回弹到 0。
+         *
+         * <p>v3 收起要干脆：关只用 160ms（甩得猛 &gt; 3000px/s 时 120ms），
+         * 插值器是平实的 AccelerateInterpolator(1.0f)——原来 240ms +
+         * AccelerateInterpolator(1.5f) 是个慢启动的阻尼曲线，卡片先犹豫
+         * 一下才走；回弹也从 300ms 收到 180ms。两路都不带过冲、不带弹簧。
+         */
+        void settle(final boolean dismiss, float fromDy, final int height, float vy) {
             cancelSettle();
-            float target = dismiss ? height : 0f;
-            settleAnim = ValueAnimator.ofFloat(fromDy, target);
-            settleAnim.setDuration(dismiss ? DISMISS_DURATION : SPRING_DURATION);
+            settleCancelled = false;
+            settleAnim = ValueAnimator.ofFloat(fromDy, dismiss ? height : 0f);
+            settleAnim.setDuration(dismiss
+                    ? (vy > FAST_FLING_VELOCITY ? DISMISS_DURATION_FAST : DISMISS_DURATION)
+                    : SPRING_DURATION);
             settleAnim.setInterpolator(dismiss
-                    ? new AccelerateInterpolator(1.5f)
+                    ? new AccelerateInterpolator(1.0f)
                     : new DecelerateInterpolator(2f));
             settleAnim.addUpdateListener(anim -> {
                 float cur = (float) anim.getAnimatedValue();
+                if (!dlg.isShowing()) {
+                    return;
+                }
                 sheet.setTranslationY(cur);
                 // 遮罩淡度直接由当前位置算，和拖动时同一条公式：
                 // 滑出时淡到 0，回弹时从松手那刻的淡度平滑回到满。
@@ -302,6 +656,13 @@ final class SheetPanel {
             settleAnim.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override
                 public void onAnimationEnd(android.animation.Animator animation) {
+                    // 被新触摸取消的结算动画：什么都不做，绝不误关、绝不回弹。
+                    if (settleCancelled) {
+                        return;
+                    }
+                    if (!dlg.isShowing()) {
+                        return;
+                    }
                     if (dismiss) {
                         try {
                             dlg.dismiss();
@@ -309,22 +670,23 @@ final class SheetPanel {
                         }
                     } else {
                         sheet.setTranslationY(0f);
-                        setDim(1f);
+                        setDim(1f, true);
                     }
                 }
             });
             settleAnim.start();
         }
 
-        private void cancelSettle() {
+        void cancelSettle() {
             if (settleAnim != null) {
+                settleCancelled = true;
                 settleAnim.cancel();
                 settleAnim = null;
             }
         }
 
         /** 面板高：跟手时用实时高，兜底用统一的 88% 屏高。 */
-        private int sheetHeight() {
+        int sheetHeight() {
             int h = sheet.getHeight();
             if (h > 0) {
                 return h;
@@ -334,13 +696,28 @@ final class SheetPanel {
 
         /** 遮罩淡度：1 = 初始（跟手按进度变淡），0 = 全透。 */
         private void setDim(float factor) {
+            setDim(factor, false);
+        }
+
+        /**
+         * v3：淡度变化不到 0.02 就不碰窗口属性——原来每个 MOVE 都调一次
+         * {@code setAttributes()}，等于每帧都走一次窗口重布局，拖起来发卡。
+         * 结算收尾（{@code force=true}）一定写到底，免得停在 0.99 这种半截值。
+         */
+        private void setDim(float factor, boolean force) {
+            factor = clamp(factor, 0f, 1f);
+            if (!force && lastDimFactor >= 0f
+                    && Math.abs(factor - lastDimFactor) < 0.02f) {
+                return;
+            }
+            lastDimFactor = factor;
             try {
                 Window w = dlg.getWindow();
                 if (w == null) {
                     return;
                 }
                 WindowManager.LayoutParams lp = w.getAttributes();
-                lp.dimAmount = baseDim() * clamp(factor, 0f, 1f);
+                lp.dimAmount = baseDim() * factor;
                 w.setAttributes(lp);
             } catch (Exception ignored) {
             }
@@ -348,6 +725,7 @@ final class SheetPanel {
 
         private float baseDim = -1f;
 
+        /** 遮罩初始淡度：窗口属性里的 dimAmount（上滑开菜单会先把它置 0 再显式设回来）。 */
         private float baseDim() {
             if (baseDim < 0) {
                 try {
@@ -358,6 +736,11 @@ final class SheetPanel {
                 }
             }
             return baseDim;
+        }
+
+        /** 显式定遮罩初始淡度（上滑开菜单：先读出来再把窗口 dim 置 0 用）。 */
+        void setBaseDim(float v) {
+            baseDim = v;
         }
 
         private static float clamp(float v, float lo, float hi) {

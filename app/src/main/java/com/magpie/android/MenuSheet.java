@@ -3,10 +3,13 @@ package com.magpie.android;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -87,7 +90,150 @@ public final class MenuSheet {
     private MenuSheet() {
     }
 
-    static void show(final android.app.Activity act, final Ui ui, final Host host) {
+    /**
+     * 菜单单例：同一时间只允许一个菜单抽屉。原来 show() 每次都 new 一个 Dialog，
+     * 连点 / 延迟回调重复进来就会滑进来第二个，盖在第一个上面（bug 1 里
+     * 「抽屉从屏幕下方往上滑」的另一半原因）。
+     */
+    private static java.lang.ref.WeakReference<Dialog> sMenu;
+    private static java.lang.ref.WeakReference<Activity> sMenuOwner;
+
+    /** 当前正在显示的菜单（宿主已死/已关的就不算），没有则 null。 */
+    private static Dialog currentMenu() {
+        Dialog d = sMenu == null ? null : sMenu.get();
+        if (d != null && d.isShowing()) {
+            Activity owner = sMenuOwner == null ? null : sMenuOwner.get();
+            if (owner != null && !owner.isFinishing() && !owner.isDestroyed()) {
+                return d;
+            }
+        }
+        return null;
+    }
+
+    /** 菜单是不是已经开着（上滑开菜单时用：开着就不再起新手势）。 */
+    static boolean isMenuShowing() {
+        return currentMenu() != null;
+    }
+
+    private static void registerMenu(Dialog d, Activity act) {
+        sMenu = new java.lang.ref.WeakReference<>(d);
+        sMenuOwner = new java.lang.ref.WeakReference<>(act);
+        d.setOnDismissListener(dlg -> {
+            if (sMenu != null && sMenu.get() == dlg) {
+                sMenu = null;
+                sMenuOwner = null;
+            }
+            // v3：抽屉里换过主题/字号、重建被推迟到菜单关掉以后——菜单真关了
+            // 才在这里补一次 recreate。宿主已死/正在重建时不触发（新 Activity
+            // 的 onCreate 会把标志清掉，旧 Activity 上也不再重建）。
+            if (ThemeSwitch.takePendingRecreate()
+                    && act != null && !act.isFinishing() && !act.isDestroyed()) {
+                final Activity owner = act;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (!owner.isFinishing() && !owner.isDestroyed()) {
+                        ThemeSwitch.recreate(owner);
+                    }
+                });
+            }
+        });
+    }
+
+    static Dialog show(final android.app.Activity act, final Ui ui, final Host host) {
+        Dialog existing = currentMenu();
+        if (existing != null) {
+            Activity owner = sMenuOwner == null ? null : sMenuOwner.get();
+            if (owner == act) {
+                return existing;
+            }
+            try {
+                existing.dismiss();
+            } catch (Exception ignored) {
+            }
+            sMenu = null;
+            sMenuOwner = null;
+        }
+        BuiltMenu built = buildMenu(act, ui, host, false);
+        registerMenu(built.dialog, act);
+        built.dialog.show();
+        return built.dialog;
+    }
+
+    /** buildMenu 的产物：弹窗 + 跟着手指动的整张面板 + 共用的手势状态机。 */
+    private static final class BuiltMenu {
+        final Dialog dialog;
+        final View root;
+        final SheetPanel.SwipeDrag drag;
+
+        BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag) {
+            this.dialog = dialog;
+            this.root = root;
+            this.drag = drag;
+        }
+    }
+
+    /**
+     * 上滑开菜单的跟手会话（主页底部五个按钮那一行往上滑时用）。
+     *
+     * <p>面板一开始就被推到屏下、遮罩全透，手指往上带多少它就升多少；
+     * 松手时带上来超过面板高度 25% 或向上甩得够快（&lt; -1400px/s，和
+     * 下滑关闭的 1400 镜像）就落定打开，否则滑回屏下关掉。收尾直接复用
+     * {@link SheetPanel.SwipeDrag#settle}，和下滑关闭同一套动画、同一套
+     * 遮罩公式，半路被按住也不会误关。
+     */
+    static final class SwipeUpSession {
+        private final SheetPanel.SwipeDrag drag;
+        private final int height;
+        private float pulled;
+
+        SwipeUpSession(SheetPanel.SwipeDrag drag, int height) {
+            this.drag = drag;
+            this.height = height;
+        }
+
+        /** 手指往上带了 pulledUpPx：面板从屏下升起来，遮罩跟着变浓。 */
+        void onDrag(float pulledUpPx) {
+            pulled = Math.max(0f, pulledUpPx);
+            drag.applyDrag(Math.max(0f, height - pulled));
+        }
+
+        /** 松手：够远或甩得够快就落定打开，否则滑回屏下关掉。 */
+        void onEnd(float velocityY) {
+            boolean open = pulled > height * 0.25f || velocityY < -1400f;
+            drag.settle(!open, Math.max(0f, height - pulled), height, velocityY);
+        }
+    }
+
+    /**
+     * 上滑开菜单的入口：建一个窗口动画已关、面板预先推到屏下的菜单并显示，
+     * 返回跟手会话给底栏手势驱动。菜单已开着返回 null（不要再起一个）。
+     */
+    static SwipeUpSession beginSwipeUp(Activity act, Ui ui, Host host) {
+        if (currentMenu() != null) {
+            return null;
+        }
+        BuiltMenu built = buildMenu(act, ui, host, true);
+        registerMenu(built.dialog, act);
+        int h = SheetPanel.sheetHeightPx(act);
+        built.root.setTranslationY(h);
+        built.dialog.show();
+        try {
+            Window w = built.dialog.getWindow();
+            if (w != null) {
+                // 先把遮罩初始淡度读出来交给状态机，再把窗口 dim 置 0：
+                // 不然状态机第一次读到的就是 0，面板升起来也没有遮罩。
+                float base = w.getAttributes().dimAmount;
+                built.drag.setBaseDim(base);
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.dimAmount = 0f;
+                w.setAttributes(lp);
+            }
+        } catch (Exception ignored) {
+        }
+        return new SwipeUpSession(built.drag, h);
+    }
+
+    private static BuiltMenu buildMenu(final android.app.Activity act, final Ui ui,
+                                   final Host host, boolean forSwipeUp) {
         // 旧标题数组：唯一的标题来源，分组只存旧下标，分发下标一个都不动。
         final String[][] titles = {
                 {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "布局/字体大小"},
@@ -138,6 +284,9 @@ public final class MenuSheet {
         };
 
         final Dialog dialog = new Dialog(act, R.style.Theme_Magpie_Sheet);
+        // v2：点抽屉外的空白处不给任何响应（样式里 windowCloseOnTouchOutside=true，
+        // 点一下外面就关了）。退出只剩返回键、下滑、和页里自己的关闭按钮。
+        dialog.setCanceledOnTouchOutside(false);
         LinearLayout root = new LinearLayout(act);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
@@ -182,7 +331,7 @@ public final class MenuSheet {
         titleRow.addView(restart);
         root.addView(titleRow);
 
-        ScrollView scroll = new ScrollView(act);
+        SheetPanel.DragScrollView scroll = new SheetPanel.DragScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list = new LinearLayout(act);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -369,11 +518,16 @@ public final class MenuSheet {
             int hp = act.getResources().getDisplayMetrics().heightPixels;
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                     Math.min(SheetPanel.sheetHeightPx(act), hp));
+            if (forSwipeUp) {
+                // 上滑开菜单：窗口自己的入场动画关掉，面板由手指带进来。
+                w.setWindowAnimations(0);
+            }
         }
         // 下滑关闭（和所有抽屉同一套）：抓手条、标题行直接拖；
         // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
-        SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
-        dialog.show();
+        SheetPanel.SwipeDrag drag =
+                SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
+        return new BuiltMenu(dialog, root, drag);
     }
 
     /** 主卡：打开控制后台。渐变走 PRIMARY → TERTIARY 令牌，深色/五套观感都跟得上。 */

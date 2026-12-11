@@ -32,6 +32,26 @@ final class ThemeSwitch {
     /** 本次 recreate 是否来自主题切换（是则新界面淡入）。 */
     private static volatile boolean pendingFadeIn = false;
 
+    /**
+     * 抽屉里换过主题/字号、整页重建被推迟了（v3：抽屉里先原地生效，
+     * {@link SheetPanel#rebuild}，重建等菜单关掉以后再做）。
+     * 菜单的 OnDismissListener 里消费它（{@code MenuSheet.registerMenu}）；
+     * 新 Activity 的 onCreate 里直接清掉（新页面本来就是新主题）。
+     */
+    private static volatile boolean pendingRecreate = false;
+
+    /** 记一笔「菜单关掉以后要重建一次整页」（主题/布局抽屉的换项回调里调）。 */
+    static void requestRecreateOnClose() {
+        pendingRecreate = true;
+    }
+
+    /** 取出并清空挂起的重建（消费一次就没了）。 */
+    static boolean takePendingRecreate() {
+        boolean p = pendingRecreate;
+        pendingRecreate = false;
+        return p;
+    }
+
     /** 把窗口底色铺成当前（新）主题的页面底色，避免重建瞬间闪白/闪黑。 */
     static void paintWindow(Activity act) {
         try {

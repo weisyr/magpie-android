@@ -11,11 +11,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 界面主题：明暗模式 + 界面风格，选中立刻整页重建。
+ * 界面主题：明暗模式 + 界面风格，选中立刻在抽屉里生效；
+ * 整页重建推迟到菜单关掉以后再做，抽屉不关、不闪回主页。
  *
  * <p>为什么单独做一个面板而不是塞进设置页：设置页那套是
  * 「改完点保存 → 重启进程」的重流程，而主题是随点随看的，混在一起会让
- * 用户以为还得点保存。这里选完直接 {@code recreate()}，一秒钟看到效果。
+ * 用户以为还得点保存。这里选完直接在抽屉里换肤、立刻看到效果。
  *
  * <p>第三版（菜单 v3 风格）：从居中 {@code AlertDialog} 改成底部
  * {@code SheetPanel}，和菜单同一套。明暗用分段选择，五套风格收进同一张
@@ -34,8 +35,7 @@ final class ThemeSheet {
     }
 
     static void show(final Activity act, final Ui ui) {
-        // 供点击回调先关掉本弹窗，再交给 ThemeSwitch 做「淡出→重建→淡入」，
-        // 不然弹窗会一直盖在淡出动画上面，看起来还是「啪一下变了」。
+        // 换项回调要原地重建这扇抽屉（SheetPanel.rebuild），弹窗引用先留着。
         final Dialog[] dlgHolder = new Dialog[1];
         Dialog dlg = SheetPanel.show(act, ui, "界面主题",
                 "选完立刻生效，不用重启。主题只管观感和排版。",
@@ -49,10 +49,12 @@ final class ThemeSheet {
                                     return;
                                 }
                                 Prefs.setThemeMode(act, index);
+                                // v3：抽屉不关、页面不重建——先在抽屉里原地换肤，
+                                // 整页重建推迟到菜单关掉以后（见 ThemeSwitch）。
                                 if (dlgHolder[0] != null) {
-                                    dlgHolder[0].dismiss();
+                                    SheetPanel.rebuild(dlgHolder[0]);
                                 }
-                                ThemeSwitch.recreate(act);
+                                ThemeSwitch.requestRecreateOnClose();
                             });
                     seg.setLayoutParams(ui.matchWrap(12));
                     list.addView(seg);
@@ -79,10 +81,12 @@ final class ThemeSheet {
                                         return;
                                     }
                                     M3.setThemeIndex(act, index);
+                                    // v3：抽屉不关、页面不重建——先在抽屉里原地换肤，
+                                    // 整页重建推迟到菜单关掉以后（见 ThemeSwitch）。
                                     if (dlgHolder[0] != null) {
-                                        dlgHolder[0].dismiss();
+                                        SheetPanel.rebuild(dlgHolder[0]);
                                     }
-                                    ThemeSwitch.recreate(act);
+                                    ThemeSwitch.requestRecreateOnClose();
                                 }));
                         if (i + 1 < M3.THEMES.length) {
                             card.addView(SheetKit.divider(act, ui));

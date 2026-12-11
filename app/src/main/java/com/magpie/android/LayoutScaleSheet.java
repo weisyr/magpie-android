@@ -26,21 +26,23 @@ final class LayoutScaleSheet {
     }
 
     static void show(final Activity act, final Ui ui) {
-        final int curPref = Prefs.layoutMode(act);
-        int cb = 3;
-        for (int i = 0; i < BTN2MODE.length; i++) {
-            if (BTN2MODE[i] == curPref) {
-                cb = i;
-                break;
-            }
-        }
-
-        final int curBtn = cb;
         SheetPanel.show(act, ui, "布局/字体大小",
                 "选完立刻生效。「自适应」按屏幕和系统字体自动算，其余是固定倍率。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {
+                        // 档位每次现算（原地重建时要显示新选中的那档，不能用
+                        // show() 那会儿快照下来的旧值）。
+                        final int curPref = Prefs.layoutMode(act);
+                        int cb = 3;
+                        for (int i = 0; i < BTN2MODE.length; i++) {
+                            if (BTN2MODE[i] == curPref) {
+                                cb = i;
+                                break;
+                            }
+                        }
+                        final int curBtn = cb;
+
                         // 4 个档位：分段选择（替代原来的 2×2 药丸）
                         LinearLayout seg = SheetKit.segmented(act, ui, NAMES, curBtn,
                                 idx -> {
@@ -49,8 +51,10 @@ final class LayoutScaleSheet {
                                         return;
                                     }
                                     Prefs.setLayoutMode(act, want);
-                                    dlg.dismiss();
-                                    ThemeSwitch.recreate(act);
+                                    // v3：抽屉不关、页面不重建——原地重建这扇抽屉，
+                                    // 整页重建推迟到菜单关掉以后。
+                                    SheetPanel.rebuild(dlg);
+                                    ThemeSwitch.requestRecreateOnClose();
                                 });
                         list.addView(seg);
 
@@ -80,8 +84,10 @@ final class LayoutScaleSheet {
                             public void onClick(View v) {
                                 Prefs.setLayoutMode(act, 0);
                                 Prefs.setTextScaleIndex(act, 0);
-                                dlg.dismiss();
-                                ThemeSwitch.recreate(act);
+                                // v3：抽屉不关、页面不重建——原地重建这扇抽屉，
+                                // 整页重建推迟到菜单关掉以后。
+                                SheetPanel.rebuild(dlg);
+                                ThemeSwitch.requestRecreateOnClose();
                             }
                         });
                         list.addView(reset);

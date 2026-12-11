@@ -80,7 +80,8 @@ final class WbCenter {
         root.addView(header);
 
         // ---------- 可滚动内容 ----------
-        ScrollView scroll = new ScrollView(act);
+        // v2：换成拦截式滚动区，下滑关闭和所有抽屉同一套（内容到顶往下拉就关）。
+        SheetPanel.DragScrollView scroll = new SheetPanel.DragScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -223,6 +224,9 @@ final class WbCenter {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT);
         }
+        // v2：全屏账号页也支持下滑关闭——顶栏直接拖，内容滚到顶往下拉也接管；
+        // 里面的子面板（选账号/积分明细/账号设置）走 SheetPanel，本来就有。
+        SheetPanel.attachSwipeDismiss(dlg, root, scroll, header);
         dlg.show();
         load(act, ui);
     }

@@ -33,7 +33,8 @@ import android.widget.TextView;
 final class Ui {
 
     final Context ctx;
-    final int[] c;
+    /** 当前主题的令牌表：{@link M3#current} 每次新读 Prefs，不缓存。 */
+    int[] c;
 
     // ---- 视觉令牌（4pt 网格 / 字号阶梯 / 圆角），全站统一取值 ----
     static final int GAP_4 = 4, GAP_8 = 8, GAP_12 = 12, GAP_16 = 16, GAP_20 = 20, GAP_24 = 24;
@@ -64,9 +65,9 @@ final class Ui {
     static final float SCALE_MIN = 0.85f, SCALE_MAX = 1.30f;
 
     /** 屏幕适配因子（随窗口宽度）。 */
-    final float uiScale;
+    float uiScale;
     /** 字体因子（系统字体缩放 × 用户档位，钳上限）。 */
-    final float textScale;
+    float textScale;
 
     /** 字体因子（静态版，给没有 Ui 实例的地方用）。 */
     static float textScaleOf(Context ctx) {
@@ -111,9 +112,9 @@ final class Ui {
      * 当前主题的风格参数：圆角、描边、阴影、字号、网格线全从这里取。
      * 页面上任何几何常数都必须读它，别再写死数字，否则切主题会半新半旧。
      */
-    final M3.Style style;
+    M3.Style style;
     /** 是不是「带主色描边」的主题：卡片换发光描边、大圆角、独立 2×2 网格。 */
-    final boolean design;
+    boolean design;
 
     Ui(Context ctx) {
         this.ctx = ctx;
@@ -142,6 +143,22 @@ final class Ui {
         }
         this.style = M3.style(ctx);
         this.design = this.style.accentBorder;
+    }
+
+    /**
+     * 主题 / 布局档位改了之后原地重拍快照（抽屉里换肤用，不重建 Activity）。
+     *
+     * <p>只动令牌表和缩放因子这两组快照：{@code c} 重新指向新主题那套令牌，
+     * 字号/间距因子按新档位重算（和构造器同一套公式）。已经搭好的 View 不受
+     * 影响（它们自己的颜色/尺寸早定死了），只有之后新建的 View 才会用新值
+     * ——抽屉原地重建（{@link SheetPanel#rebuild}）正好就是这个用法。
+     */
+    void refresh() {
+        c = M3.current(ctx);
+        uiScale = uiScaleOf(ctx);
+        textScale = textScaleOf(ctx);
+        style = M3.style(ctx);
+        design = style.accentBorder;
     }
 
     // ------------------------------------------------------------------
