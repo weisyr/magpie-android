@@ -1635,7 +1635,7 @@ public class NativeHome extends Activity {
                         break;
                 }
                 break;
-            case 1: // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / 复制地址
+            case 1: // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / Antigravity CLI / 固定K / 隐藏 / 顶栏
                 switch (index) {
                     case 0:
                         GatewayService.restart(this);
@@ -1653,21 +1653,15 @@ public class NativeHome extends Activity {
                         showLog();
                         break;
                     case 4:
-                        copyGateway();
-                        break;
-                    case 5:
                         installAntigravityCli();
                         break;
-                    case 6:
+                    case 5:
                         pinWebKey();
                         break;
-                    case 7:
+                    case 6:
                         toggleHideRecents();
                         break;
-                    case 8:
-                        DeviceCompatSheet.show(this, ui);
-                        break;
-                    case 9:
+                    case 7:
                         TopBarSheet.show(this, ui);
                         break;
                     default:

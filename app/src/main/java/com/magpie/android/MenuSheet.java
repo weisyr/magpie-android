@@ -28,9 +28,9 @@ public final class MenuSheet {
         final String[] groups = {"控制台", "网关", "插件", "更新", "其他"};
         final String[][] titles = {
                 {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "布局/字体大小"},
-                {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志", "复制网关地址",
+                {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
-                        "设备兼容性", "自定义顶栏"},
+                        "自定义顶栏"},
                 {"导入本地插件", "插件 Chrome 登录", "文件管理器", "存储分析", "导入 magpie 备份", "导出 magpie 备份"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
@@ -44,11 +44,10 @@ public final class MenuSheet {
                 {"先停再起，改过密钥或配置后用得上",
                         "设了无限制仍被系统掐断？加个悬浮球通常就不断了（图标/大小可调）",
                         "诊断后台被冻结的原因，可一键设无限制（需 root）；含自动恢复/防冻结开关",
-                        "网关最后写下的三百行输出", "把 …:3425/v1 复制到剪贴板",
+                        "网关最后写下的三百行输出",
                         "给 Antigravity 供应商装 CLI（下载约65MB，约 200MB 磁盘占用）；装好后去供应商页点重试登录",
                         "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
                         "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
-                        "看本机能不能跑插件运行时，不能的话给出原因",
                         "选顶栏显示哪几个胶囊：精简网关 / 插件 / 局域网 / 控制后台"},
                 {"从手机存储选文件夹，拷进沙箱并交给 magpie",
                         "粘贴 Marvis 回调 / E2Sci / ChatExcel 网页登录，都在这里",
@@ -69,11 +68,11 @@ public final class MenuSheet {
                 {R.drawable.ic_monitor_cog,
                         R.drawable.ic_layout_dashboard, R.drawable.ic_stethoscope,
                         R.drawable.ic_bot, R.drawable.ic_layout_dashboard},
-                // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / 复制地址 / 安装 Antigravity CLI / 固定K / 隐藏 / 兼容 / 顶栏
+                // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / 安装 Antigravity CLI / 固定K / 隐藏 / 顶栏
                 {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
-                        R.drawable.ic_flask_conical, R.drawable.ic_file_text, R.drawable.ic_copy,
+                        R.drawable.ic_flask_conical, R.drawable.ic_file_text,
                         R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture,
-                        R.drawable.ic_battery, R.drawable.ic_layout_dashboard},
+                        R.drawable.ic_layout_dashboard},
                 // 插件：导入 / 粘贴回调 / 文件管理器 / 存储分析 / E2Sci / ChatExcel 网页登录
                 {R.drawable.ic_folder, R.drawable.ic_external_link,
                         R.drawable.ic_folder_open, R.drawable.ic_trash_2,
@@ -87,7 +86,7 @@ public final class MenuSheet {
         };
 
         // 「隐藏最近任务」的说明随开关状态动态显示（菜单一次性构建时读一次 Prefs）
-        subs[1][7] = Prefs.hideFromRecents(act)
+        subs[1][6] = Prefs.hideFromRecents(act)
                 ? "已开启 · 最近任务里不显示 magpie"
                 : "关闭 · 开启后最近任务里看不到 magpie，防手滑划掉";
 
