@@ -12,8 +12,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -34,11 +32,35 @@ public class UpdateSettingsActivity extends Activity {
 
     private int[] c;
 
+    /** 分段选择当前的值（true = 稳定版）：点保存时才写 Prefs，之前只改内存。 */
+    private boolean coreStableSel;
+    private boolean shellStableSel;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_update_settings);
         c = M3.current(this);
+        final Ui ui = new Ui(this);
+
+        // ---- magpie 内核渠道（分段选择，替代原来的单选框）----
+        coreStableSel = Prefs.stableChannel(this);
+        LinearLayout coreSegment = SheetKit.segmented(this, ui,
+                new String[]{"稳定版", "测试版"},
+                coreStableSel ? 0 : 1, index -> coreStableSel = (index == 0));
+        // 必须 match_parent：默认 wrap 会让分段条缩成一小截，和原来占满一行的单选框不一致
+        coreSegment.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout) findViewById(R.id.core_seg)).addView(coreSegment);
+
+        // ---- 壳软件渠道（分段选择，替代原来的单选框）----
+        shellStableSel = Prefs.shellStableChannel(this);
+        LinearLayout shellSegment = SheetKit.segmented(this, ui,
+                new String[]{"稳定版", "测试版"},
+                shellStableSel ? 0 : 1, index -> shellStableSel = (index == 0));
+        shellSegment.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout) findViewById(R.id.shell_seg)).addView(shellSegment);
 
         int sbId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         if (sbId > 0) {
@@ -48,18 +70,10 @@ public class UpdateSettingsActivity extends Activity {
                     page.getPaddingRight(), page.getPaddingBottom());
         }
 
-        // ---- magpie 内核渠道 ----
-        RadioButton coreStable = findViewById(R.id.core_stable);
-        RadioButton coreTest = findViewById(R.id.core_test);
-        (Prefs.stableChannel(this) ? coreStable : coreTest).setChecked(true);
-
-        // ---- 壳软件渠道 ----
-        RadioButton shellStable = findViewById(R.id.shell_stable);
-        RadioButton shellTest = findViewById(R.id.shell_test);
-        (Prefs.shellStableChannel(this) ? shellStable : shellTest).setChecked(true);
-
         // ---- magpie 内核更新源 ----
+        // 提示只留短句：原来整句说明写在 hint 里，框里看起来像已经填了内容。
         final EditText feed = findViewById(R.id.core_feed);
+        feed.setHint("留空用默认更新源");
         feed.setText(Prefs.updateFeed(this));
 
         // ---- 壳软件镜像 ----
@@ -71,8 +85,8 @@ public class UpdateSettingsActivity extends Activity {
 
         // ---- 保存并重启 ----
         findViewById(R.id.update_settings_save).setOnClickListener(v -> {
-            Prefs.setStableChannel(this, coreStable.isChecked());
-            Prefs.setShellStableChannel(this, shellStable.isChecked());
+            Prefs.setStableChannel(this, coreStableSel);
+            Prefs.setShellStableChannel(this, shellStableSel);
             Prefs.setUpdateFeed(this, feed.getText().toString());
             Toast.makeText(this, R.string.update_settings_saved, Toast.LENGTH_SHORT).show();
             // 杀掉 App 自身，确保所有设置下次启动全部按新值生效
@@ -185,13 +199,6 @@ public class UpdateSettingsActivity extends Activity {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE_VARIANT]);
         }
 
-        // 渠道单选框
-        RadioButton[] rbs = {findViewById(R.id.core_stable), findViewById(R.id.core_test),
-                findViewById(R.id.shell_stable), findViewById(R.id.shell_test)};
-        for (RadioButton rb : rbs) {
-            rb.setTextColor(c[M3.ON_SURFACE]);
-        }
-
         // 更新源输入框
         EditText feed = findViewById(R.id.core_feed);
         GradientDrawable fb = new GradientDrawable();
@@ -214,10 +221,11 @@ public class UpdateSettingsActivity extends Activity {
         TextView add = findViewById(R.id.shell_mirror_add);
         add.setTextColor(c[M3.PRIMARY]);
 
-        // 保存按钮
+        // 保存按钮：PRIMARY → TERTIARY 渐变，和菜单主卡同一条渐变
         Button save = findViewById(R.id.update_settings_save);
-        GradientDrawable sb = new GradientDrawable();
-        sb.setColor(c[M3.PRIMARY]);
+        GradientDrawable sb = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{c[M3.PRIMARY], c[M3.TERTIARY]});
         sb.setCornerRadius(dp(20));
         save.setBackground(sb);
         save.setTextColor(c[M3.ON_PRIMARY]);

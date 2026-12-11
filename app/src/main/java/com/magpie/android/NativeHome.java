@@ -1975,48 +1975,46 @@ public class NativeHome extends Activity {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("网关地址\n  ").append(url);
-        if (secret != null && !secret.isEmpty()) {
-            sb.append("\n\n局域网密钥（其它设备连过来用）\n  ").append(LanInfo.mask(secret));
-            sb.append("\n\n本机调用不需要密钥（Authorization 填任意值，如 magpie）");
-        } else {
-            // 没开共享 ≠ 没法用：本机 127.0.0.1 调用网关接受任何值，
-            // 上游 gateway.go: "listens on loopback and accepts anything"
-            sb.append("\n\n本机调用\n  无需密钥：AI 工具的 Authorization 填任意值"
-                    + "（Magpie 默认密钥：magpie），地址填上面那条即可。");
-            sb.append("\n\n局域网密钥\n  还没有（共享没开；开了才会生成给其它设备用的密钥）");
-        }
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("网关信息")
-                .setMessage(sb.toString())
-                .setPositiveButton("复制网关", (d, w) -> copyGateway());
-        if (secret != null && !secret.isEmpty()) {
-            b.setNeutralButton("复制密钥", (d, w) -> {
-                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
-                }
-                toast("已复制完整密钥");
-            });
-        } else {
-            // 没开共享时给一个「复制本机调用示例」：地址 + Authorization 一起给，
-            // 用户粘到 AI 工具配置里就能用，不用自己拼
-            b.setNeutralButton("复制本机调用", (d, w) -> {
-                String example = "网关地址: " + url + "\n"
-                        + "Authorization: Bearer magpie  （Magpie 默认密钥：magpie）";
-                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("magpie", example));
-                }
-                toast("已复制地址和调用说明");
-            });
-        }
-        b.setNegativeButton("关闭", null);
-        AlertDialog dlg = b.create();
-        styleDialog(dlg);
-        dlg.show();
+        // 没开共享 ≠ 没法用：本机 127.0.0.1 调用网关接受任何值，
+        // 上游 gateway.go: "listens on loopback and accepts anything"
+        final boolean hasSecret = secret != null && !secret.isEmpty();
+        Runnable copySecret = () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
+            }
+            toast("已复制完整密钥");
+        };
+        // 没开共享时给一个「复制本机调用示例」：地址 + Authorization 一起给，
+        // 用户粘到 AI 工具配置里就能用，不用自己拼
+        Runnable copyExample = () -> {
+            String example = "网关地址: " + url + "\n"
+                    + "Authorization: Bearer magpie  （Magpie 默认密钥：magpie）";
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", example));
+            }
+            toast("已复制地址和调用说明");
+        };
+        Dlg.show(this, ui, "网关信息",
+                hasSecret ? "局域网密钥已生成" : "本机调用无需密钥",
+                body -> {
+                    body.addView(Dlg.monoBox(this, ui, url, "复制", () -> copyGateway()));
+                    LinearLayout card = Dlg.infoCard(ui);
+                    card.setLayoutParams(ui.matchWrap(10));
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link, Pastel.SKY,
+                            "本机调用", "Authorization 填任意值，如 magpie"));
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_shield_check,
+                            Pastel.LAVENDER, "局域网密钥",
+                            hasSecret ? LanInfo.mask(secret) : "还没有 · 开共享后才会生成"));
+                    body.addView(card);
+                },
+                "复制网关地址", () -> copyGateway(),
+                hasSecret ? new String[]{"复制密钥", "关闭"}
+                        : new String[]{"复制本机调用", "关闭"},
+                hasSecret ? new Runnable[]{copySecret, null}
+                        : new Runnable[]{copyExample, null});
     }
 
     /** 给 NativePage 系用的 toast 入口。 */
@@ -2038,50 +2036,57 @@ public class NativeHome extends Activity {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("网关地址\n");
-        if (ips == null || ips.isEmpty()) {
-            sb.append("  没找到局域网地址\n");
-        } else {
-            for (String ip : ips) {
-                sb.append("  http://").append(ip).append(':')
-                        .append(GatewayService.gatewayPort(this)).append("/v1\n");
+        final boolean hasSecret = secret != null && !secret.isEmpty();
+        Runnable copyFirst = () -> {
+            String url = "http://" + (ips == null || ips.isEmpty()
+                    ? "127.0.0.1" : ips.get(0)) + ":" + GatewayService.gatewayPort(this) + "/v1";
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
             }
-        }
-        if (secret != null && !secret.isEmpty()) {
-            sb.append("\n密钥\n  ").append(LanInfo.mask(secret)).append('\n');
-        } else {
-            sb.append("\n密钥\n  还没有（共享没开或密钥已停用）\n");
-        }
-        if (!Prefs.lan(this)) {
-            sb.append("\n局域网访问现在是关的，去设置里打开才能被别的设备连上。");
-        }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("局域网访问")
-                .setMessage(sb.toString())
-                .setPositiveButton("复制地址", (d, w) -> {
-                    String url = "http://" + (ips == null || ips.isEmpty()
-                            ? "127.0.0.1" : ips.get(0)) + ":" + GatewayService.gatewayPort(this) + "/v1";
-                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
-                    }
-                    toast("已复制 " + url);
-                });
+            toast("已复制 " + url);
+        };
         // 密钥能拿到时给一个「复制密钥」按钮（明文进剪贴板）
-        if (secret != null && !secret.isEmpty()) {
-            b.setNeutralButton("复制密钥", (d, w) -> {
-                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
-                }
-                toast("已复制完整密钥");
-            });
-        }
-        b.setNegativeButton("关闭", null);
-        AlertDialog dlg = b.create();
-        styleDialog(dlg);
-        dlg.show();
+        Runnable copySecret = () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
+            }
+            toast("已复制完整密钥");
+        };
+        Dlg.show(this, ui, "局域网访问", null,
+                body -> {
+                    LinearLayout card = Dlg.infoCard(ui);
+                    if (ips == null || ips.isEmpty()) {
+                        card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link, Pastel.SKY,
+                                "网关地址", "没找到局域网地址"));
+                    } else {
+                        for (int i = 0; i < ips.size(); i++) {
+                            card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link,
+                                    Pastel.SKY, "网关地址",
+                                    "http://" + ips.get(i) + ":"
+                                            + GatewayService.gatewayPort(this) + "/v1"));
+                            if (i + 1 < ips.size()) {
+                                Dlg.addDivider(card, ui);
+                            }
+                        }
+                    }
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_shield_check,
+                            Pastel.LAVENDER, "密钥",
+                            hasSecret ? LanInfo.mask(secret) : "还没有（共享没开或密钥已停用）"));
+                    body.addView(card);
+                    if (!Prefs.lan(this)) {
+                        TextView hint = ui.text(
+                                "局域网访问现在是关的，去设置里打开才能被别的设备连上。",
+                                12, M3.ON_SURFACE_VARIANT, false);
+                        hint.setLayoutParams(ui.matchWrap(10));
+                        body.addView(hint);
+                    }
+                },
+                "复制地址", copyFirst,
+                hasSecret ? new String[]{"复制密钥", "关闭"} : new String[]{"关闭"},
+                hasSecret ? new Runnable[]{copySecret, null} : new Runnable[]{null});
     }
 
     private void showLog() {

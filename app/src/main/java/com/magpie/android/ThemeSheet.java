@@ -1,12 +1,13 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
@@ -16,10 +17,18 @@ import android.widget.TextView;
  * 「改完点保存 → 重启进程」的重流程，而主题是随点随看的，混在一起会让
  * 用户以为还得点保存。这里选完直接 {@code recreate()}，一秒钟看到效果。
  *
+ * <p>第三版（菜单 v3 风格）：从居中 {@code AlertDialog} 改成底部
+ * {@code SheetPanel}，和菜单同一套。明暗用分段选择，五套风格收进同一张
+ * 白卡、行间只剩分隔线，说明只留一行。长介绍和页脚都删了，副标题一句话讲完。
+ *
  * <p>风格预览是用当前主题的令牌临时画的一小块样品，不是截图 —— 所以
  * 深浅色切换时预览也跟着变，不会出现「预览是深色、界面变浅色」的错位。
  */
 final class ThemeSheet {
+
+    /** 五套风格的字块色相：和原型里每套的预览底色对应。 */
+    private static final int[] THEME_HUES = {
+            Pastel.VIOLET, Pastel.SAND, Pastel.TEAL, Pastel.LAVENDER, Pastel.SKY};
 
     private ThemeSheet() {
     }
@@ -27,139 +36,91 @@ final class ThemeSheet {
     static void show(final Activity act, final Ui ui) {
         // 供点击回调先关掉本弹窗，再交给 ThemeSwitch 做「淡出→重建→淡入」，
         // 不然弹窗会一直盖在淡出动画上面，看起来还是「啪一下变了」。
-        final AlertDialog[] dlgHolder = new AlertDialog[1];
-        ScrollView scroll = new ScrollView(act);
-        scroll.setVerticalScrollBarEnabled(false);
+        final Dialog[] dlgHolder = new Dialog[1];
+        Dialog dlg = SheetPanel.show(act, ui, "界面主题",
+                "选完立刻生效，不用重启。主题只管观感和排版。",
+                (list, d) -> {
+                    // ---- 一、明暗 ----
+                    list.addView(ui.groupTitle("明暗"));
+                    LinearLayout seg = SheetKit.segmented(act, ui,
+                            new String[]{"跟随系统", "深色", "浅色"},
+                            Prefs.themeMode(act), index -> {
+                                if (index == Prefs.themeMode(act)) {
+                                    return;
+                                }
+                                Prefs.setThemeMode(act, index);
+                                if (dlgHolder[0] != null) {
+                                    dlgHolder[0].dismiss();
+                                }
+                                ThemeSwitch.recreate(act);
+                            });
+                    seg.setLayoutParams(ui.matchWrap(12));
+                    list.addView(seg);
 
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = ui.dp(18);
-        root.setPadding(pad, ui.dp(6), pad, pad);
-        scroll.addView(root, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        root.addView(ui.text("界面主题", 17, M3.ON_SURFACE, true));
-
-        TextView intro = ui.text("选完立刻生效，不用重启。"
-                        + "「玻璃」是当前的样子，「原版」是最早那版整卡布局，"
-                        + "「仪器」是近黑底、炭灰发丝面板、等宽读数的仪器盘风，"
-                        + "「天光」是冷调灰蓝底配亮蓝强调、数字更醒目的清爽款。"
-                        + "「仪器」「墨」是固定暗色，不受下面「明暗」设置影响。",
-                12, M3.ON_SURFACE_VARIANT, false);
-        intro.setLineSpacing(ui.dp(2), 1f);
-        intro.setLayoutParams(ui.matchWrap(10));
-        root.addView(intro);
-
-        // ---- 一、明暗 ----
-        root.addView(ui.groupTitle(R.drawable.ic_battery, "明暗"));
-
-        LinearLayout modeRow = ui.row();
-        modeRow.setLayoutParams(ui.matchWrap(12));
-        final int curMode = Prefs.themeMode(act);
-        String[] modeNames = {"跟随系统", "深色", "浅色"};
-        for (int i = 0; i < 3; i++) {
-            final int mode = i;
-            boolean on = curMode == mode;
-            final TextView chip = ui.pill(modeNames[i],
-                    on ? M3.PRIMARY_CONTAINER : M3.SURFACE_CONTAINER_HIGH,
-                    on ? M3.ON_PRIMARY_CONTAINER : M3.ON_SURFACE);
-            chip.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8));
-            LinearLayout.LayoutParams lp = ui.wrap();
-            if (i > 0) {
-                lp.leftMargin = ui.dp(8);
-            }
-            chip.setLayoutParams(lp);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (mode == Prefs.themeMode(act)) {
-                        return;
+                    // 当前主题是固定暗色时，「明暗」对它无效——给一句提示，免得用户点了没反应以为坏了。
+                    if (M3.theme(act).fixedDark) {
+                        TextView mHint = ui.text("当前「" + M3.theme(act).name
+                                        + "」是固定暗色，明暗设置对它无效（切到玻璃/原版/天光才生效）",
+                                11, M3.ON_SURFACE_VARIANT, false);
+                        mHint.setLayoutParams(ui.matchWrap(4));
+                        list.addView(mHint);
                     }
-                    Prefs.setThemeMode(act, mode);
-                    if (dlgHolder[0] != null) {
-                        dlgHolder[0].dismiss();
+
+                    // ---- 二、风格 ----
+                    list.addView(ui.groupTitle("界面风格"));
+                    LinearLayout card = SheetKit.whiteCard(act, ui);
+                    list.addView(card);
+                    final int cur = M3.themeIndex(act);
+                    for (int i = 0; i < M3.THEMES.length; i++) {
+                        final int index = i;
+                        card.addView(themeRow(act, ui, M3.THEMES[i], cur == i,
+                                THEME_HUES[i % THEME_HUES.length], () -> {
+                                    if (index == M3.themeIndex(act)) {
+                                        return;
+                                    }
+                                    M3.setThemeIndex(act, index);
+                                    if (dlgHolder[0] != null) {
+                                        dlgHolder[0].dismiss();
+                                    }
+                                    ThemeSwitch.recreate(act);
+                                }));
+                        if (i + 1 < M3.THEMES.length) {
+                            card.addView(SheetKit.divider(act, ui));
+                        }
                     }
-                    ThemeSwitch.recreate(act);
-                }
-            });
-            modeRow.addView(chip);
-        }
-        root.addView(modeRow);
-
-        // 当前主题是固定暗色时，「明暗」对它无效——给一句提示，免得用户点了没反应以为坏了。
-        if (M3.theme(act).fixedDark) {
-            TextView mHint = ui.text("当前「" + M3.theme(act).name
-                            + "」是固定暗色，明暗设置对它无效（切到玻璃/原版/天光才生效）",
-                    11, M3.ON_SURFACE_VARIANT, false);
-            mHint.setLayoutParams(ui.matchWrap(4));
-            root.addView(mHint);
-        }
-
-        // ---- 二、风格 ----
-        root.addView(ui.groupTitle(R.drawable.ic_layout_dashboard, "界面风格"));
-
-        final int cur = M3.themeIndex(act);
-        for (int i = 0; i < M3.THEMES.length; i++) {
-            final int index = i;
-            root.addView(themeRow(act, ui, M3.THEMES[i], cur == i, new Runnable() {
-                @Override
-                public void run() {
-                    if (index == M3.themeIndex(act)) {
-                        return;
-                    }
-                    M3.setThemeIndex(act, index);
-                    if (dlgHolder[0] != null) {
-                        dlgHolder[0].dismiss();
-                    }
-                    ThemeSwitch.recreate(act);
-                }
-            }));
-        }
-
-        TextView foot = ui.text("主题只管观感和排版，不影响网关、数据和任何功能设置。",
-                11, M3.ON_SURFACE_VARIANT, false);
-        foot.setLineSpacing(ui.dp(2), 1f);
-        LinearLayout.LayoutParams flp = ui.matchWrap(0);
-        flp.topMargin = ui.dp(10);
-        foot.setLayoutParams(flp);
-        root.addView(foot);
-
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setView(scroll)
-                .setNegativeButton("关闭", null)
-                .create();
+                });
         dlgHolder[0] = dlg;
-        try {
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(ui.dialogBg());
-            }
-        } catch (Exception ignored) {
-        }
-        dlg.show();
     }
 
-    /** 一套主题的选择行：左边名称+说明，右边一块真实令牌画出来的样品。 */
+    /** 一套主题的选择行：字块 + 名称（一行说明）+ 样品 + 对勾。 */
     private static View themeRow(Activity act, Ui ui, final M3.Theme theme,
-                                 boolean on, final Runnable pick) {
+                                 boolean on, int hue, final Runnable pick) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable bg = on
-                ? ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_HIGH), ui.style.innerRadius,
-                ui.col(M3.PRIMARY), ui.style.borderWidth)
-                : ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOW), ui.style.innerRadius,
-                ui.col(M3.OUTLINE_VARIANT), ui.style.borderWidth);
-        ui.clickable(row, bg);
-        row.setPadding(ui.dp(13), ui.dp(12), ui.dp(13), ui.dp(12));
+        ui.clickable(row, ui.round(0x00000000, 12));
+        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = ui.dp(8);
         row.setLayoutParams(rlp);
 
+        // 字块：主题名的第一个字，底色是这套风格的色相。
+        LinearLayout tile = new LinearLayout(act);
+        tile.setGravity(Gravity.CENTER);
+        tile.setBackground(Pastel.rounded(act, hue, 11, ui));
+        TextView ch = new TextView(act);
+        ch.setText(theme.name.substring(0, 1));
+        ch.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(15f));
+        ch.setTextColor(Pastel.fg(act, hue));
+        ch.setTypeface(ch.getTypeface(), android.graphics.Typeface.BOLD);
+        tile.addView(ch);
+        row.addView(tile, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
+
         LinearLayout texts = ui.column();
-        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = ui.dp(11);
+        row.addView(texts, tlp);
 
         LinearLayout titleRow = ui.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -175,19 +136,24 @@ final class ThemeSheet {
         }
         texts.addView(titleRow);
 
-        TextView desc = ui.text(theme.desc, 11, M3.ON_SURFACE_VARIANT, false);
-        desc.setLineSpacing(ui.dp(1), 1f);
+        TextView desc = ui.text(theme.desc, 12, M3.ON_SURFACE_VARIANT, false);
+        desc.setSingleLine(true);
+        desc.setEllipsize(TextUtils.TruncateAt.END);
         desc.setLayoutParams(ui.matchWrap(0));
         texts.addView(desc);
-        row.addView(texts);
 
         row.addView(preview(act, ui, theme));
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick.run();
-            }
-        });
+
+        // 对勾：选中显示，未选中留一个同尺寸的隐形位子对齐。
+        View check = ui.icon(R.drawable.ic_check, M3.PRIMARY, 18);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = ui.dp(8);
+        check.setLayoutParams(clp);
+        check.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+        row.addView(check);
+
+        row.setOnClickListener(v -> pick.run());
         return row;
     }
 

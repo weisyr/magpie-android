@@ -705,6 +705,19 @@ final class Ui {
     }
 
     /** 一个分组的标题（带图标的彩色小标题）。 */
+    /** 无图标的小标题：菜单/面板第三版那种灰色、加字距的分组标题。 */
+    View groupTitle(String s) {
+        TextView t = text(s, 11.5f, M3.ON_SURFACE_VARIANT, true);
+        t.setLetterSpacing(0.06f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        lp.bottomMargin = dp(8);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
     View groupTitle(int iconRes, String s) {
         LinearLayout row = row();
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
