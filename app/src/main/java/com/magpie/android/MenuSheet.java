@@ -7,12 +7,35 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** 原生菜单面板（原生首页与网页宿主共用）：三组数组 + 卡片渲染 + 底部弹层。 */
+import java.util.ArrayList;
+
+/**
+ * 原生菜单面板（原生首页与网页宿主共用）：底部弹层 + 折叠分组 + 单行紧凑行。
+ *
+ * <p>第三版（2026-12-12，用户已确认原型）：逻辑是折叠分组、一次只开一组、无搜索；
+ * 视觉是浅色白卡 + 语义分色图标 + 展开 stagger。功能一个没少、一个没改——
+ * 27 项全在，只是换了位置和样子。
+ *
+ * <p>关键约束，别手滑改掉：
+ * <ul>
+ *   <li>宿主按旧下标分发动作（{@code NativeHome.runMenuAction(group, index)}），
+ *       所以这里只做「新位置 → 旧 (group, index)」的映射，绝不改旧数组的顺序和下标。
+ *       {@code titles} 仍是唯一的标题来源，新分组只存旧下标。</li>
+ *   <li>「隐藏最近任务」的开关挂在旧下标 (1, 6) 上，不是 (1, 7) 的自定义顶栏——
+ *       之前挂错过行，开关跑到顶栏那行上去了。关闭态用中性灰，不用红色（红=错误）。</li>
+ *   <li>图标按项去重：每个 drawable 在菜单里只出现一次（组头可复用组内图标），
+ *       颜色走 {@code Pastel.hueFor(title)} 的语义分色，不再全紫。</li>
+ *   <li>只用现有 drawable / M3 令牌 / Pastel 色相，不新增资源，不引新依赖，
+ *       深色主题和五套观感都走令牌，不硬编码浅色。</li>
+ * </ul>
+ */
 public final class MenuSheet {
 
     /** 菜单项点击回调：由宿主分发到具体动作。 */
@@ -20,12 +43,45 @@ public final class MenuSheet {
         void onMenuAction(int group, int index, String title);
     }
 
+    /** 一项在新分组里的位置：旧下标 + 新图标 + 右侧小字（hint 为 null = 不加）。 */
+    private static final class Item {
+        final int oldG, oldI, icon;
+        final String hint;
+        /** hint 是小标签（「实验」「约 65MB」）而不是普通小字时为 true。 */
+        final boolean tag;
+
+        Item(int oldG, int oldI, int icon) {
+            this(oldG, oldI, icon, null, false);
+        }
+
+        Item(int oldG, int oldI, int icon, String hint, boolean tag) {
+            this.oldG = oldG;
+            this.oldI = oldI;
+            this.icon = icon;
+            this.hint = hint;
+            this.tag = tag;
+        }
+    }
+
+    /** 一个折叠分组：标题 + 组头图标/色相 + 里面的项。 */
+    private static final class Group {
+        final String title;
+        final int icon, hue;
+        final Item[] items;
+
+        Group(String title, int icon, int hue, Item[] items) {
+            this.title = title;
+            this.icon = icon;
+            this.hue = hue;
+            this.items = items;
+        }
+    }
+
     private MenuSheet() {
     }
 
     static void show(final android.app.Activity act, final Ui ui, final Host host) {
-        // 第一组就是「打开控制后台」——最常用的一条，压在最上面，不用翻。
-        final String[] groups = {"控制台", "网关", "插件", "更新", "其他"};
+        // 旧标题数组：唯一的标题来源，分组只存旧下标，分发下标一个都不动。
         final String[][] titles = {
                 {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "布局/字体大小"},
                 {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志",
@@ -35,60 +91,44 @@ public final class MenuSheet {
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
                 {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
         };
-        final String[][] subs = {
-                {"magpie 自己的完整网页界面：插件、脱敏、同步备份都在这里",
-                        "原版 / 玻璃 / 仪器 / 墨 / 天光 五套观感，选完立刻生效",
-                        "收集全局现场：日志、插件加载错误、流量归属、外部连接、进程资源，发作者排查",
-                        "本机开一个诊断端口，手机上的 AI 软件或电脑都能直接连上来查",
-                        "整站布局与字号：小 / 适中 / 大 / 自适应，选完立刻生效"},
-                {"先停再起，改过密钥或配置后用得上",
-                        "设了无限制仍被系统掐断？加个悬浮球通常就不断了（图标/大小可调）",
-                        "诊断后台被冻结的原因，可一键设无限制（需 root）；含自动恢复/防冻结开关",
-                        "网关最后写下的三百行输出",
-                        "给 Antigravity 供应商装 CLI（下载约65MB，约 200MB 磁盘占用）；装好后去供应商页点重试登录",
-                        "把当前的 k 锁住，之后不会自动变化（清除 App 数据除外）；用于固定网页访问链接",
-                        "开启后，最近任务里看不到 magpie，防手滑划掉；想回 App 从桌面图标进",
-                        "选顶栏显示哪几个胶囊：精简网关 / 插件 / 局域网 / 控制后台"},
-                {"从手机存储选文件夹，拷进沙箱并交给 magpie",
-                        "粘贴 Marvis 回调 / E2Sci / ChatExcel 网页登录，都在这里",
-                        "浏览、导入、删除、复制 magpie HOME 目录里的文件",
-                        "删旧版 Bun、更新包残留、可重建的索引，实测能腾出几百 MB",
-                        "选一个 .magpie-backup 文件并把供应商、库、记忆恢复进来（网页导入读不到公共文件时用这个）",
-                        "把供应商与 Key、插件、MCP、技能、记忆、用量、登录账号打包成一个加密文件，存到手机下载目录"},
-                {"拉 GitHub 上的新版二进制，不用重装 APK", "下载新版 APK 并调系统安装器",
-                        "内核与壳软件各自的稳定/测试渠道和更新源"},
-                {"带 k= 的完整网页地址，粘到浏览器里直接登进去（绕过登录页）",
-                        "交给系统浏览器，方便用电脑上的工具看",
-                        "端口、局域网访问、外观与开机启动",
-                        "官方仓库、移植作者与许可证",
-                        "看一遍怎么用：长按图标自定义顶栏、打开控制后台"},
-        };
-        final int[][] icons = {
-                // 控制台：控制后台 / 界面主题 / 错误诊断 / AI 排查端口 / 布局字号
-                {R.drawable.ic_monitor_cog,
-                        R.drawable.ic_layout_dashboard, R.drawable.ic_stethoscope,
-                        R.drawable.ic_bot, R.drawable.ic_layout_dashboard},
-                // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / 安装 Antigravity CLI / 固定K / 隐藏 / 顶栏
-                {R.drawable.ic_rotate_cw, R.drawable.ic_aperture,
-                        R.drawable.ic_flask_conical, R.drawable.ic_file_text,
-                        R.drawable.ic_download, R.drawable.ic_copy, R.drawable.ic_aperture,
-                        R.drawable.ic_layout_dashboard},
-                // 插件：导入 / 粘贴回调 / 文件管理器 / 存储分析 / E2Sci / ChatExcel 网页登录
-                {R.drawable.ic_folder, R.drawable.ic_external_link,
-                        R.drawable.ic_folder_open, R.drawable.ic_trash_2,
-                        R.drawable.ic_download, R.drawable.ic_download},
-                // 更新：检查内核 / 检查App / 更新设置
-                {R.drawable.ic_download, R.drawable.ic_arrow_down_to_line,
-                        R.drawable.ic_settings_2},
-                // 其他：复制登录链接 / 浏览器 / 设置 / 关于
-                {R.drawable.ic_link, R.drawable.ic_external_link,
-                        R.drawable.ic_settings, R.drawable.ic_info, R.drawable.ic_hand_heart},
-        };
 
-        // 「隐藏最近任务」的说明随开关状态动态显示（菜单一次性构建时读一次 Prefs）
-        subs[1][6] = Prefs.hideFromRecents(act)
-                ? "已开启 · 最近任务里不显示 magpie"
-                : "关闭 · 开启后最近任务里看不到 magpie，防手滑划掉";
+        // 新分组：1（主卡）+ 3 + 6 + 6 + 4 + 3 + 3 + 1 = 27 项，一个不少。
+        // 组内顺序按使用频率排：常用在前，一次性的（CLI）收到「高级」里。
+        final Group[] groups = {
+                new Group("外观与体验", R.drawable.ic_image, Pastel.VIOLET, new Item[]{
+                        new Item(0, 1, R.drawable.ic_image, "五套观感", false),
+                        new Item(0, 4, R.drawable.ic_sliders_horizontal),
+                        new Item(1, 7, R.drawable.ic_layout_dashboard)}),
+                new Group("网关与保活", R.drawable.ic_server, Pastel.SKY, new Item[]{
+                        // 「重启网关」只在标题行右侧那颗药丸里，组里不再重复
+                        new Item(1, 1, R.drawable.ic_aperture),
+                        new Item(1, 2, R.drawable.ic_flask_conical, "实验", true),
+                        new Item(1, 6, R.drawable.ic_eye),
+                        new Item(1, 5, R.drawable.ic_shield_check),
+                        new Item(1, 3, R.drawable.ic_file_text)}),
+                new Group("插件与数据", R.drawable.ic_plug, Pastel.VIOLET, new Item[]{
+                        new Item(2, 0, R.drawable.ic_folder),
+                        new Item(2, 1, R.drawable.ic_copy),
+                        new Item(2, 2, R.drawable.ic_folder_open),
+                        new Item(2, 3, R.drawable.ic_trash_2),
+                        new Item(2, 4, R.drawable.ic_database),
+                        new Item(2, 5, R.drawable.ic_download)}),
+                new Group("诊断与连接", R.drawable.ic_circle_alert, Pastel.ROSE, new Item[]{
+                        new Item(0, 2, R.drawable.ic_stethoscope),
+                        new Item(0, 3, R.drawable.ic_bot),
+                        new Item(4, 0, R.drawable.ic_link),
+                        new Item(4, 1, R.drawable.ic_external_link)}),
+                new Group("更新", R.drawable.ic_package, Pastel.MINT, new Item[]{
+                        new Item(3, 0, R.drawable.ic_package),
+                        new Item(3, 1, R.drawable.ic_arrow_down_to_line),
+                        new Item(3, 2, R.drawable.ic_settings_2)}),
+                new Group("系统", R.drawable.ic_settings, Pastel.TEAL, new Item[]{
+                        new Item(4, 2, R.drawable.ic_settings),
+                        new Item(4, 3, R.drawable.ic_info),
+                        new Item(4, 4, R.drawable.ic_hand_heart)}),
+                new Group("高级", R.drawable.ic_terminal, Pastel.VIOLET, new Item[]{
+                        new Item(1, 4, R.drawable.ic_terminal, "约 65MB", true)}),
+        };
 
         final Dialog dialog = new Dialog(act, R.style.Theme_Magpie_Sheet);
         LinearLayout root = new LinearLayout(act);
@@ -98,8 +138,8 @@ public final class MenuSheet {
         float r = ui.dp(28);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
-        root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
-                ui.dp(16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
+        // 底部不再留遮挡（用户要求去掉）：左右 16dp、上 10dp、下 0
+        root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), 0);
 
         // 拖拽条：整条可点，点一下关闭（用户反馈「小横条应该能关弹窗」）
         FrameLayout handleWrap = new FrameLayout(act);
@@ -115,9 +155,23 @@ public final class MenuSheet {
         handleWrap.setOnClickListener(v -> dialog.dismiss());
         root.addView(handleWrap);
 
-        TextView title = ui.text("菜单", 21, M3.ON_SURFACE, true);
-        title.setPadding(ui.dp(4), 0, 0, ui.dp(4));
-        root.addView(title);
+        // 标题行：「菜单」+ 右侧「重启网关」小药丸（旧下标 (1, 0)，走正常分发）。
+        LinearLayout titleRow = ui.row();
+        titleRow.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        TextView title = ui.text("菜单", 22, M3.ON_SURFACE, true);
+        titleRow.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView restart = ui.textColor("重启网关", 12.5f,
+                ui.col(M3.ON_PRIMARY_CONTAINER), true);
+        restart.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 12));
+        restart.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
+        restart.setClickable(true);
+        restart.setOnClickListener(v -> {
+            dialog.dismiss();
+            host.onMenuAction(1, 0, titles[1][0]);
+        });
+        titleRow.addView(restart);
+        root.addView(titleRow);
 
         ScrollView scroll = new ScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
@@ -126,30 +180,91 @@ public final class MenuSheet {
         scroll.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        for (int g = 0; g < titles.length; g++) {
-            TextView gh = ui.text(groups[g], 11.5f, M3.ON_SURFACE_VARIANT, true);
-            gh.setLetterSpacing(0.06f);
-            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            glp.setMargins(ui.dp(6), ui.dp(12), 0, ui.dp(6));
-            list.addView(gh, glp);
+        // 主卡：打开控制后台（旧下标 (0, 0)）。渐变走主题令牌，不硬编码浅色。
+        list.addView(heroCard(act, ui, () -> {
+            dialog.dismiss();
+            host.onMenuAction(0, 0, titles[0][0]);
+        }));
+        LinearLayout.LayoutParams heroLp = (LinearLayout.LayoutParams)
+                list.getChildAt(list.getChildCount() - 1).getLayoutParams();
+        heroLp.topMargin = ui.dp(14);
+        heroLp.bottomMargin = ui.dp(14);
 
-            for (int i = 0; i < titles[g].length; i++) {
-                final int gg = g, ii = i;
+        // 折叠分组：默认全收起，一次只开一组。
+        final LinearLayout[] bodies = new LinearLayout[groups.length];
+        final TextView[] chevrons = new TextView[groups.length];
+        final ArrayList<ArrayList<View>> bodyRows = new ArrayList<>();
+        final int[] open = {-1};
+
+        for (int gi = 0; gi < groups.length; gi++) {
+            final int g = gi;
+            final Group grp = groups[g];
+
+            LinearLayout wrap = ui.column();
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wlp.bottomMargin = ui.dp(10);
+            wrap.setLayoutParams(wlp);
+            list.addView(wrap);
+
+            // 组头：白卡 + 图标块 + 标题 + 数量药丸 + 箭头。
+            LinearLayout head = ui.row();
+            GradientDrawable headBg = ui.card(18);
+            ui.clickable(head, headBg);
+            applyElevation(head, ui);
+            head.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+            View iconBox = Pastel.iconBox(act, ui, grp.icon, grp.hue, 40, 19);
+            head.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
+            TextView ht = ui.text(grp.title, 15.5f, M3.ON_SURFACE, true);
+            LinearLayout.LayoutParams htlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            htlp.leftMargin = ui.dp(12);
+            head.addView(ht, htlp);
+            TextView count = ui.text(String.valueOf(grp.items.length), 11,
+                    M3.ON_SURFACE_VARIANT, true);
+            count.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12));
+            count.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
+            head.addView(count);
+            TextView chev = ui.text("›", 18, M3.ON_SURFACE_VARIANT, false);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = ui.dp(10);
+            head.addView(chev, clp);
+            chevrons[g] = chev;
+            wrap.addView(head);
+
+            // 组体：同一张白卡里的单行列表，行间只有一根细分隔线。默认收起。
+            LinearLayout body = new LinearLayout(act);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setBackground(ui.card(18));
+            applyElevation(body, ui);
+            body.setPadding(0, ui.dp(4), 0, ui.dp(4));
+            body.setVisibility(View.GONE);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = ui.dp(6);
+            body.setLayoutParams(blp);
+            bodies[g] = body;
+            wrap.addView(body);
+
+            ArrayList<View> rows = new ArrayList<>();
+            bodyRows.add(rows);
+            for (int ii = 0; ii < grp.items.length; ii++) {
+                final Item item = grp.items[ii];
+                final String itemTitle = titles[item.oldG][item.oldI];
+                final int og = item.oldG, oi = item.oldI;
                 Runnable run = () -> {
                     dialog.dismiss();
-                    host.onMenuAction(gg, ii, titles[gg][ii]);
+                    host.onMenuAction(og, oi, itemTitle);
                 };
-                // 「隐藏最近任务」这一行右侧带一个开关（其余项不加）。
-                // 注意索引：网关组删过两项后它是第 7 个（i==6），
-                // 不是自定义顶栏那一行（i==7）——之前挂在 i==7 上，开关跑错了行。
-                if (g == 1 && i == 6) {
+                View row;
+                if (og == 1 && oi == 6) {
+                    // 「隐藏最近任务」：开关挂在这一行上（旧下标 (1, 6)）。
+                    // 关闭态用中性灰，不用红色；打开态用主色。和设置页同一套 tint。
                     android.widget.Switch sw = new android.widget.Switch(act);
                     sw.setChecked(Prefs.hideFromRecents(act));
                     sw.setClickable(true);
                     try {
-                        // 和设置页 tintSwitch 同一套：关闭时不是红色（红=错误/危险，
-                        // 这里只是「没开」），用的是中性灰。打开=主色。
                         android.content.res.ColorStateList thumb =
                                 new android.content.res.ColorStateList(
                                         new int[][]{
@@ -168,14 +283,65 @@ public final class MenuSheet {
                     } catch (Exception ignored) {
                     }
                     sw.setOnClickListener(v -> run.run());
-                    list.addView(menuCard(act, ui, icons[g][i], titles[g][i], subs[g][i], run, sw));
+                    row = menuRow(act, ui, item, itemTitle, run, sw);
                 } else {
-                    list.addView(menuCard(act, ui, icons[g][i], titles[g][i], subs[g][i], run));
+                    row = menuRow(act, ui, item, itemTitle, run, null);
+                }
+                body.addView(row);
+                rows.add(row);
+                if (ii + 1 < grp.items.length) {
+                    body.addView(divider(act, ui));
                 }
             }
+
+            head.setOnClickListener(v -> {
+                if (open[0] == g) {
+                    bodies[g].setVisibility(View.GONE);
+                    chevrons[g].animate().rotation(0).setDuration(200).start();
+                    open[0] = -1;
+                    return;
+                }
+                if (open[0] >= 0) {
+                    bodies[open[0]].setVisibility(View.GONE);
+                    chevrons[open[0]].animate().rotation(0).setDuration(200).start();
+                }
+                open[0] = g;
+                bodies[g].setVisibility(View.VISIBLE);
+                chevrons[g].animate().rotation(90).setDuration(200).start();
+                // 展开 stagger：只动透明度 + 位移，不动 LayoutParams，不触发重测。
+                ArrayList<View> rs = bodyRows.get(g);
+                for (int ri = 0; ri < rs.size(); ri++) {
+                    View rv = rs.get(ri);
+                    rv.setAlpha(0f);
+                    rv.setTranslationY(ui.dp(6));
+                    rv.animate().alpha(1f).translationY(0f)
+                            .setStartDelay(ri * 30L).setDuration(180)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                }
+            });
         }
 
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        // 顶部渐变过渡遮罩：列表内容在标题下方柔和淡出，而不是被硬切一刀。
+        // 高度 28dp —— 上版 56dp 太长、第一张卡离顶太远，这版取中间值。
+        final int scrimH = ui.dp(28);
+        int sheetBg = ui.pageBg();
+        GradientDrawable scrimBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
+        View scrim = new View(act);
+        scrim.setBackground(scrimBg);
+
+        scroll.setClipToPadding(false);
+        scroll.setPadding(0, scrimH, 0, 0);   // 首屏内容从遮罩下缘开始，不压到遮罩里
+
+        FrameLayout scrollWrap = new FrameLayout(act);
+        scrollWrap.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, scrimH);
+        scrimLp.gravity = Gravity.TOP;
+        scrollWrap.addView(scrim, scrimLp);
+        root.addView(scrollWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         dialog.setContentView(root);
@@ -190,46 +356,85 @@ public final class MenuSheet {
         dialog.show();
     }
 
-    /** 菜单里一张可点的卡片：图标底块 + 标题 + 说明，带描边和涟漪。 */
-    static View menuCard(android.app.Activity act, Ui ui, int iconRes, String title, String sub, Runnable action) {
-        return menuCard(act, ui, iconRes, title, sub, action, null);
-    }
-
-    /** 菜单行；trailing 非空时放在最右侧（如「隐藏最近任务」的开关）。 */
-    static View menuCard(android.app.Activity act, Ui ui, int iconRes, String title, String sub, Runnable action, View trailing) {
+    /** 主卡：打开控制后台。渐变走 PRIMARY → TERTIARY 令牌，深色/五套观感都跟得上。 */
+    private static View heroCard(Activity act, Ui ui, Runnable action) {
         LinearLayout row = ui.row();
-        // 卡片：近白底 + 22dp 圆角 + 不描边（浅色主题），靠明度和阴影分层
-        GradientDrawable cardBg = ui.card(22);
-        ui.clickable(row, cardBg);
-        if (ui.style.elevationDp > 0) {
-            row.setElevation(ui.dp(ui.style.elevationDp));
-        } else {
-            row.setElevation(ui.dp(1));
-        }
-        row.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{ui.col(M3.PRIMARY), ui.col(M3.TERTIARY)});
+        bg.setCornerRadius(ui.dp(20));
+        ui.clickable(row, bg);
+        applyElevation(row, ui);
+        // 上下各 18dp（原 14）：卡片整体高 8dp，之前偏扁
+        row.setPadding(ui.dp(14), ui.dp(18), ui.dp(14), ui.dp(18));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = ui.dp(9);
         row.setLayoutParams(rlp);
 
-        // 图标：柔和马卡龙渐变圆底 + 同色相单色符号（按功能语义分配色相）
-        View iconBox = Pastel.iconBox(act, ui, iconRes, Pastel.hueFor(title), 40, 20);
-        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
+        ImageView iv = new ImageView(act);
+        iv.setImageResource(R.drawable.ic_monitor_cog);
+        iv.setColorFilter(ui.col(M3.ON_PRIMARY));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int s = ui.dp(20);
+        row.addView(iv, new LinearLayout.LayoutParams(s, s));
 
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = ui.dp(12);
         row.addView(texts, tlp);
-
-        TextView t = ui.text(title, 15.5f, M3.ON_SURFACE, true);
+        int onPrimary = ui.col(M3.ON_PRIMARY);
+        TextView t = ui.textColor("打开控制后台", 16.5f, onPrimary, true);
         t.setSingleLine(true);
         texts.addView(t);
-
-        TextView st = ui.text(sub, 12.5f, M3.ON_SURFACE_VARIANT, false);
-        st.setLineSpacing(ui.dp(1.5f), 1f);
-        st.setLayoutParams(ui.matchWrap(3));
+        int subColor = (onPrimary & 0x00FFFFFF) | 0xDFFFFFFF;
+        TextView st = ui.textColor("插件 · 脱敏 · 同步备份都在网页里", 12.5f, subColor, false);
+        st.setSingleLine(true);
         texts.addView(st);
+
+        TextView chev = ui.textColor("›", 20, onPrimary, false);
+        row.addView(chev);
+        row.setOnClickListener(v -> action.run());
+        return row;
+    }
+
+    /**
+     * 组内一行：单行标题 + 图标块 + 右侧小字/标签/箭头（或开关）。
+     * 没有副标题——标题本身都是一看就懂的动作，副标题是上一版变长的元凶。
+     */
+    private static View menuRow(Activity act, Ui ui, Item item, String title,
+                                Runnable action, View trailing) {
+        LinearLayout row = ui.row();
+        ui.clickable(row, ui.round(0x00000000, 12));
+        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row.setLayoutParams(rlp);
+
+        View iconBox = Pastel.iconBox(act, ui, item.icon, Pastel.hueFor(title), 30, 15);
+        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
+
+        TextView t = ui.text(title, 14.5f, M3.ON_SURFACE, true);
+        t.setSingleLine(true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = ui.dp(11);
+        row.addView(t, tlp);
+
+        if (item.hint != null) {
+            if (item.tag) {
+                TextView tag = ui.text(item.hint, 11, M3.ON_SURFACE_VARIANT, true);
+                tag.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12));
+                tag.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
+                row.addView(tag);
+            } else {
+                TextView hint = ui.text(item.hint, 12, M3.ON_SURFACE_VARIANT, false);
+                LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                hlp.leftMargin = ui.dp(8);
+                row.addView(hint, hlp);
+            }
+        }
 
         if (trailing != null) {
             LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
@@ -237,11 +442,36 @@ public final class MenuSheet {
             trlp.leftMargin = ui.dp(8);
             trlp.gravity = Gravity.CENTER_VERTICAL;
             row.addView(trailing, trlp);
+        } else {
+            TextView chev = ui.text("›", 17, M3.ON_SURFACE_VARIANT, false);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = ui.dp(8);
+            row.addView(chev, clp);
         }
 
         row.setOnClickListener(v -> action.run());
         return row;
     }
 
+    /** 行间细分隔线：只占 1px，左右留出图标位，不贴边。 */
+    private static View divider(Activity act, Ui ui) {
+        View v = new View(act);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        lp.leftMargin = ui.dp(54);
+        lp.rightMargin = ui.dp(12);
+        v.setLayoutParams(lp);
+        return v;
+    }
 
+    /** 和旧 menuCard 同一套阴影规则：有 elevation 的主题才抬起来。 */
+    private static void applyElevation(View v, Ui ui) {
+        if (ui.style.elevationDp > 0) {
+            v.setElevation(ui.dp(ui.style.elevationDp));
+        } else {
+            v.setElevation(ui.dp(1));
+        }
+    }
 }
