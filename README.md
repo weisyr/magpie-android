@@ -9,19 +9,7 @@
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/yqing004-boop/magpie-android/releases/latest)
 [![License](https://img.shields.io/badge/upstream-MIT-blue.svg)](https://github.com/yetone/magpie/blob/main/LICENSE)
 
-## 赞赏
 
-如果这个移植对你有用，可以请我喝杯咖啡。
-
-[**💙 用支付宝赞赏（点开直接跳，不用扫码）**](https://qr.alipay.com/fkx14569btoofplf4ketx74)
-
-微信赞赏请扫码（微信限制了外部跳转，只能扫码）：
-
-<img src="assets/donate/wechat.jpg" width="220" alt="微信赞赏码">
-
-**赞赏纯属自愿，不构成任何服务承诺或售后义务**；magpie 本体由 [yetone](https://github.com/yetone/magpie) 开发，本项目只是非官方 Android 移植。
-
-## 交流群
 
 QQ 群：**magpie手机移植版**（1053848850）
 
