@@ -116,6 +116,8 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     private volatile boolean webRebuilding;
     /** 上次看到的 MagpieApi 自愈时间戳：变了就重载 WebView。 */
     private long lastSeenHealAt;
+    /** 已为「登录页」自动重载过几次；最多两次，避免死循环。 */
+    private int signInRetries;
     /** Activity 不可见后，按设置延迟释放 WebView；不碰 GatewayService。 */
     private boolean appInBackground;
     private boolean webReleased;
@@ -476,6 +478,89 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
+
+    /**
+     * 认出 magpie 的 Sign in 页并自愈。
+     *
+     * <p>为什么要这一步：magpie 在部分内核上不采纳 {@code MAGPIE_WEB_KEY}，自己另生成
+     * 一个 key。界面这边如果先用旧 key 把页面加载了，就会落到登录页；而 key 对齐之后
+     * 没有任何东西叫 WebView 重载 —— 用户不切后台就永远停在登录框。
+     *
+     * <p>识别依据（实测）：正常页 {@code body.class} 含 {@code web}
+     * （{@code window web masked}）；登录页的 body 没有 class，且有
+     * {@code input[type=password]}、正文含 "Sign in"。
+     *
+     * <p>页面是 JS 渲染的，{@code onPageFinished} 时可能还没画完，所以隔几个时间点
+     * 各查一次（0 / 400 / 1200 / 2400ms），任一次命中就处理。
+     */
+    private void detectSignInPage(final WebView view) {
+        if (view == null) {
+            return;
+        }
+        for (long delay : new long[]{0L, 400L, 1200L, 2400L}) {
+            ui.postDelayed(() -> {
+                if (view != web || appInBackground) {
+                    return;
+                }
+                try {
+                    view.evaluateJavascript(
+                            "(function(){try{"
+                                    + "var b=document.body;if(!b)return 'no';"
+                                    + "var cls=(b.className||'')+'';"
+                                    + "if(cls.indexOf('web')>=0)return 'ok';"
+                                    + "var p=document.querySelector('input[type=password]');"
+                                    + "var t=(b.innerText||'').slice(0,400);"
+                                    + "if(p||t.indexOf('Sign in')>=0)return 'signin';"
+                                    + "return 'unknown';"
+                                    + "}catch(e){return 'err';}})()",
+                            value -> {
+                                if (value == null) {
+                                    return;
+                                }
+                                if (value.contains("signin")) {
+                                    recoverFromSignIn();
+                                } else if (value.contains("ok")) {
+                                    // 正常页：把重载计数清掉，下次真出问题还能自愈
+                                    signInRetries = 0;
+                                }
+                            });
+                } catch (Throwable ignored) {
+                }
+            }, delay);
+        }
+    }
+
+    /**
+     * 确认落在登录页：先把 key 从日志对齐，再用新 key 重载；最多两次。
+     *
+     * <p>不直接改 URL 里的 k：{@link #loadPage()} 会按当前 Prefs 里的 key 重新拼地址，
+     * 所以对齐后 reload 就够了。
+     */
+    private void recoverFromSignIn() {
+        if (signInRetries >= 2) {
+            Log.i(TAG, "登录页自愈已尝试两次，不再重载");
+            return;
+        }
+        signInRetries++;
+        boolean changed = false;
+        try {
+            changed = GatewayService.resyncKeyFromLog(this);
+        } catch (Throwable ignored) {
+        }
+        Log.i(TAG, "识别到登录页，从日志对齐 key：" + (changed ? "有变化" : "无变化")
+                + "，第 " + signInRetries + " 次重载");
+        if (!changed && signInRetries >= 2) {
+            return;   // key 本来一致、重载也没用，别再刷
+        }
+        ui.postDelayed(() -> {
+            try {
+                if (web != null) {
+                    loadPage();
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 300);
+    }
 
     @Override
     protected void onResume() {
@@ -838,6 +923,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
                     }
                     hideOverlay();
                     jumpToRequestedView();
+                    // magpie 有时不采纳我们给的 key、自己另生成一个；页面若用旧 key
+                    // 加载就会落到登录页，而 key 对齐后没有任何东西叫 WebView 重载。
+                    // 这里按内容识别登录页并自愈（最多两次）。
+                    detectSignInPage(view);
                     if (!GatewayService.isAlive()) {
                         confirmGatewayDown();
                     } else {

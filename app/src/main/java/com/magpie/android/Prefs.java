@@ -53,6 +53,8 @@ public final class Prefs {
     /** 壳更新：上次检查时看到的新版本号。 */
     public static final String SHELL_KNOWN_LATEST = "shell_known_latest";
     /** 上一次弹过更新提醒的版本号，用来「同一个版本别反复烦人」。 */
+    /** 上次清扫旧内核时的指纹（版本号 + 内核二进制大小/mtime）。 */
+    public static final String LAST_SWEEP_KEY = "last_sweep_key";
     public static final String SHELL_PROMPTED_VERSION = "shell_prompted_version";
     /** 上次弹更新提醒的时间。 */
     public static final String SHELL_PROMPTED_AT = "shell_prompted_at";
@@ -342,6 +344,14 @@ public final class Prefs {
 
     public static String shellKnownLatest(Context ctx) {
         return sp(ctx).getString(SHELL_KNOWN_LATEST, "");
+    }
+
+    public static String lastSweepKey(Context ctx) {
+        return sp(ctx).getString(LAST_SWEEP_KEY, "");
+    }
+
+    public static void setLastSweepKey(Context ctx, String key) {
+        sp(ctx).edit().putString(LAST_SWEEP_KEY, key == null ? "" : key).apply();
     }
 
     public static String shellPromptedVersion(Context ctx) {

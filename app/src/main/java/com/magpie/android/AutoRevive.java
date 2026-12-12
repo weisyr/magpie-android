@@ -83,9 +83,24 @@ final class AutoRevive {
         return false;
     }
 
+    /**
+     * 拉起网关。分两种：
+     *
+     * <ul>
+     *   <li>内核进程还活着却不响应（被冻过 / 卡死）→ 发 {@code ACTION_RESTART}。
+     *       只发普通启动意图的话，{@code boot()} 探到端口还开着就会走「已在运行、
+     *       跳过重复启动」，恢复动作白做。</li>
+     *   <li>内核进程已经没了 → 普通启动，会走一遍清扫 + 启动。</li>
+     * </ul>
+     */
     private static void startGateway(Context ctx) {
         try {
             Intent i = new Intent(ctx, GatewayService.class);
+            if (GatewayService.isAlive()) {
+                // 进程还在却不响应：多半被冻住过或卡死了，重启比重新拉起干净
+                i.setAction(GatewayService.ACTION_RESTART);
+                GatewayService.appendLog("[自动恢复] 内核还活着但不响应，改为重启内核");
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i);
             } else {
