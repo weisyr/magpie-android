@@ -153,15 +153,10 @@ mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$OUT_DIR"
 
 # AGP 8 不允许 AndroidManifest 里写 package（用 namespace），但 aapt2 要；
 # 构建时复制一份补上，源文件保持干净。
-if [ "${BUNDLE_BUN:-0}" = "1" ]; then
-    # 内置 bun 需要 extractNativeLibs=true，安装时系统才会把 .so 解到 nativeLibraryDir
-    sed "s|<manifest |<manifest package=\"$APP_ID\" |" app/src/main/AndroidManifest.xml \
-        | sed 's|<application|<application android:extractNativeLibs="true"|' \
-        > "$BUILD/AndroidManifest.xml"
-else
-    sed "s|<manifest |<manifest package=\"$APP_ID\" |" \
-        app/src/main/AndroidManifest.xml > "$BUILD/AndroidManifest.xml"
-fi
+# extractNativeLibs="true" 已经在源 manifest 里了（内置版的 bun 靠它解到
+# nativeLibraryDir），这里不要再 sed 插一次，否则属性重复、XML 直接非法。
+sed "s|<manifest |<manifest package=\"$APP_ID\" |" \
+    app/src/main/AndroidManifest.xml > "$BUILD/AndroidManifest.xml"
 
 echo "→ aapt2 compile"
 "$AAPT2" compile --dir app/src/main/res -o "$BUILD/res.zip"
