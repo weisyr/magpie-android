@@ -12,7 +12,6 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -98,6 +97,11 @@ public final class MenuSheet {
     private static java.lang.ref.WeakReference<Dialog> sMenu;
     private static java.lang.ref.WeakReference<Activity> sMenuOwner;
     private static Host sHost;
+    /** 顶部控制台圆形里的箭头字形（↗），用来做开合时绕圆心旋转的动画。 */
+    private static TextView sArrowText;
+    /** 关闭状态下箭头相对展开态旋转的角度：把 ↗ 转到正下方 ↓。 */
+    private static final float ARROW_CLOSED_ROTATION = 135f;
+
     private static Ui sUi;
     private static BuiltMenu sBuilt;
     /** 「隐藏最近任务」那只开关：菜单是单例，复开时靠它把开关拨回 Prefs 的值。 */
@@ -155,6 +159,10 @@ public final class MenuSheet {
         ui.refresh();
         int sheetBg = ui.pageBg();
         b.bg.setColor(sheetBg);
+        // 弧形遮罩和内容裁剪底也是用页面底色画的，换肤后必须一起换色，
+        // 否则顶部会残留一条旧主题颜色的弧带（用户报的「弧形遮罩跟随主题异常」）。
+        b.maskBg.setColor(sheetBg);
+        b.clipBg.setColor(sheetBg);
         // 顶部渐变遮罩也要跟着换肤：从「新底色 → 全透明」，否则切深色主题后
         // 标题下面还是一条浅色的渐变带（截图里圈出来的那块）。
         b.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
@@ -230,6 +238,15 @@ public final class MenuSheet {
         BuiltMenu built = buildMenu(act, ui, host, false);
         registerMenu(built.dialog, act, built);
         built.dialog.show();
+        // 点 ⋮ 打开时面板不做位移（translationY 一直是 0），没有拖拽进度可跟，
+        // 这里单独跑一次「↓ → ↗」的逆时针旋转，时长和窗口入场接近。
+        if (sArrowText != null) {
+            sArrowText.setRotation(ARROW_CLOSED_ROTATION);
+            sArrowText.animate().rotation(0f)
+                    .setDuration(340)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(2f))
+                    .start();
+        }
         return built.dialog;
     }
 
@@ -243,10 +260,15 @@ public final class MenuSheet {
         final Group[] groups;
         final GradientDrawable bg;
         final View handle;
+        /** 顶部弧形遮罩的底色（随主题重铺，否则换肤后留一条旧色的弧带）。 */
+        final GradientDrawable maskBg;
+        /** 滚动内容区裁剪底色（同上）。 */
+        final GradientDrawable clipBg;
 
         BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag,
                   LinearLayout list, String[][] titles, Group[] groups,
-                  GradientDrawable bg, View handle) {
+                  GradientDrawable bg, View handle,
+                  GradientDrawable maskBg, GradientDrawable clipBg) {
             this.dialog = dialog;
             this.root = root;
             this.drag = drag;
@@ -255,6 +277,8 @@ public final class MenuSheet {
             this.groups = groups;
             this.bg = bg;
             this.handle = handle;
+            this.maskBg = maskBg;
+            this.clipBg = clipBg;
         }
     }
 
@@ -302,6 +326,9 @@ public final class MenuSheet {
         registerMenu(built.dialog, act, built);
         int h = SheetPanel.sheetHeightPx(act);
         built.root.setTranslationY(h);
+        if (sArrowText != null) {
+            sArrowText.setRotation(ARROW_CLOSED_ROTATION);
+        }
         built.dialog.show();
         try {
             Window w = built.dialog.getWindow();
@@ -337,15 +364,15 @@ public final class MenuSheet {
                 {"复制网页登录链接", "用浏览器打开", "更多设置", "关于", "新手引导"},
         };
 
-        // 新分组：2（顶部双卡：控制台 + 重启网关）+ 3 + 3 + 6 + 6 + 3 + 3 + 1 = 27 项，一个不少。
+        // 新分组：1（顶部控制台大字入口）+ 3 + 3 + 6 + 6 + 3 + 4 + 1 = 27 项，一个不少。
         // 组内顺序按使用频率排：常用在前，一次性的（CLI）收到「高级」里。
         final Group[] groups = {
-                new Group("外观与体验", R.drawable.ic_image, Pastel.VIOLET, new Item[]{
+                new Group("外观设置", R.drawable.ic_image, Pastel.VIOLET, new Item[]{
                         new Item(0, 1, R.drawable.ic_image, "五套观感", false),
                         new Item(0, 4, R.drawable.ic_sliders_horizontal),
                         new Item(1, 7, R.drawable.ic_layout_dashboard)}),
                 new Group("后台保活", R.drawable.ic_server, Pastel.SKY, new Item[]{
-                        // 「重启网关」只在顶部右侧那张卡里，组里不再重复
+                        // 「重启网关」已移到「系统」组，顶部和本组都不再放它。
                         // 「查看日志」「固定网关访问密钥」已移到「诊断与连接」
                         new Item(1, 1, R.drawable.ic_aperture),
                         new Item(1, 2, R.drawable.ic_flask_conical, "实验", true),
@@ -369,6 +396,9 @@ public final class MenuSheet {
                         new Item(3, 1, R.drawable.ic_arrow_down_to_line),
                         new Item(3, 2, R.drawable.ic_settings_2)}),
                 new Group("系统", R.drawable.ic_settings, Pastel.TEAL, new Item[]{
+                        // 「重启网关」从顶部搬到本组首位；旧下标 (1, 0) 不变，
+                        // 全菜单只保留这一处入口。
+                        new Item(1, 0, R.drawable.ic_rotate_cw),
                         new Item(4, 2, R.drawable.ic_settings),
                         new Item(4, 3, R.drawable.ic_info),
                         new Item(4, 4, R.drawable.ic_hand_heart)}),
@@ -467,37 +497,40 @@ public final class MenuSheet {
         }
         // 下滑关闭（和所有抽屉同一套）：抓手条直接拖；
         // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
-        SheetPanel.SwipeDrag drag =
+        final SheetPanel.SwipeDrag drag =
                 SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap);
-        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, handle);
+        // 箭头随抽屉位置绕圆心旋转：抽屉完全展开时指向当前方向（↗），
+        // 滑出屏下时转到正下方（↓）。上滑开、下滑关、回弹都走同一条位置公式，
+        // 所以开合都是跟手的，不是凭空转的。
+        drag.setProgress((dyS, frac) -> {
+            if (sArrowText != null) {
+                sArrowText.setRotation(ARROW_CLOSED_ROTATION * frac);
+            }
+        });
+        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, handle,
+                maskBg, clipBg);
     }
 
     /**
-     * 把菜单的行（顶部双卡 + 7 个折叠分组）铺进 {@code list}。抽出来是为了
+     * 把菜单的行（顶部控制台大字入口 + 7 个折叠分组）铺进 {@code list}。抽出来是为了
      * 主题/字号改了以后能在同一扇弹窗里原地重铺一遍，不重建窗口、不动层级。
      */
     private static void renderMenuRows(final Activity act, final Ui ui, final Host host,
                                        final Dialog dialog, final LinearLayout list,
                                        final String[][] titles, final Group[] groups) {
-        // 顶部双卡：控制台（旧下标 (0, 0)）+ 重启网关（旧下标 (1, 0)），
-        // 一行两张等宽卡，左右边和下面分组卡对齐（同一 list 宽度）。
-        // 控制台是独立 Activity，宿主返回 true：菜单留着，从网页回来直接回到菜单；
-        // 重启网关是即时动作，宿主返回 false，菜单按老样子关掉。
-        View topRow = topCardsRow(act, ui,
-                () -> {
-                    if (!host.onMenuAction(0, 0, titles[0][0])) {
-                        dialog.dismiss();
-                    }
-                },
-                () -> {
-                    if (!host.onMenuAction(1, 0, titles[1][0])) {
-                        dialog.dismiss();
-                    }
-                });
-        list.addView(topRow);
-        LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) topRow.getLayoutParams();
+        // 顶部控制台入口（旧下标 (0, 0)）：大字排版、无卡片底，整块可点，
+        // 左右边和下面分组卡对齐（同一 list 宽度）。控制台是独立 Activity，
+        // 宿主返回 true：菜单留着，从网页回来直接回到菜单。
+        // 「重启网关」已移到「系统」组首位，顶部不再放它。
+        View top = consoleHeader(act, ui, () -> {
+            if (!host.onMenuAction(0, 0, titles[0][0])) {
+                dialog.dismiss();
+            }
+        });
+        list.addView(top);
+        LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) top.getLayoutParams();
         topLp.topMargin = ui.dp(14);
-        topLp.bottomMargin = ui.dp(14);
+        topLp.bottomMargin = ui.dp(12);
 
         // 折叠分组：默认全收起，一次只开一组。
         final LinearLayout[] bodies = new LinearLayout[groups.length];
@@ -634,109 +667,114 @@ public final class MenuSheet {
     }
 
     /**
-     * 顶部双卡行：控制台（左，渐变主卡）+ 重启网关（右，白卡），等宽、等高，
-     * 中间 10dp 间距。整行 MATCH_PARENT，和下面分组卡同一宽度，左右边对齐。
-     * 两张卡都是居中排版：图标块在上、标题居中、副标题居中，不带箭头。
+     * 顶部控制台入口：大字排版、无卡片底。眉题 → 大标题 → 状态副标题，
+     * 右侧一颗圆形箭头按钮；整块都是同一个点击目标，左右边和分组卡对齐。
+     * 状态只读 {@link GatewayService} 的真实静态状态，不编造。
      */
-    private static View topCardsRow(Activity act, Ui ui,
-                                    Runnable consoleAction, Runnable restartAction) {
+    private static View consoleHeader(Activity act, Ui ui, Runnable action) {
+        LinearLayout header = ui.column();
+        header.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 透明底 + 涟漪：没有卡片外观，但点按反馈和菜单行同一套。
+        ui.clickable(header, ui.round(0x00000000, 18));
+        header.setContentDescription("控制台，Magpie核心后台");
+        header.setOnClickListener(v -> action.run());
+
         LinearLayout row = ui.row();
-        row.setGravity(Gravity.TOP);
-        row.setLayoutParams(new LinearLayout.LayoutParams(
+        row.setGravity(Gravity.BOTTOM);
+        header.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 左卡：控制台。渐变走 PRIMARY → TERTIARY 令牌（原主卡的渐变），
-        // 深色/五套观感都跟得上。
-        int onPrimary = ui.col(M3.ON_PRIMARY);
-        GradientDrawable grad = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{ui.col(M3.PRIMARY), ui.col(M3.TERTIARY)});
-        grad.setCornerRadius(ui.dp(18));
-        LinearLayout console = topCard(act, ui, grad,
-                topIconTile(act, ui,
-                        (onPrimary & 0x00FFFFFF) | 0x38000000,
-                        R.drawable.ic_monitor_cog, onPrimary),
-                "控制台", onPrimary,
-                "Magpie核心后台", (onPrimary & 0x00FFFFFF) | 0xD9000000,
-                consoleAction);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        clp.rightMargin = ui.dp(10);
-        row.addView(console, clp);
+        LinearLayout text = ui.column();
+        row.addView(text, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 右卡：重启网关。底走 ui.card(18)（和分组卡同一套：浅色近白、深色
-        // 高一档容器色 + 发丝边），图标块是柔和的粉红底。
-        // 副标题是网关的真实状态（GatewayService 的静态状态），不编造。
-        String state = GatewayService.isReady() ? "网关运行中"
-                : (GatewayService.isAlive() || GatewayService.isStarting()) ? "网关启动中"
-                : "网关未运行";
-        LinearLayout restart = topCard(act, ui, ui.card(18),
-                topIconTile(act, ui,
-                        Pastel.fill(act, Pastel.ROSE, 0x42),
-                        R.drawable.ic_rotate_cw, 0),
-                "重启网关", ui.col(M3.ON_SURFACE),
-                state, ui.col(M3.ON_SURFACE_VARIANT),
-                restartAction);
-        // 粉彩图标块的符号色走 Pastel 的前景滤镜（和组头图标同一套分色）。
-        ImageView restartIcon = (ImageView) ((FrameLayout) restart.getChildAt(0)).getChildAt(0);
-        restartIcon.setColorFilter(Pastel.fgFilter(act, Pastel.ROSE));
-        row.addView(restart, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        return row;
+        TextView eyebrow = ui.textColor("MAGPIE", 11, Pastel.fg(act, Pastel.VIOLET), true);
+        eyebrow.setSingleLine(true);
+        // Android 的 letterSpacing 单位是 em：2.5sp 字距 / 11sp 字号 ≈ 0.23em。
+        eyebrow.setLetterSpacing(0.23f);
+        text.addView(eyebrow);
+
+        TextView title = ui.text("控制台", 27, M3.ON_SURFACE, true);
+        title.setSingleLine(true);
+        title.setTypeface(android.graphics.Typeface.create(
+                "sans-serif-black", android.graphics.Typeface.BOLD));
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = ui.dp(4);
+        text.addView(title, titleLp);
+
+        boolean ready = GatewayService.isReady();
+        boolean starting = !ready
+                && (GatewayService.isAlive() || GatewayService.isStarting());
+        String state = ready ? "网关运行中" : starting ? "网关启动中" : "网关未运行";
+        int stateColor = ui.col(ready ? M3.TERTIARY
+                : starting ? M3.QUOTA_WARN : M3.ERROR);
+
+        LinearLayout subtitle = ui.row();
+        subtitle.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleLp.topMargin = ui.dp(5);
+        text.addView(subtitle, subtitleLp);
+        subtitle.addView(statusDot(act, ui, stateColor),
+                new LinearLayout.LayoutParams(ui.dp(13), ui.dp(13)));
+        TextView subtitleText = ui.text(state + " · Magpie核心后台", 12.5f,
+                M3.ON_SURFACE_VARIANT, false);
+        subtitleText.setSingleLine(true);
+        LinearLayout.LayoutParams subtitleTextLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleTextLp.leftMargin = ui.dp(5);
+        subtitle.addView(subtitleText, subtitleTextLp);
+
+        // 圆形箭头按钮：底走 ON_SURFACE、箭头走 SURFACE，深色主题自动反转，
+        // 不写死黑白。它只是整块入口的视觉锚点，不单独接点击。
+        FrameLayout arrow = new FrameLayout(act);
+        GradientDrawable arrowBg = new GradientDrawable();
+        arrowBg.setShape(GradientDrawable.OVAL);
+        arrowBg.setColor(ui.col(M3.ON_SURFACE));
+        arrow.setBackground(arrowBg);
+        final TextView arrowText = ui.textColor("↗", 16, ui.col(M3.SURFACE), true);
+        arrowText.setGravity(Gravity.CENTER);
+        arrowText.setIncludeFontPadding(false);
+        sArrowText = arrowText;
+        FrameLayout.LayoutParams arrowTextLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        arrowTextLp.gravity = Gravity.CENTER;
+        arrow.addView(arrowText, arrowTextLp);
+        // 这颗圆形箭头按钮整体 50% 不透明度（用户要求）。
+        arrow.setAlpha(0.5f);
+        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(ui.dp(37), ui.dp(37));
+        arrowLp.leftMargin = ui.dp(14);
+        arrowLp.gravity = Gravity.BOTTOM;
+        row.addView(arrow, arrowLp);
+
+        View divider = new View(act);
+        divider.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        dividerLp.topMargin = ui.dp(14);
+        header.addView(divider, dividerLp);
+        return header;
     }
 
-    /** 顶部卡的图标块：42dp 圆角方块 + 居中的 22dp 符号。tint 为 0 = 不上色。 */
-    private static View topIconTile(Activity act, Ui ui, int tileColor, int iconRes, int tint) {
-        FrameLayout tile = new FrameLayout(act);
-        tile.setBackground(ui.round(tileColor, 14));
-        ImageView iv = new ImageView(act);
-        iv.setImageResource(iconRes);
-        if (tint != 0) {
-            iv.setColorFilter(tint);
-        }
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int s = ui.dp(22);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(s, s);
-        lp.gravity = Gravity.CENTER;
-        tile.addView(iv, lp);
-        tile.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
-        return tile;
-    }
+    /** 状态点：13dp 柔和光晕 + 居中的 7dp 实心圆点。 */
+    private static View statusDot(Activity act, Ui ui, int color) {
+        FrameLayout dot = new FrameLayout(act);
+        GradientDrawable halo = new GradientDrawable();
+        halo.setShape(GradientDrawable.OVAL);
+        halo.setColor((color & 0x00FFFFFF) | 0x2E000000);
+        dot.setBackground(halo);
 
-    /**
-     * 一张顶部卡：居中排版，图标块 → 标题（17sp 粗体）→ 副标题（12sp），
-     * 上 16dp / 下 14dp 内边距，高度由内容决定（比原整宽主卡矮一截）。
-     */
-    private static LinearLayout topCard(Activity act, Ui ui, GradientDrawable bg, View iconTile,
-                                        String title, int titleColor,
-                                        String subtitle, int subtitleColor,
-                                        Runnable action) {
-        LinearLayout card = ui.column();
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        ui.clickable(card, bg);
-        applyElevation(card, ui);
-        card.setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(14));
-
-        card.addView(iconTile);
-
-        TextView t = ui.textColor(title, 17, titleColor, true);
-        t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = ui.dp(7);
-        card.addView(t, tlp);
-
-        TextView st = ui.textColor(subtitle, 12, subtitleColor, false);
-        st.setGravity(Gravity.CENTER);
-        st.setSingleLine(true);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = ui.dp(3);
-        card.addView(st, slp);
-
-        card.setOnClickListener(v -> action.run());
-        return card;
+        View core = new View(act);
+        GradientDrawable coreBg = new GradientDrawable();
+        coreBg.setShape(GradientDrawable.OVAL);
+        coreBg.setColor(color);
+        core.setBackground(coreBg);
+        FrameLayout.LayoutParams coreLp = new FrameLayout.LayoutParams(ui.dp(7), ui.dp(7));
+        coreLp.gravity = Gravity.CENTER;
+        dot.addView(core, coreLp);
+        return dot;
     }
 
     /**

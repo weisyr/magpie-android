@@ -465,6 +465,17 @@ final class SheetPanel {
 
     /** 下滑关闭的手势状态机：抓手区、内容区、上滑开菜单共用同一份。 */
     static final class SwipeDrag {
+
+        /** 面板位置回调：{@code fraction} 0=完全展开，1=完全滑出屏下。 */
+        interface Progress {
+            void onProgress(float dy, float fraction);
+        }
+
+        private Progress progress;
+
+        void setProgress(Progress p) {
+            this.progress = p;
+        }
         /** 松手即关的距离阈值：面板高度的 25%。 */
         private static final float DISMISS_FRACTION = 0.25f;
         /** 松手即关的速度阈值：向下 1400px/s（上滑开菜单是反向的 -1400）。 */
@@ -635,7 +646,11 @@ final class SheetPanel {
                 return;
             }
             sheet.setTranslationY(dy);
-            setDim(1f - clamp(dy / sheetHeight(), 0f, 1f));
+            float frac = clamp(dy / sheetHeight(), 0f, 1f);
+            setDim(1f - frac);
+            if (progress != null) {
+                progress.onProgress(dy, frac);
+            }
         }
 
         /**
@@ -664,7 +679,11 @@ final class SheetPanel {
                 sheet.setTranslationY(cur);
                 // 遮罩淡度直接由当前位置算，和拖动时同一条公式：
                 // 滑出时淡到 0，回弹时从松手那刻的淡度平滑回到满。
-                setDim(1f - clamp(cur / height, 0f, 1f));
+                float frac = clamp(cur / height, 0f, 1f);
+                setDim(1f - frac);
+                if (progress != null) {
+                    progress.onProgress(cur, frac);
+                }
             });
             settleAnim.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override
