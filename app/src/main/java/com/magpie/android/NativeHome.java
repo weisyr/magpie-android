@@ -1283,6 +1283,14 @@ public class NativeHome extends Activity {
         }
 
         NativePage p = currentPage();
+        // 切到「概览/账号」这类额度页时，也让内核真的重读一次（45s 内不重复，
+        // 避免在两页之间来回滑时反复问供应商）。其它页的数据是实时算的，不需要。
+        if (gatewayReady && refresh
+                && (p instanceof NativePageOverview || p instanceof NativePageAccounts)
+                && System.currentTimeMillis() - NativePage.sLastQuotaAskAt > 45_000L) {
+            p.askQuotaNext = true;
+            NativePage.sLastQuotaAskAt = System.currentTimeMillis();
+        }
         p.onAttach();
         bindTabBarAutoHide(p);
         // 顶部共享条：

@@ -40,6 +40,9 @@ abstract class NativePage {
      * 免得每 40 秒就把所有供应商问一遍。
      */
     protected boolean askQuotaNext;
+
+    /** 全 App 共享：上一次真正带 asked=1 问供应商的时间，避免切页签时反复问。 */
+    protected static long sLastQuotaAskAt;
     long lastLoadAt;
 
     /** 页面上现在挂的是「网关正在启动」而不是内容，刷 spinner 没意义。 */
@@ -427,6 +430,7 @@ abstract class NativePage {
     /** 回前台/从网页返回时强刷：正在加载就记下，加载完(done)立刻再刷一次。 */
     void forceRefreshOnReturn() {
         askQuotaNext = true;
+        sLastQuotaAskAt = System.currentTimeMillis();
         if (loading || inFlight) {
             pendingForceRefresh = true;
             return;
