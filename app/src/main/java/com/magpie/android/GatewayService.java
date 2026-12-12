@@ -286,13 +286,17 @@ public class GatewayService extends Service {
         }
     }
 
-    /** Stops magpie and starts it again in one go. */
+    /**
+     * Stops magpie and starts it again in one go.
+     *
+     * <p>这里**不要**先 {@code process.destroy()} 再发 ACTION_RESTART：destroy 是
+     * 异步的，旧进程的 watch 线程会先看到退出码 143，而这时实例 restart() 还没
+     * 来得及把 {@code stopping} 置 true，watch 就走「异常退出自动恢复」再 boot
+     * 一次，和 restart 线程的 boot 抢端口。杀进程统一交给实例 restart()：
+     * 它先置 stopping、再 killProcess 等真退出、等端口释放、最后 boot。
+     * process 引用不在手里（孤儿内核）的情况也在那里兜底清理。
+     */
     public static void restart(Context ctx) {
-        synchronized (LOCK) {
-            if (process != null && process.isAlive()) {
-                process.destroy();
-            }
-        }
         Intent i = new Intent(ctx, GatewayService.class);
         i.setAction(ACTION_RESTART);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -303,30 +307,37 @@ public class GatewayService extends Service {
     }
 
     private void boot() {
+        boot(false);
+    }
+
+    /**
+     * @param forceRestart 用户明确点了重启：端口上就算还有一个「我们的」网关在
+     *                     应答，也不能走「跳过重复启动」——那正是重启没真生效的
+     *                     路径（孤儿旧内核还在监听）。先清掉残留、等端口释放，
+     *                     再照常 exec 新进程。
+     */
+    private void boot(boolean forceRestart) {
         try {
             // 后台线程里先探端口：服务被系统重建但旧内核还在监听时，跳过重复启动并把通知端正
             // （这是「不在主线程 portOpen」的替代，见 #41）。
             if (portOpen(Prefs.browserHost(this), webPort(this))) {
                 // 端口开着≠是我们的网关：用我们的 key 打一次 /api/state 才能确认
                 if (gatewayIsOurs(this, webPort(this))) {
-                    synchronized (LOCK) {
-                        ready = true;
-                        starting = false;
+                    if (!forceRestart) {
+                        synchronized (LOCK) {
+                            ready = true;
+                            starting = false;
+                        }
+                        postState(this, ST_RUNNING);
+                        portConflict = 0;
+                        portConflictOwner = "";
+                        appendLog("网关已在运行（确认是我们的），跳过重复启动");
+                        TimezoneFix.ensureAsync(this);
+                        return;
                     }
-                    postState(this, ST_RUNNING);
-                    portConflict = 0;
-                    portConflictOwner = "";
-                    appendLog("网关已在运行（确认是我们的），跳过重复启动");
-                    TimezoneFix.ensureAsync(this);
-                    return;
-                }
-                // 端口开着但不是我们的 key —— 区分是我们自己的残留还是别的 App
-                int ownerUid = listeningUid(webPort(this));
-                if (ownerUid == android.os.Process.myUid()) {
-                    // 我们自己的残留（升级前旧进程/旧 key）→ 自动清理，用户无感
-                    appendLog("端口 " + webPort(this) + " 被上次残留的 magpie 进程占用，自动清理");
+                    appendLog("重启：端口上还有旧网关在应答，清理残留后重新启动");
                     int n = killStaleMagpie(this);
-                    appendLog("已清理 " + n + " 个残留进程，等待端口释放");
+                    appendLog("重启：已清理 " + n + " 个残留 magpie 进程，等待端口释放");
                     for (int i = 0; i < 20 && portBusy(webPort(this)); i++) {
                         try {
                             Thread.sleep(150);
@@ -337,13 +348,40 @@ public class GatewayService extends Service {
                     }
                     portConflict = portBusy(webPort(this)) ? webPort(this) : 0;
                     portConflictOwner = "";
+                }
+                // 端口开着但不是我们的 key —— 区分是我们自己的残留还是别的 App。
+                // 注意：forceRestart 刚清完残留时端口可能已经空出来了，这时不能再做
+                // 归属分析——listeningUid 查不到会返回 -1，走到下面 else 就会把
+                // 「已释放」误报成「被未知应用占用」并竖起冲突横幅。
+                if (!portBusy(webPort(this))) {
+                    portConflict = 0;
+                    portConflictOwner = "";
+                    appendLog("残留已清理，端口已释放");
                 } else {
-                    // 别人的 App 占着 → 杀不掉，但告诉用户是谁
-                    portConflict = webPort(this);
-                    portConflictOwner = appNameForUid(this, ownerUid);
-                    appendLog("端口 " + webPort(this) + " 被其他应用占用："
-                            + (portConflictOwner.isEmpty() ? "未知" : portConflictOwner)
-                            + "（uid=" + ownerUid + "）");
+                    int ownerUid = listeningUid(webPort(this));
+                    if (ownerUid == android.os.Process.myUid()) {
+                        // 我们自己的残留（升级前旧进程/旧 key）→ 自动清理，用户无感
+                        appendLog("端口 " + webPort(this) + " 被上次残留的 magpie 进程占用，自动清理");
+                        int n = killStaleMagpie(this);
+                        appendLog("已清理 " + n + " 个残留进程，等待端口释放");
+                        for (int i = 0; i < 20 && portBusy(webPort(this)); i++) {
+                            try {
+                                Thread.sleep(150);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                        }
+                        portConflict = portBusy(webPort(this)) ? webPort(this) : 0;
+                        portConflictOwner = "";
+                    } else {
+                        // 别人的 App 占着 → 杀不掉，但告诉用户是谁
+                        portConflict = webPort(this);
+                        portConflictOwner = appNameForUid(this, ownerUid);
+                        appendLog("端口 " + webPort(this) + " 被其他应用占用："
+                                + (portConflictOwner.isEmpty() ? "未知" : portConflictOwner)
+                                + "（uid=" + ownerUid + "）");
+                    }
                 }
             }
             // 内核解压是启动最关键的一步，先做；插件补丁只是锦上添花，
@@ -728,13 +766,26 @@ public class GatewayService extends Service {
             try {
                 stopping.set(true);
                 killProcess();
-                waitPortsFree();
+                if (!waitPortsFree()) {
+                    // killProcess 只杀 process 引用指着的那个进程。App 进程被
+                    // 系统杀掉/更新后服务重建时，旧内核会成孤儿继续监听，
+                    // process==null，killProcess 什么都没杀到——不清掉它，
+                    // boot() 就会走「网关已在运行，跳过重复启动」，点重启
+                    // 只剩 toast 和秒回的「运行中」，根本没真重启。
+                    int n = killStaleMagpie(this);
+                    appendLog("重启：旧端口仍被占用，已清理 " + n
+                            + " 个残留 magpie 进程，再等端口释放");
+                    if (!waitPortsFree()) {
+                        appendLog("重启：端口仍未释放，仍然尝试启动"
+                                + "（新进程可能 bind 失败，看后续日志）");
+                    }
+                }
                 retries.set(0);
                 synchronized (LOCK) {
                     starting = false;
                 }
                 stopping.set(false);
-                boot();
+                boot(true);
             } finally {
                 restarting = false;
             }
@@ -797,18 +848,19 @@ public class GatewayService extends Service {
         }
     }
 
-    /** 等旧进程把 3425/3430 放开，别让新进程 bind 失败。 */
-    private void waitPortsFree() {
+    /** 等旧进程把 3425/3430 放开，别让新进程 bind 失败。返回端口是否已释放。 */
+    private boolean waitPortsFree() {
         String host = Prefs.browserHost(this);
         int gw = gatewayPort(this);
         int web = webPort(this);
         for (int i = 0; i < 20; i++) {
             if (!portOpen(host, gw) && !portOpen(host, web)) {
-                return;
+                return true;
             }
             sleep(150);
         }
-        appendLog("旧进程的端口还没释放，仍然尝试启动");
+        appendLog("旧进程的端口还没释放");
+        return false;
     }
 
     @Override

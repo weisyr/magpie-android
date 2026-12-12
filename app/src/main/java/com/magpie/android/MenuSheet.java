@@ -160,7 +160,6 @@ public final class MenuSheet {
         b.scrimBg.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
         b.scrimBg.setColors(new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
         b.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
-        b.title.setTextColor(ui.col(M3.ON_SURFACE));
         b.list.removeAllViews();
         renderMenuRows(act, ui, host, b.dialog, b.list, b.titles, b.groups);
         b.root.requestLayout();
@@ -247,12 +246,11 @@ public final class MenuSheet {
         final GradientDrawable bg;
         final GradientDrawable scrimBg;
         final View handle;
-        final TextView title;
 
         BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag,
                   LinearLayout list, String[][] titles, Group[] groups,
                   GradientDrawable bg, GradientDrawable scrimBg,
-                  View handle, TextView title) {
+                  View handle) {
             this.dialog = dialog;
             this.root = root;
             this.drag = drag;
@@ -262,7 +260,6 @@ public final class MenuSheet {
             this.bg = bg;
             this.scrimBg = scrimBg;
             this.handle = handle;
-            this.title = title;
         }
     }
 
@@ -345,7 +342,7 @@ public final class MenuSheet {
                 {"复制网页登录链接", "用浏览器打开", "更多设置", "关于", "新手引导"},
         };
 
-        // 新分组：1（主卡）+ 3 + 6 + 6 + 4 + 3 + 3 + 1 = 27 项，一个不少。
+        // 新分组：2（顶部双卡：控制台 + 重启网关）+ 3 + 3 + 6 + 6 + 3 + 3 + 1 = 27 项，一个不少。
         // 组内顺序按使用频率排：常用在前，一次性的（CLI）收到「高级」里。
         final Group[] groups = {
                 new Group("外观与体验", R.drawable.ic_image, Pastel.VIOLET, new Item[]{
@@ -353,7 +350,7 @@ public final class MenuSheet {
                         new Item(0, 4, R.drawable.ic_sliders_horizontal),
                         new Item(1, 7, R.drawable.ic_layout_dashboard)}),
                 new Group("后台保活", R.drawable.ic_server, Pastel.SKY, new Item[]{
-                        // 「重启网关」只在标题行右侧那颗药丸里，组里不再重复
+                        // 「重启网关」只在顶部右侧那张卡里，组里不再重复
                         // 「查看日志」「固定网关访问密钥」已移到「诊断与连接」
                         new Item(1, 1, R.drawable.ic_aperture),
                         new Item(1, 2, R.drawable.ic_flask_conical, "实验", true),
@@ -412,25 +409,8 @@ public final class MenuSheet {
         handleWrap.setOnClickListener(v -> dialog.dismiss());
         root.addView(handleWrap);
 
-        // 标题行：「菜单」+ 右侧「重启网关」小药丸（旧下标 (1, 0)，走正常分发）。
-        LinearLayout titleRow = ui.row();
-        titleRow.setPadding(ui.dp(4), 0, ui.dp(4), 0);
-        TextView title = ui.text("菜单", 22, M3.ON_SURFACE, true);
-        titleRow.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView restart = ui.textColor("重启网关", 12.5f,
-                ui.col(M3.ON_PRIMARY_CONTAINER), true);
-        restart.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 12));
-        restart.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        restart.setClickable(true);
-        restart.setOnClickListener(v -> {
-            // 重启网关是即时动作，宿主返回 false，菜单按老样子关掉。
-            if (!host.onMenuAction(1, 0, titles[1][0])) {
-                dialog.dismiss();
-            }
-        });
-        titleRow.addView(restart);
-        root.addView(titleRow);
+        // 顶部不再有「菜单」标题行：控制台 + 重启网关两张等宽卡在列表最上面
+        // （见 renderMenuRows 的 topCardsRow），左右边和下面分组卡对齐。
 
         SheetPanel.DragScrollView scroll = new SheetPanel.DragScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
@@ -441,7 +421,7 @@ public final class MenuSheet {
 
         renderMenuRows(act, ui, host, dialog, list, titles, groups);
 
-        // 顶部渐变过渡遮罩：列表内容在标题下方柔和淡出，而不是被硬切一刀。
+        // 顶部渐变过渡遮罩：列表内容在抓手条下方柔和淡出，而不是被硬切一刀。
         // 高度 28dp —— 上版 56dp 太长、第一张卡离顶太远，这版取中间值。
         final int scrimH = ui.dp(28);
         int sheetBg = ui.pageBg();
@@ -479,31 +459,39 @@ public final class MenuSheet {
                 w.setWindowAnimations(0);
             }
         }
-        // 下滑关闭（和所有抽屉同一套）：抓手条、标题行直接拖；
+        // 下滑关闭（和所有抽屉同一套）：抓手条直接拖；
         // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
         SheetPanel.SwipeDrag drag =
-                SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
-        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, scrimBg, handle, title);
+                SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap);
+        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, scrimBg, handle);
     }
 
     /**
-     * 把菜单的行（主卡 + 7 个折叠分组）铺进 {@code list}。抽出来是为了
+     * 把菜单的行（顶部双卡 + 7 个折叠分组）铺进 {@code list}。抽出来是为了
      * 主题/字号改了以后能在同一扇弹窗里原地重铺一遍，不重建窗口、不动层级。
      */
     private static void renderMenuRows(final Activity act, final Ui ui, final Host host,
                                        final Dialog dialog, final LinearLayout list,
                                        final String[][] titles, final Group[] groups) {
-        // 主卡：打开控制后台（旧下标 (0, 0)）。渐变走主题令牌，不硬编码浅色。
-        // 控制后台是独立 Activity，宿主返回 true：菜单留着，从网页回来直接回到菜单。
-        list.addView(heroCard(act, ui, () -> {
-            if (!host.onMenuAction(0, 0, titles[0][0])) {
-                dialog.dismiss();
-            }
-        }));
-        LinearLayout.LayoutParams heroLp = (LinearLayout.LayoutParams)
-                list.getChildAt(list.getChildCount() - 1).getLayoutParams();
-        heroLp.topMargin = ui.dp(14);
-        heroLp.bottomMargin = ui.dp(14);
+        // 顶部双卡：控制台（旧下标 (0, 0)）+ 重启网关（旧下标 (1, 0)），
+        // 一行两张等宽卡，左右边和下面分组卡对齐（同一 list 宽度）。
+        // 控制台是独立 Activity，宿主返回 true：菜单留着，从网页回来直接回到菜单；
+        // 重启网关是即时动作，宿主返回 false，菜单按老样子关掉。
+        View topRow = topCardsRow(act, ui,
+                () -> {
+                    if (!host.onMenuAction(0, 0, titles[0][0])) {
+                        dialog.dismiss();
+                    }
+                },
+                () -> {
+                    if (!host.onMenuAction(1, 0, titles[1][0])) {
+                        dialog.dismiss();
+                    }
+                });
+        list.addView(topRow);
+        LinearLayout.LayoutParams topLp = (LinearLayout.LayoutParams) topRow.getLayoutParams();
+        topLp.topMargin = ui.dp(14);
+        topLp.bottomMargin = ui.dp(14);
 
         // 折叠分组：默认全收起，一次只开一组。
         final LinearLayout[] bodies = new LinearLayout[groups.length];
@@ -639,46 +627,110 @@ public final class MenuSheet {
 
     }
 
-    /** 主卡：打开控制后台。渐变走 PRIMARY → TERTIARY 令牌，深色/五套观感都跟得上。 */
-    private static View heroCard(Activity act, Ui ui, Runnable action) {
+    /**
+     * 顶部双卡行：控制台（左，渐变主卡）+ 重启网关（右，白卡），等宽、等高，
+     * 中间 10dp 间距。整行 MATCH_PARENT，和下面分组卡同一宽度，左右边对齐。
+     * 两张卡都是居中排版：图标块在上、标题居中、副标题居中，不带箭头。
+     */
+    private static View topCardsRow(Activity act, Ui ui,
+                                    Runnable consoleAction, Runnable restartAction) {
         LinearLayout row = ui.row();
-        GradientDrawable bg = new GradientDrawable(
+        row.setGravity(Gravity.TOP);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 左卡：控制台。渐变走 PRIMARY → TERTIARY 令牌（原主卡的渐变），
+        // 深色/五套观感都跟得上。
+        int onPrimary = ui.col(M3.ON_PRIMARY);
+        GradientDrawable grad = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{ui.col(M3.PRIMARY), ui.col(M3.TERTIARY)});
-        bg.setCornerRadius(ui.dp(20));
-        ui.clickable(row, bg);
-        applyElevation(row, ui);
-        // 上下各 18dp（原 14）：卡片整体高 8dp，之前偏扁
-        row.setPadding(ui.dp(14), ui.dp(18), ui.dp(14), ui.dp(18));
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row.setLayoutParams(rlp);
+        grad.setCornerRadius(ui.dp(18));
+        LinearLayout console = topCard(act, ui, grad,
+                topIconTile(act, ui,
+                        (onPrimary & 0x00FFFFFF) | 0x38000000,
+                        R.drawable.ic_monitor_cog, onPrimary),
+                "控制台", onPrimary,
+                "Magpie核心后台", (onPrimary & 0x00FFFFFF) | 0xD9000000,
+                consoleAction);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        clp.rightMargin = ui.dp(10);
+        row.addView(console, clp);
 
-        ImageView iv = new ImageView(act);
-        iv.setImageResource(R.drawable.ic_monitor_cog);
-        iv.setColorFilter(ui.col(M3.ON_PRIMARY));
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int s = ui.dp(20);
-        row.addView(iv, new LinearLayout.LayoutParams(s, s));
-
-        LinearLayout texts = ui.column();
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = ui.dp(12);
-        row.addView(texts, tlp);
-        int onPrimary = ui.col(M3.ON_PRIMARY);
-        TextView t = ui.textColor("打开控制后台", 16.5f, onPrimary, true);
-        t.setSingleLine(true);
-        texts.addView(t);
-        int subColor = (onPrimary & 0x00FFFFFF) | 0xDFFFFFFF;
-        TextView st = ui.textColor("插件 · 脱敏 · 同步备份都在网页里", 12.5f, subColor, false);
-        st.setSingleLine(true);
-        texts.addView(st);
-
-        TextView chev = ui.textColor("›", 20, onPrimary, false);
-        row.addView(chev);
-        row.setOnClickListener(v -> action.run());
+        // 右卡：重启网关。底走 ui.card(18)（和分组卡同一套：浅色近白、深色
+        // 高一档容器色 + 发丝边），图标块是柔和的粉红底。
+        // 副标题是网关的真实状态（GatewayService 的静态状态），不编造。
+        String state = GatewayService.isReady() ? "网关运行中"
+                : (GatewayService.isAlive() || GatewayService.isStarting()) ? "网关启动中"
+                : "网关未运行";
+        LinearLayout restart = topCard(act, ui, ui.card(18),
+                topIconTile(act, ui,
+                        Pastel.fill(act, Pastel.ROSE, 0x42),
+                        R.drawable.ic_rotate_cw, 0),
+                "重启网关", ui.col(M3.ON_SURFACE),
+                state, ui.col(M3.ON_SURFACE_VARIANT),
+                restartAction);
+        // 粉彩图标块的符号色走 Pastel 的前景滤镜（和组头图标同一套分色）。
+        ImageView restartIcon = (ImageView) ((FrameLayout) restart.getChildAt(0)).getChildAt(0);
+        restartIcon.setColorFilter(Pastel.fgFilter(act, Pastel.ROSE));
+        row.addView(restart, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
+    }
+
+    /** 顶部卡的图标块：42dp 圆角方块 + 居中的 22dp 符号。tint 为 0 = 不上色。 */
+    private static View topIconTile(Activity act, Ui ui, int tileColor, int iconRes, int tint) {
+        FrameLayout tile = new FrameLayout(act);
+        tile.setBackground(ui.round(tileColor, 14));
+        ImageView iv = new ImageView(act);
+        iv.setImageResource(iconRes);
+        if (tint != 0) {
+            iv.setColorFilter(tint);
+        }
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int s = ui.dp(22);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(s, s);
+        lp.gravity = Gravity.CENTER;
+        tile.addView(iv, lp);
+        tile.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
+        return tile;
+    }
+
+    /**
+     * 一张顶部卡：居中排版，图标块 → 标题（17sp 粗体）→ 副标题（12sp），
+     * 上 16dp / 下 14dp 内边距，高度由内容决定（比原整宽主卡矮一截）。
+     */
+    private static LinearLayout topCard(Activity act, Ui ui, GradientDrawable bg, View iconTile,
+                                        String title, int titleColor,
+                                        String subtitle, int subtitleColor,
+                                        Runnable action) {
+        LinearLayout card = ui.column();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        ui.clickable(card, bg);
+        applyElevation(card, ui);
+        card.setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(14));
+
+        card.addView(iconTile);
+
+        TextView t = ui.textColor(title, 17, titleColor, true);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = ui.dp(7);
+        card.addView(t, tlp);
+
+        TextView st = ui.textColor(subtitle, 12, subtitleColor, false);
+        st.setGravity(Gravity.CENTER);
+        st.setSingleLine(true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = ui.dp(3);
+        card.addView(st, slp);
+
+        card.setOnClickListener(v -> action.run());
+        return card;
     }
 
     /**
