@@ -26,6 +26,8 @@
          （比如往 MIUI 省电策略数据库写「无限制」），不需要 App 本身有 root。 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
+    <!-- 内置版把 bun 放在 lib/arm64-v8a/libmagpiebun.so；extractNativeLibs 必须为
+         true，壳才能从 nativeLibraryDir 找到它并设成 MAGPIE_BUN。没有 lib/ 的包无影响。 -->
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -36,6 +38,7 @@
         android:roundIcon="@drawable/ic_launcher_round"
         android:supportsRtl="true"
         android:largeHeap="true"
+        android:extractNativeLibs="true"
         android:theme="@style/Theme.Magpie">
 
         <!-- 主界面：原生绘制，直连 magpie 的 HTTP 接口，不再是 WebView。
