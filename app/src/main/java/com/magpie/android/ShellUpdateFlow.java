@@ -38,10 +38,10 @@ final class ShellUpdateFlow {
      *
      * <p>以前是 24 小时，而且**只要这次检查成功（哪怕没发现新版）就把时间戳刷新**，
      * 于是「今天查过一次、明天才发新版」这种最常见的情况会整整一天都不再查，
-     * 用户就一直看不到更新提醒。改成 3 小时：一天最多 8 次匿名请求，
-     * 对 GitHub 的限额（每小时 60 次）毫无压力，又能在发版后几小时内提醒到。
+     * 用户就一直看不到更新提醒。改成 1 小时：一天最多 24 次匿名请求，
+     * 对 GitHub 的限额（每小时 60 次）毫无压力，发版后一小时内就能提醒到。
      */
-    private static final long CHECK_INTERVAL_MS = 3L * 60 * 60 * 1000;
+    private static final long CHECK_INTERVAL_MS = 60L * 60 * 1000;
 
     /** 同一个版本提醒过一次后，多久内不再重复弹（用户点了「取消」就别一直烦）。 */
     private static final long PROMPT_INTERVAL_MS = 24L * 60 * 60 * 1000;
