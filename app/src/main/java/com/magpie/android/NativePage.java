@@ -34,6 +34,12 @@ abstract class NativePage {
     private boolean pendingForceRefresh = false;
     /** 后台真正在跑着的加载：onDetach 不清它，避免快速回挂时并发第二份 load。 */
     private volatile boolean inFlight;
+    /**
+     * 下一次 load() 拉额度时带上 {@code asked=1}（真正去问供应商）。
+     * 只在「用户打开/回到前台/手动下拉」这类动作里置位，后台轮询不置位，
+     * 免得每 40 秒就把所有供应商问一遍。
+     */
+    protected boolean askQuotaNext;
     long lastLoadAt;
 
     /** 页面上现在挂的是「网关正在启动」而不是内容，刷 spinner 没意义。 */
@@ -312,11 +318,16 @@ abstract class NativePage {
 
     void refresh(boolean force) {
         if (loading || inFlight) {
+            GatewayService.appendLog("[ui] refresh " + name() + " 跳过（忙 loading="
+                    + loading + " inFlight=" + inFlight + "）");
             return;
         }
         if (!force && System.currentTimeMillis() - lastLoadAt < 30000) {
+            GatewayService.appendLog("[ui] refresh " + name() + " 跳过（TTL "
+                    + (System.currentTimeMillis() - lastLoadAt) + "ms）");
             return;
         }
+        GatewayService.appendLog("[ui] refresh " + name() + " force=" + force);
         loading = true;
         inFlight = true;
         lastLoadAt = System.currentTimeMillis();
@@ -360,6 +371,7 @@ abstract class NativePage {
             layout.finishRefresh();
             return;
         }
+        askQuotaNext = true;
         if (System.currentTimeMillis() - lastLoadAt < 60_000) {
             // 只转一下动画表示收到了，不发请求
             headerSpinner(true);
@@ -414,6 +426,7 @@ abstract class NativePage {
 
     /** 回前台/从网页返回时强刷：正在加载就记下，加载完(done)立刻再刷一次。 */
     void forceRefreshOnReturn() {
+        askQuotaNext = true;
         if (loading || inFlight) {
             pendingForceRefresh = true;
             return;

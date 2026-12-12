@@ -243,7 +243,9 @@ final class NativePageAccounts extends NativePage {
         psThread.setDaemon(true);
         psThread.start();
 
-        MagpieApi.Result quota = MagpieApi.quotas(host, qTimeout);
+        boolean asked = askQuotaNext;
+        askQuotaNext = false;
+        MagpieApi.Result quota = MagpieApi.quotas(host, qTimeout, asked);
         try {
             psThread.join(psTimeout + 2500);
         } catch (InterruptedException ignored) {
@@ -254,7 +256,7 @@ final class NativePageAccounts extends NativePage {
             final String why1 = quota.why();
             AppTrace.add("ui", "accounts quotas 超时重试 " + why1);
             host.post(() -> setCacheHintText("缓存 · 更新较慢，仍在刷新…"));
-            MagpieApi.Result retry = MagpieApi.quotas(host, 20000);
+            MagpieApi.Result retry = MagpieApi.quotas(host, 20000, asked);
             if (retry.ok()) {
                 quota = retry;
                 AppTrace.add("ui", "accounts quotas 重试成功");
@@ -294,6 +296,20 @@ final class NativePageAccounts extends NativePage {
             }
         }
         JSONArray q = QuotaCache.merge(quota.array());
+        try {
+            StringBuilder kb = new StringBuilder();
+            int lim = Math.min(q.length(), 8);
+            for (int i = 0; i < lim; i++) {
+                JSONObject it = NativeData.at(q, i);
+                if (it == null) continue;
+                kb.append(NativeData.str(it, "provider", "?")).append('/')
+                  .append(NativeData.str(it, "user", "")).append(';');
+            }
+            GatewayService.appendLog("[ui] accounts 拉取 ok=" + quota.ok()
+                    + " reading=" + quota.reading + " provOk=" + prov.ok()
+                    + " 合并后卡片=" + q.length() + " [" + kb + "]");
+        } catch (Throwable ignored) {
+        }
         // 开关状态在 /api/providers 里；顺手读回来，跟额度一起画
         Map<String, Boolean> state = new LinkedHashMap<>();
         if (prov.ok()) {

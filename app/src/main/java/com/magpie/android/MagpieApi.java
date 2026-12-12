@@ -205,6 +205,19 @@ final class MagpieApi {
         return get(ctx, "/api/usage/quotas", CONNECT_MS, readMs);
     }
 
+    /**
+     * 额度卡，{@code asked} = 这是「用户打开/刷新页面」而不是后台轮询。
+     *
+     * <p>magpie 的 {@code /api/usage/quotas} 不带 {@code asked=1} 时只回
+     * **上次读到的缓存**（源码注释：{@code ?asked=1} is the user opening or
+     * refreshing the page）。壳一直不带它，于是「在 magpie 里加了/删了账号，
+     * 回到主页还是旧的」—— 内核根本没重新问供应商。带上它才会真正去读。
+     */
+    static Result quotas(Context ctx, int readMs, boolean asked) {
+        return get(ctx, asked ? "/api/usage/quotas?asked=1" : "/api/usage/quotas",
+                CONNECT_MS, readMs);
+    }
+
     /** 路由组：成员顺序、会话保持、首字超时。 */
     static Result groups(Context ctx) {
         return get(ctx, "/api/groups", CONNECT_MS, READ_MS);

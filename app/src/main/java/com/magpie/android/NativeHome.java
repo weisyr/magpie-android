@@ -416,6 +416,8 @@ public class NativeHome extends Activity {
         // TTL 才掉），所以「在 magpie 里删了账号、回到主页还显示它」只有重启才恢复。
         // 回到前台就把这份账本清空，让页面以服务端当前真实数据重画 —— 所见即所得。
         QuotaCache.reset();
+        GatewayService.appendLog("[ui] onResume tab=" + tab + " ready=" + gatewayReady
+                + " webReturn=" + (MainActivity.webReturnAt > lastHandledWebReturn));
         p.onAttach();
         if (MainActivity.webReturnAt > lastHandledWebReturn) {
             // 从 magpie 网页（WebView）退出/切走走回原生：强刷当前页，不等节流、不被 inFlight 挡

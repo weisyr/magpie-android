@@ -201,7 +201,9 @@ final class NativePageOverview extends NativePage {
             return;
         }
 
-        MagpieApi.Result quotas = MagpieApi.quotas(host);
+        boolean asked = askQuotaNext;
+        askQuotaNext = false;
+        MagpieApi.Result quotas = MagpieApi.quotas(host, MagpieApi.READ_SLOW_MS, asked);
         JSONArray q = quotas.ok() ? QuotaCache.merge(quotas.array()) : QuotaCache.snapshot();
         String why = quotas.ok() ? null : quotas.why();
         boolean reading = quotas.ok() && quotas.reading;
