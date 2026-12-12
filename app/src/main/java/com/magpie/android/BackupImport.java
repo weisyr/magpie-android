@@ -157,15 +157,19 @@ final class BackupImport {
                     throw new java.io.IOException("所选文件是空的");
                 }
 
-                // ② 顺手在 HOME 留一份（和网页导出的位置一致，方便以后找）
+                // ①.5 切掉壳侧附加段：内核只认它自己那份原始字节
+                BackupExtra.Split sp = BackupExtra.split(bytes);
+                byte[] kernelBytes = sp.kernel;
+
+                // ② 顺手在 HOME 留一份（只留内核那份，和网页导出的位置一致）
                 String name = guessName(uri);
                 File keep = new File(GatewayService.homeDir(act), name);
                 try (FileOutputStream o = new FileOutputStream(keep)) {
-                    o.write(bytes);
+                    o.write(kernelBytes);
                 }
 
                 // ③ POST /api/backup/import
-                String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                String b64 = Base64.encodeToString(kernelBytes, Base64.NO_WRAP);
                 JSONObject body = new JSONObject();
                 body.put("data", b64);
                 body.put("pass", pass);
@@ -186,14 +190,18 @@ final class BackupImport {
                     String said = r == null ? "无响应" : r.why();
                     msg = "导入失败：" + said;
                 } else {
+                    // 内核导入成功后，再把插件登录凭据写回（WorkBuddy 等）
+                    String extraMsg = BackupExtra.restore(act, sp.extra, pass);
                     JSONObject j = r.json();
                     if (j == null) {
-                        msg = "导入完成（内核没有返回明细）";
+                        msg = "导入完成（内核没有返回明细）"
+                                + (extraMsg == null ? "" : "\n" + extraMsg);
                     } else {
                         int added = j.optInt("Added", 0);
                         int replaced = j.optInt("Replaced", 0);
                         msg = "导入完成：新增 " + added + " 个供应商，替换 " + replaced + " 个"
-                                + (j.has("Profiles") ? "，配置方案 " + j.optInt("Profiles") : "");
+                                + (j.has("Profiles") ? "，配置方案 " + j.optInt("Profiles") : "")
+                                + (extraMsg == null ? "" : "\n" + extraMsg);
                     }
                 }
                 act.runOnUiThread(() -> {
@@ -215,6 +223,18 @@ final class BackupImport {
                 pendingDlg = null;
             }
         }, "magpie-backup-import").start();
+    }
+
+    private static byte[] readFile(File f) throws java.io.IOException {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
     }
 
     private static String guessName(Uri uri) {
@@ -245,7 +265,7 @@ final class BackupImport {
 
         TextView hint = ui.text(
                 "将导出：供应商与 API Key、资源库插件、MCP 服务器、技能、记忆、"
-                        + "用量历史、登录的账号，以及 agent 的模型设置。\n"
+                        + "用量历史、登录的账号、插件登录（WorkBuddy 等），以及 agent 的模型设置。\n"
                         + "文件用口令加密，导入时需要同一个口令。",
                 13, M3.ON_SURFACE_VARIANT, false);
         hint.setLineSpacing(ui.dp(2), 1f);
@@ -329,8 +349,24 @@ final class BackupImport {
                     throw new java.io.IOException("找不到刚导出的文件：" + said);
                 }
 
-                final File saved = ExportUtil.saveToDownload(act, src, name,
+                // 内核备份不含插件登录态（在 data/plugin-auth.json，HOME 之外），
+                // 在同一文件末尾追加一段加密的壳侧数据，导入时再切出来还原。
+                File toSave = src;
+                byte[] kernelBytes = readFile(src);
+                byte[] combined = BackupExtra.append(act, kernelBytes, pass);
+                if (combined.length > kernelBytes.length) {
+                    File tmp = new File(act.getCacheDir(), "magpie-export-" + System.nanoTime());
+                    try (FileOutputStream o = new FileOutputStream(tmp)) {
+                        o.write(combined);
+                    }
+                    toSave = tmp;
+                }
+
+                final File saved = ExportUtil.saveToDownload(act, toSave, name,
                         "application/octet-stream");
+                if (toSave != src) {
+                    toSave.delete();
+                }
                 act.runOnUiThread(() -> {
                     if (dlg.isShowing()) {
                         dlg.dismiss();
