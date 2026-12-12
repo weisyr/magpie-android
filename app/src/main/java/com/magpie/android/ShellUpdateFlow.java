@@ -79,7 +79,7 @@ final class ShellUpdateFlow {
             Prefs.noteShellPrompted(act, r.latestTag);
             final String mirror = Prefs.shellMirror(act);
             final Ui ui = new Ui(act);
-            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+            Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                     act.getString(R.string.shell_update_auto_found, r.latestTag)
                             + pkgNote(r),
                     body -> notesBlock(act, ui, body, r.notes),
@@ -94,7 +94,7 @@ final class ShellUpdateFlow {
                     },
                     new String[]{act.getString(R.string.shell_open_page),
                             act.getString(android.R.string.cancel)},
-                    new Runnable[]{() -> openPage(act, r.page), null});
+                    new Runnable[]{() -> openPage(act, r.page), null}));
         });
     }
 
@@ -142,20 +142,20 @@ final class ShellUpdateFlow {
         ShellUpdater.check(act, r -> {
             final Ui ui = new Ui(act);
             if (!r.ok()) {
-                Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                         act.getString(R.string.shell_update_failed, r.error)
                                 + "\n可换一个更新源（镜像）后重试。",
                         null,
                         act.getString(android.R.string.ok), null,
                         new String[]{act.getString(R.string.update_change_source)},
-                        new Runnable[]{() -> UpdateMirror.showPicker(act, null)});
+                        new Runnable[]{() -> UpdateMirror.showPicker(act, null)}));
                 return;
             }
             if (!ShellUpdater.newer(r.latestTag, local)) {
-                Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                         act.getString(R.string.shell_update_latest, local),
                         null,
-                        act.getString(android.R.string.ok), null, null, null);
+                        act.getString(android.R.string.ok), null, null, null));
                 return;
             }
             final String mirror = Prefs.shellMirror(act);
@@ -166,7 +166,7 @@ final class ShellUpdateFlow {
             final String url = ShellUpdater.mirrored(mirror, r.downloadUrl);
             String mirrorName = mirror == null || mirror.isEmpty()
                     ? act.getString(R.string.shell_mirror_official) : mirror;
-            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+            Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                     act.getString(R.string.shell_update_available_download,
                             r.latestTag, mirrorName) + pkgNote(r),
                     body -> notesBlock(act, ui, body, r.notes),
@@ -174,7 +174,7 @@ final class ShellUpdateFlow {
                     () -> downloadAndInstall(act, url, onStyle),
                     new String[]{act.getString(R.string.shell_open_page),
                             act.getString(android.R.string.cancel)},
-                    new Runnable[]{() -> openPage(act, r.page), null});
+                    new Runnable[]{() -> openPage(act, r.page), null}));
         });
     }
 
@@ -205,7 +205,7 @@ final class ShellUpdateFlow {
     static void downloadAndInstall(final Activity act, final String url, final Style onStyle) {
         if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
             final Ui ui = new Ui(act);
-            Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+            Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                     act.getString(R.string.shell_need_unknown_source),
                     null,
                     act.getString(R.string.shell_go_settings),
@@ -220,7 +220,7 @@ final class ShellUpdateFlow {
                         }
                     },
                     new String[]{act.getString(android.R.string.cancel)},
-                    new Runnable[]{null});
+                    new Runnable[]{null}));
             return;
         }
         // v3：Dlg.show 的不定进度弹窗（和 FileManager 打包中同一套），无按钮、不可取消。
@@ -256,13 +256,13 @@ final class ShellUpdateFlow {
                 }
                 if (why != null || file == null) {
                     final Ui ui = new Ui(act);
-                    Dlg.show(act, ui, act.getString(R.string.shell_update_title),
+                    Dlg.buttonsOnly(Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                             act.getString(R.string.shell_download_failed, why)
                                     + "\n\n可到 Release 页手动下载完整包（没装内核、或壳子包不适用时，请下完整包）。",
                             null,
                             act.getString(android.R.string.ok), null,
                             new String[]{act.getString(R.string.shell_open_page)},
-                            new Runnable[]{() -> openPage(act, ShellUpdater.releasesPage())});
+                            new Runnable[]{() -> openPage(act, ShellUpdater.releasesPage())}));
                     return;
                 }
                 Toast.makeText(act, "已下载" + pkgKindLabel(url) + "，正在打开安装器…",

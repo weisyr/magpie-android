@@ -51,6 +51,20 @@ final class Dlg {
         return bg;
     }
 
+    /**
+     * 只允许点对话框里的按钮结束：点外部空白、返回键都不响应。
+     *
+     * <p>给「更新提醒」这类必须让用户明确表态的提示用——误点一下外面就没了，
+     * 用户根本不知道刚弹过什么。
+     */
+    static Dialog buttonsOnly(Dialog dlg) {
+        if (dlg != null) {
+            dlg.setCanceledOnTouchOutside(false);
+            dlg.setCancelable(false);
+        }
+        return dlg;
+    }
+
     static Dialog show(final Activity act, final Ui ui, String title, String sub,
                        Body body, String primaryLabel, final Runnable onPrimary,
                        String[] secondaryLabels, final Runnable[] onSecondary) {
