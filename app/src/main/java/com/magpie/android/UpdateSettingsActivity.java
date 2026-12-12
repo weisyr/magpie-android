@@ -88,10 +88,15 @@ public class UpdateSettingsActivity extends Activity {
                 showAddMirrorDialog(mirrorValue));
 
         // ---- 保存并重启 ----
+        // App 自动检查更新开关（从设置页移来）
+        ToggleSwitch appAutoCheck = findViewById(R.id.app_auto_check);
+        appAutoCheck.setChecked(Prefs.shellAutoCheck(this));
+
         findViewById(R.id.update_settings_save).setOnClickListener(v -> {
             Prefs.setStableChannel(this, coreStableSel);
             Prefs.setShellStableChannel(this, shellStableSel);
             Prefs.setUpdateFeed(this, feed.getText().toString());
+            Prefs.setShellAutoCheck(this, appAutoCheck.isChecked());
             Toast.makeText(this, R.string.update_settings_saved, Toast.LENGTH_SHORT).show();
             // 杀掉 App 自身，确保所有设置下次启动全部按新值生效
             v.postDelayed(() -> {
@@ -189,22 +194,20 @@ public class UpdateSettingsActivity extends Activity {
         ((TextView) findViewById(R.id.update_settings_title)).setTextColor(c[M3.ON_SURFACE]);
 
         int[] cards = {R.id.card_core_channel, R.id.card_shell_channel,
-                R.id.card_core_feed, R.id.card_shell_mirror};
+                R.id.card_core_feed, R.id.card_app_auto_update, R.id.card_shell_mirror};
+        final Ui cardUi = new Ui(this);
         for (int id : cards) {
-            View card = findViewById(id);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(M3.pageBg(this, c));
-            bg.setCornerRadius(dp(20));
-            card.setBackground(bg);
+            // 和设置页同一套卡片样式（ui.card：深浅色/五套观感都跟随令牌）
+            findViewById(id).setBackground(cardUi.card(18));
         }
 
         int[] labels = {R.id.label_core_channel, R.id.label_shell_channel,
-                R.id.label_core_feed, R.id.label_shell_mirror};
+                R.id.label_core_feed, R.id.label_app_auto_update, R.id.label_shell_mirror};
         for (int id : labels) {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE]);
         }
         int[] hints = {R.id.hint_core_channel, R.id.hint_shell_channel,
-                R.id.hint_core_feed, R.id.hint_shell_mirror};
+                R.id.hint_core_feed, R.id.hint_app_auto_check, R.id.hint_shell_mirror};
         for (int id : hints) {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE_VARIANT]);
         }
@@ -227,6 +230,9 @@ public class UpdateSettingsActivity extends Activity {
         mb.setStroke(dp(1), c[M3.OUTLINE_VARIANT]);
         mirror.setBackground(mb);
         mirror.setTextColor(c[M3.ON_SURFACE]);
+
+        ToggleSwitch appAutoCheckT = findViewById(R.id.app_auto_check);
+        appAutoCheckT.setTextColor(c[M3.ON_SURFACE]);
 
         TextView add = findViewById(R.id.shell_mirror_add);
         add.setTextColor(c[M3.PRIMARY]);

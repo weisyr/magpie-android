@@ -76,7 +76,6 @@ final class AddProviderSheet {
         }
 
         SheetPanel.show(act, ui, "添加供应商",
-                "选一家，填上它的 API key。地址和模型表 magpie 会自己铺好。",
                 (list, dialog) -> {
                     LinearLayout card = SheetKit.whiteCard(act, ui);
                     for (int i = 0; i < presets.size(); i++) {

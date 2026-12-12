@@ -2,6 +2,7 @@ package com.magpie.android;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.util.Base64;
 import android.util.Log;
@@ -43,10 +44,31 @@ final class BackupImport {
     private BackupImport() {
     }
 
+    /** 统一的 M3 filled 口令框：浅底 + 圆角 + 描边 + 合适内边距，浅色主题也看得清。 */
+    private static EditText passField(Activity act, Ui ui, String hint) {
+        EditText e = new EditText(act);
+        e.setHint(hint);
+        e.setSingleLine(true);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        e.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(14));
+        e.setTextColor(ui.col(M3.ON_SURFACE));
+        e.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(ui.col(M3.SURFACE_CONTAINER_HIGHEST));
+        bg.setCornerRadius(ui.dp(12));
+        bg.setStroke(Math.max(1, ui.dp(1)), ui.col(M3.OUTLINE_VARIANT));
+        e.setBackground(bg);
+        e.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        return e;
+    }
+
     /** 入口：弹出「选文件 + 输口令」的小面板。 */
     static void start(final Activity act, final Ui ui) {
         LinearLayout col = ui.column();
-        col.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(4));
+        // 左右不再加 padding：Dlg.show 的 root 已经有 20dp 内边距，
+        // 这里再加会让输入框比底部按钮多缩进 20dp，两端对不齐。
+        col.setPadding(0, ui.dp(8), 0, ui.dp(4));
 
         TextView hint = ui.text(
                 "选一个 magpie 导出的 .magpie-backup 文件，输入当初设置的口令。",
@@ -54,11 +76,7 @@ final class BackupImport {
         hint.setLineSpacing(ui.dp(2), 1f);
         col.addView(hint, ui.matchWrap(0));
 
-        final EditText pass = new EditText(act);
-        pass.setHint("备份口令");
-        pass.setSingleLine(true);
-        pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText pass = passField(act, ui, "备份口令");
         LinearLayout.LayoutParams plp = ui.matchWrap(ui.dp(12));
         plp.height = ui.dp(48);
         col.addView(pass, plp);
@@ -221,7 +239,9 @@ final class BackupImport {
      */
     static void startExport(final Activity act, final Ui ui) {
         LinearLayout col = ui.column();
-        col.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(4));
+        // 左右不再加 padding：Dlg.show 的 root 已经有 20dp 内边距，
+        // 这里再加会让输入框比底部按钮多缩进 20dp，两端对不齐。
+        col.setPadding(0, ui.dp(8), 0, ui.dp(4));
 
         TextView hint = ui.text(
                 "将导出：供应商与 API Key、资源库插件、MCP 服务器、技能、记忆、"
@@ -231,20 +251,12 @@ final class BackupImport {
         hint.setLineSpacing(ui.dp(2), 1f);
         col.addView(hint, ui.matchWrap(0));
 
-        final EditText pass1 = new EditText(act);
-        pass1.setHint("设置口令");
-        pass1.setSingleLine(true);
-        pass1.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText pass1 = passField(act, ui, "设置口令");
         LinearLayout.LayoutParams p1 = ui.matchWrap(ui.dp(12));
         p1.height = ui.dp(48);
         col.addView(pass1, p1);
 
-        final EditText pass2 = new EditText(act);
-        pass2.setHint("再输一次");
-        pass2.setSingleLine(true);
-        pass2.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final EditText pass2 = passField(act, ui, "再输一次");
         LinearLayout.LayoutParams p2 = ui.matchWrap(ui.dp(6));
         p2.height = ui.dp(48);
         col.addView(pass2, p2);

@@ -51,7 +51,7 @@ final class UpdateMirror {
         final List<String> baseNames = new ArrayList<>();
         final TextView[] customLabelRef = new TextView[1];
 
-        SheetPanel.show(act, ui, act.getString(R.string.shell_mirror_dialog_title), null,
+        SheetPanel.show(act, ui, act.getString(R.string.shell_mirror_dialog_title),
                 (list, dlg) -> {
                     LinearLayout card = SheetKit.whiteCard(act, ui);
                     for (int i = 0; i < names.size(); i++) {
@@ -164,7 +164,7 @@ final class UpdateMirror {
                     }));
 
                     list.addView(card);
-                });
+                }, true);
     }
 
     /** 自定义更新源输入框：空=GitHub 官方，否则必须是 http(s):// 前缀（自动补尾 /）。 */

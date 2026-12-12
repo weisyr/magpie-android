@@ -1,8 +1,12 @@
 package com.magpie.android;
 
 import android.content.ClipData;
+import android.graphics.Canvas;
+import android.graphics.Point;
 import android.graphics.drawable.GradientDrawable;
 import android.util.Log;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -618,9 +622,8 @@ final class NativePageAccounts extends NativePage {
             }
         }
         order.addAll(pluginOnly);
-        final Map<String, android.widget.Switch> live = new LinkedHashMap<>();
+        final Map<String, ToggleSwitch> live = new LinkedHashMap<>();
         SheetPanel.show(host, ui, "自动签到",
-                "打开后 magpie 每天自动帮这家账号签到领积分；也可以在下面的供应商卡片上手动点「签到」。",
                 (list, dlg) -> {
                     LinearLayout card = SheetKit.whiteCard(host, ui);
                     boolean first = true;
@@ -642,7 +645,7 @@ final class NativePageAccounts extends NativePage {
                             card.addView(SheetKit.divider(host, ui));
                         }
                         first = false;
-                        final android.widget.Switch swv = SheetKit.tintedSwitch(host, ui, on);
+                        final ToggleSwitch swv = SheetKit.tintedSwitch(host, ui, on);
                         swv.setTag(offN);
                         live.put(vendor, swv);
                         LinearLayout row = SheetKit.iconRow(host, ui,
@@ -991,7 +994,7 @@ final class NativePageAccounts extends NativePage {
 
     /** 全部模型弹窗（数据已在 res 里，直接建 UI）。 */
     private void buildAllModelsSheet(JSONObject o) {
-        SheetPanel.show(host, ui, "全部模型", "显示名 / provider id / 模型 id · 全收写法",
+        SheetPanel.show(host, ui, "全部模型",
                 (list, dlg) -> {
                     JSONArray providers = NativeData.arr(o, "providers");
                     for (int i = 0; i < providers.length(); i++) {
@@ -1233,24 +1236,174 @@ final class NativePageAccounts extends NativePage {
         return lp;
     }
 
-    /** 真正开始拖动：给卡片挂上影子并提示，松手由 CardDragListener 存顺序。 */
+    /** 真正开始拖动：先收起所有展开卡片并记住状态，再用「缩小到 50% 的卡片」当跟手影子。 */
     private void beginDrag(View v, String id) {
+        View card = cardById(id);
+        if (card == null) {
+            return;
+        }
         draggingProvider = id;
-        // 清掉按下态：拖动期间卡片不该一直保持灰色高亮
         v.setPressed(false);
+        saveAndCollapseAll();                 // 记住展开状态并就地全部收起
+        card.setAlpha(0.28f);                 // 原位留一个浅色占位，表示「这张被提起来了」
+        card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         try {
             android.content.ClipData data =
                     android.content.ClipData.newPlainText("prov", id);
-            View.DragShadowBuilder shadow = new View.DragShadowBuilder(v);
-            v.startDragAndDrop(data, shadow, null, 0);
-            host.toastPublic("拖动卡片到新位置，松手保存顺序");
+            // 自定义影子：卡片画成 50%，触摸点落在影子底部 → 卡片显示在手指上方
+            View.DragShadowBuilder shadow = new HalfCardShadow(card);
+            card.startDragAndDrop(data, shadow, null, 0);
         } catch (Throwable t) {
             draggingProvider = null;
+            restoreExpand();
         }
+    }
+
+    /**
+     * 拖动影子：把来源卡片按 50% 画出来，触摸点定在影子底边中点，
+     * 于是卡片整体浮在手指上方一点，跟手且不会挡住指尖。
+     */
+    private static final class HalfCardShadow extends View.DragShadowBuilder {
+        private final View src;
+        private final int w, h;
+        HalfCardShadow(View v) {
+            super(v);
+            src = v;
+            w = Math.max(1, Math.round(v.getWidth() * 0.5f));
+            h = Math.max(1, Math.round(v.getHeight() * 0.5f));
+        }
+        @Override
+        public void onProvideShadowMetrics(Point shadowSize, Point shadowTouchPoint) {
+            shadowSize.set(w, h);
+            // 手指在影子底部中央 → 卡片在手指上方
+            shadowTouchPoint.set(w / 2, h);
+        }
+        @Override
+        public void onDrawShadow(Canvas canvas) {
+            // 原位占位把卡片设成了半透明；影子要清晰，画的时候临时恢复不透明。
+            float oldAlpha = src.getAlpha();
+            src.setAlpha(1f);
+            canvas.save();
+            canvas.scale(0.5f, 0.5f);
+            src.draw(canvas);
+            canvas.restore();
+            src.setAlpha(oldAlpha);
+        }
+    }
+
+    /** 拖动前记住所有展开状态，然后就地收起所有 provider / 账号卡（不 rebuild，避免闪烁）。 */
+    private void saveAndCollapseAll() {
+        dragSavedExpand.clear();
+        for (String k : lastProviderKeys) {
+            boolean on = Collapse.expanded(host, k, false);
+            dragSavedExpand.put(k, on);
+            if (on) {
+                setBodyCollapsed(findCardByKey(k), true, false);
+            }
+        }
+        for (String k : lastAccountKeys) {
+            boolean on = Collapse.expanded(host, k, false);
+            dragSavedExpand.put(k, on);
+            if (on) {
+                setBodyCollapsed(findCardByKey(k), true, true);
+            }
+        }
+    }
+
+    /** 松手后把展开状态恢复回去（就地展开 + 写回 Prefs）。 */
+    private void restoreExpand() {
+        for (java.util.Map.Entry<String, Boolean> e : dragSavedExpand.entrySet()) {
+            if (!e.getValue()) {
+                continue;
+            }
+            View card = findCardByKey(e.getKey());
+            setBodyCollapsed(card, false, e.getKey().startsWith("acct:"));
+            Collapse.setExpanded(host, e.getKey(), true);
+        }
+        dragSavedExpand.clear();
+    }
+
+    /** 就地展开/收起一张卡的 body，并同步箭头；account 卡还要同步 teaser。 */
+    private void setBodyCollapsed(View card, boolean collapse, boolean isAccount) {
+        if (!(card instanceof LinearLayout) || ((LinearLayout) card).getChildCount() < 2) {
+            return;
+        }
+        LinearLayout c = (LinearLayout) card;
+        View body = c.getChildAt(1);
+        body.setVisibility(collapse ? View.GONE : View.VISIBLE);
+        // provider 卡的 child0 是 header（column），header 里的 headerRow 第一个是 arrow；
+        // account 卡的 child0 是 head（row），第一个也是 arrow。
+        View head = c.getChildAt(0);
+        if (head instanceof LinearLayout) {
+            LinearLayout hh = (LinearLayout) head;
+            // provider 的 arrow 在 header 里的 headerRow 中，再往里一层
+            View arrowOwner = hh;
+            if (!isAccount && hh.getChildCount() > 0 && hh.getChildAt(0) instanceof LinearLayout) {
+                arrowOwner = hh.getChildAt(0);
+            }
+            for (int i = 0; i < ((LinearLayout) arrowOwner).getChildCount(); i++) {
+                View ch = ((LinearLayout) arrowOwner).getChildAt(i);
+                if (ch instanceof TextView) {
+                    String tx = ((TextView) ch).getText().toString();
+                    if (tx.equals("\u25BE") || tx.equals("\u25B8")) {
+                        ((TextView) ch).setText(collapse ? "\u25B8" : "\u25BE");
+                        break;
+                    }
+                }
+            }
+        }
+        // account 卡收起时显示 teaser（摘要行），展开时隐藏
+        if (isAccount) {
+            View headRow = c.getChildAt(0);
+            if (headRow instanceof LinearLayout) {
+                // teaser 在 titleBox 里，简单起见用整体 alpha 不变，交给下次重建统一修正
+            }
+        }
+    }
+
+    /** 按折叠 key 找卡片（prov:xxx 或 acct:xxx|yyy）。 */
+    private View findCardByKey(String key) {
+        if (key.startsWith("prov:")) {
+            return cardById(key.substring(5));
+        }
+        for (int i = 0; i < content.getChildCount(); i++) {
+            View c = content.getChildAt(i);
+            Object tag = c.getTag();
+            if (tag instanceof String && ((String) tag).startsWith("prov:")) {
+                View found = deepFind((ViewGroup) c, key);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private View deepFind(ViewGroup g, String tag) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (tag.equals(c.getTag())) {
+                return c;
+            }
+            if (c instanceof ViewGroup) {
+                View f = deepFind((ViewGroup) c, tag);
+                if (f != null) {
+                    return f;
+                }
+            }
+        }
+        return null;
     }
 
     /** 拖动中被提起的那张卡片（provider id）。 */
     private String draggingProvider;
+
+    /** 拖动前所有 provider / 账号卡片的展开状态（key → 是否展开），松手后恢复。 */
+    private final java.util.Map<String, Boolean> dragSavedExpand = new java.util.LinkedHashMap<>();
+    /** 换位动画进行中：避免一次拖动叠多个动画。 */
+    private boolean swapAnimating;
+    private ValueAnimator swapAnim;
+    private View swapA, swapB;
 
     /**
      * 长按供应商卡片 → 拖着换位置。
@@ -1283,13 +1436,22 @@ final class NativePageAccounts extends NativePage {
                     if (mine == null) {
                         return true;
                     }
-                    swapViews(mine, hit);
+                    swapViewsAnimated(mine, hit);
                     return true;
                 }
-                case android.view.DragEvent.ACTION_DRAG_ENDED:
+                case android.view.DragEvent.ACTION_DRAG_ENDED: {
+                    View mine = draggingProvider == null ? null : cardById(draggingProvider);
+                    if (mine != null) {
+                        mine.setAlpha(1f);
+                        mine.setLayerType(View.LAYER_TYPE_NONE, null);
+                    }
                     draggingProvider = null;
+                    // 收尾正在进行的换位动画：若还没提交，立刻落定，保证顺序与视觉一致
+                    commitSwap();
+                    restoreExpand();
                     saveCurrentOrder();
                     return true;
+                }
                 default:
                     return true;
             }
@@ -1321,6 +1483,63 @@ final class NativePageAccounts extends NativePage {
             }
         }
         return null;
+    }
+
+    /**
+     * 带动画的换位：其它卡片用 translationY 平滑「让位」，动画结束才真正交换
+     * 并清零位移。这样就不是 remove/add 的跳帧，而是看得见的让步动画。
+     */
+    private void swapViewsAnimated(View a, View b) {
+        if (swapAnimating || a == null || b == null) {
+            return;
+        }
+        int ia = content.indexOfChild(a);
+        int ib = content.indexOfChild(b);
+        if (ia < 0 || ib < 0 || ia == ib) {
+            return;
+        }
+        final float da = b.getTop() - a.getTop();
+        final float db = a.getTop() - b.getTop();
+        swapA = a;
+        swapB = b;
+        swapAnimating = true;
+        // 被提起的卡片保持半透明浮动，让位动画由下方这两张真实 view 完成
+        swapAnim = ValueAnimator.ofFloat(0f, 1f).setDuration(180);
+        swapAnim.addUpdateListener(an -> {
+            float f = (float) an.getAnimatedValue();
+            a.setTranslationY(da * f);
+            b.setTranslationY(db * f);
+        });
+        swapAnim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator an) {
+                commitSwap();
+            }
+
+            @Override
+            public void onAnimationCancel(android.animation.Animator an) {
+                commitSwap();
+            }
+        });
+        swapAnim.start();
+    }
+
+    /** 落定换位：真正交换位置并清掉位移（动画结束或拖动结束时调用，幂等）。 */
+    private void commitSwap() {
+        if (swapAnim != null) {
+            swapAnim.removeAllUpdateListeners();
+            swapAnim.removeAllListeners();
+            swapAnim.cancel();
+            swapAnim = null;
+        }
+        if (swapA != null && swapB != null) {
+            swapViews(swapA, swapB);
+            swapA.setTranslationY(0f);
+            swapB.setTranslationY(0f);
+            swapA = null;
+            swapB = null;
+        }
+        swapAnimating = false;
     }
 
     /** 交换两个 view 在父容器里的位置（ViewGroup 没有现成的 swap）。 */

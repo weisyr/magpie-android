@@ -329,7 +329,6 @@ final class WbCenter {
         final JSONObject all = WbApi.allAuth(act);
         final String cur = WbApi.activeKey(act);
         SheetPanel.show(act, ui, "选择账号",
-                "共 " + keys.size() + " 个 WorkBuddy 账号，凭据都来自 magpie 已登录的账号。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {
@@ -386,7 +385,6 @@ final class WbCenter {
     /** 任务积分明细：每个账号今天做了什么、成功没有、拿了多少奖励。 */
     static void showPackages(final Activity act, final Ui ui) {
         SheetPanel.show(act, ui, "任务积分明细",
-                "记录本机每一次签到、派遣、开盒、抽奖、对话的结果与奖励。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, Dialog dlg) {
@@ -461,8 +459,6 @@ final class WbCenter {
     static void showAccountInfo(final Activity act, final Ui ui) {
         final JSONObject a = WbApi.auth(act);
         SheetPanel.show(act, ui, "账号设置",
-                "这里的账号凭据直接取自 magpie 已登录的 WorkBuddy 账号，"
-                        + "不需要在签到站里再扫码。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, Dialog dlg) {

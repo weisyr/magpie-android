@@ -571,11 +571,10 @@ final class CacheCleaner {
         updateAutoHint.run();
 
         LinearLayout autoRow = ui.row();
-        final android.widget.Switch autoSw = new android.widget.Switch(act);
+        final ToggleSwitch autoSw = SheetKit.tintedSwitch(act, ui, intervalDays(act) > 0);
         autoSw.setText("开启定时清理");
         autoSw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
         autoSw.setTextColor(ui.col(M3.ON_SURFACE));
-        autoSw.setChecked(intervalDays(act) > 0);
         autoRow.addView(autoSw, ui.weight(1));
 
         final android.widget.TextView daysBtn = ui.pill(

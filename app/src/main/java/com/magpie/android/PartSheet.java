@@ -83,7 +83,6 @@ final class PartSheet {
         // 弹窗关掉 / Activity 销毁后就不再往已移除的视图里塞东西。
         final boolean[] cancelled = {false};
         Dialog dlg = SheetPanel.show(act, ui, title,
-                "即 magpie 发出的内容，开启脱敏时为脱敏后的内容。仅在内存中保留最近 10 个请求。",
                 (list, d) -> list.addView(scroll));
         dlg.setOnDismissListener(d -> cancelled[0] = true);
 

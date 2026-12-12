@@ -95,6 +95,11 @@ public class NativeHome extends Activity {
         return menuBtn;
     }
 
+    // 新手引导第 4 步：底部五个按钮那一行（可上滑唤出菜单）
+    View guideTabBar() {
+        return tabBar;
+    }
+
     void uiHandlerPostDelayed(Runnable r, long ms) {
         uiHandler.postDelayed(r, ms);
     }
@@ -1594,6 +1599,36 @@ public class NativeHome extends Activity {
      * 执行一次。所以切换显示项后必须走这个方法重建，而不是只刷文字。
      * 面板保持打开，用户点完就能看到顶栏实时变化。
      */
+    /**
+     * 原地换肤：主题 / 字号改了之后，不 recreate Activity，直接把整页按新
+     * 令牌重建一遍（顶栏、共享筛选条、页面、底栏、渐隐罩全部重建）。
+     * 抽屉和菜单位于各自的 Dialog 窗口，setContentView 不会影响它们；
+     * 抽屉自己由 SheetPanel.rebuild() 重建，菜单在抽屉关掉时重建。
+     */
+    void applyThemeLive() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        for (NativePage p : pages) {
+            if (p != null) {
+                try {
+                    p.onDetach();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        pages = new NativePage[5];
+        ui.refresh();
+        ThemeSwitch.paintWindow(this);
+        navHeight = barHeight("navigation_bar_height");
+        sNavHeight = navHeight;
+        buildShell();
+        setupImmersive();
+        tabBarHidden = false;
+        hideAccum = 0;
+        selectTab(tab, true);
+    }
+
     void rebuildHeader() {
         if (headerSlot == null) {
             return;
@@ -1877,8 +1912,7 @@ public class NativeHome extends Activity {
             default: // 其他：复制登录链接 / 浏览器 / 设置 / 关于
                 switch (index) {
                     case 0:
-                        // 即时动作：只复制 + toast，没有页面可回，菜单关掉。
-                        keepMenu = false;
+                        // 只复制 + toast，但按用户要求菜单不关。
                         copyWebLoginLink();
                         break;
                     case 1:
@@ -2020,22 +2054,28 @@ public class NativeHome extends Activity {
         toast(newVal ? "已隐藏，最近任务里看不到 magpie 了" : "已恢复显示在最近任务");
     }
 
-    /** 通过 Intent 标志把当前 task 从系统「最近任务」排除/恢复（Activity 无 setExcludeFromRecents，这是标准可用的做法）。 */
-    static void applyHideFromRecents(android.app.Activity act, boolean hide) {
+    /** 通过 Intent 标志把当前 task 从系统「最近任务」排除/恢复（Activity 无 setExcludeFromRecents，这是标准可用的做法）。
+     * 返回 true 表示至少改了一个 task；false 表示没改成（这会儿还没登记上 task，
+     * 或系统不让改）——Prefs 仍是准的，下次 onCreate / 回前台会按 Prefs 再补一次。 */
+    static boolean applyHideFromRecents(android.app.Activity act, boolean hide) {
         try {
             android.app.ActivityManager am = (android.app.ActivityManager) act.getSystemService(
                     android.content.Context.ACTIVITY_SERVICE);
             if (am == null) {
-                return;
+                return false;
             }
             java.util.List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
-            if (tasks == null) {
-                return;
+            if (tasks == null || tasks.isEmpty()) {
+                return false;
             }
+            boolean done = false;
             for (android.app.ActivityManager.AppTask t : tasks) {
                 t.setExcludeFromRecents(hide);   // 立即生效：true=移出最近任务，false=恢复
+                done = true;
             }
+            return done;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -2265,7 +2305,7 @@ public class NativeHome extends Activity {
         // v3：走 SheetPanel（标题 21sp + 抓手 + 导航栏留白）；日志区仍是 420dp
         // 固定高 ScrollView（面板自带滚动只负责外层），底部四个动作改成等宽白底幽灵按钮。
         final String logText = log;
-        SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", null, (list, dlg) -> {
+        SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", (list, dlg) -> {
             LinearLayout scWrap = ui.column();
             scWrap.addView(sc, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));

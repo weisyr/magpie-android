@@ -303,7 +303,7 @@ final class FileManager {
         };
         // v3：走 SheetPanel + 白卡选项行（和 UsageFilterView.showOptions 同一套）：
         // 14.5sp 粗行、行间 1px 分隔线；「删除」是破坏性操作，用 ERROR 色字。
-        SheetPanel.show(act, ui, f.getName(), null, (list, dlg) -> {
+        SheetPanel.show(act, ui, f.getName(), (list, dlg) -> {
             LinearLayout card = SheetKit.whiteCard(act, ui);
             for (int i = 0; i < actions.length; i++) {
                 final Runnable run = runs[i];

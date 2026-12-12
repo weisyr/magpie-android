@@ -18,7 +18,6 @@ final class ChromeLoginSheet {
     static void show(final NativeHome host, final Ui ui) {
         final Activity act = host;
         SheetPanel.show(act, ui, "插件 Chrome 登录",
-                "在 App 内打开对应网页完成登录，登录完回到 magpie。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {

@@ -38,7 +38,6 @@ final class ThemeSheet {
         // 换项回调要原地重建这扇抽屉（SheetPanel.rebuild），弹窗引用先留着。
         final Dialog[] dlgHolder = new Dialog[1];
         Dialog dlg = SheetPanel.show(act, ui, "界面主题",
-                "选完立刻生效，不用重启。主题只管观感和排版。",
                 (list, d) -> {
                     // ---- 一、明暗 ----
                     list.addView(ui.groupTitle("明暗"));
@@ -51,6 +50,11 @@ final class ThemeSheet {
                                 Prefs.setThemeMode(act, index);
                                 // v3：抽屉不关、页面不重建——先在抽屉里原地换肤，
                                 // 整页重建推迟到菜单关掉以后（见 ThemeSwitch）。
+                                if (act instanceof NativeHome) {
+                                    MenuSheet.traceMenu("ThemeSheet callback");
+                                        MenuSheet.rebuildInPlace(act);
+                                        ((NativeHome) act).applyThemeLive();
+                                }
                                 if (dlgHolder[0] != null) {
                                     SheetPanel.rebuild(dlgHolder[0]);
                                 }
@@ -58,15 +62,6 @@ final class ThemeSheet {
                             });
                     seg.setLayoutParams(ui.matchWrap(12));
                     list.addView(seg);
-
-                    // 当前主题是固定暗色时，「明暗」对它无效——给一句提示，免得用户点了没反应以为坏了。
-                    if (M3.theme(act).fixedDark) {
-                        TextView mHint = ui.text("当前「" + M3.theme(act).name
-                                        + "」是固定暗色，明暗设置对它无效（切到玻璃/原版/天光才生效）",
-                                11, M3.ON_SURFACE_VARIANT, false);
-                        mHint.setLayoutParams(ui.matchWrap(4));
-                        list.addView(mHint);
-                    }
 
                     // ---- 二、风格 ----
                     list.addView(ui.groupTitle("界面风格"));
@@ -83,6 +78,11 @@ final class ThemeSheet {
                                     M3.setThemeIndex(act, index);
                                     // v3：抽屉不关、页面不重建——先在抽屉里原地换肤，
                                     // 整页重建推迟到菜单关掉以后（见 ThemeSwitch）。
+                                    if (act instanceof NativeHome) {
+                                        MenuSheet.traceMenu("ThemeSheet callback");
+                                        MenuSheet.rebuildInPlace(act);
+                                        ((NativeHome) act).applyThemeLive();
+                                    }
                                     if (dlgHolder[0] != null) {
                                         SheetPanel.rebuild(dlgHolder[0]);
                                     }
@@ -91,6 +91,18 @@ final class ThemeSheet {
                         if (i + 1 < M3.THEMES.length) {
                             card.addView(SheetKit.divider(act, ui));
                         }
+                    }
+                    // 当前主题是固定暗色时，「明暗」对它无效——提示挪到这张卡的最底下
+                    // 当脚注（原来在明暗分段下面），免得用户点了没反应以为坏了。
+                    if (M3.theme(act).fixedDark) {
+                        card.addView(SheetKit.divider(act, ui));
+                        TextView mHint = ui.text("当前「" + M3.theme(act).name
+                                        + "」是固定暗色，明暗设置对它无效（切到玻璃/原版/天光才生效）",
+                                11, M3.ON_SURFACE_VARIANT, false);
+                        mHint.setLineSpacing(ui.dp(2), 1f);
+                        mHint.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
+                        mHint.setLayoutParams(ui.matchWrap(0));
+                        card.addView(mHint);
                     }
                 });
         dlgHolder[0] = dlg;

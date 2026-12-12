@@ -96,7 +96,7 @@ final class PowerLab {
         wsHead.setPadding(0, ui.dp(10), 0, 0);
         TextView wsLab = ui.text("息屏闲置后释放 CPU 唤醒锁", 14.5f, M3.ON_SURFACE, true);
         wsHead.addView(wsLab, ui.weight(1));
-        final android.widget.Switch wsSw = SheetKit.tintedSwitch(act, ui,
+        final ToggleSwitch wsSw = SheetKit.tintedSwitch(act, ui,
                 Prefs.wakeSaverEnabled(act));
         wsHead.addView(wsSw);
         wsCard.addView(wsHead);
@@ -155,7 +155,7 @@ final class PowerLab {
         // ================= 卡片 3：防冻结 =================
         root.addView(section(act, ui, R.drawable.ic_shield_check, "防冻结（实验）"));
         LinearLayout freezeCard = card(act, ui);
-        final android.widget.Switch[] saRef = new android.widget.Switch[1];
+        final ToggleSwitch[] saRef = new ToggleSwitch[1];
         final TextView[] saSt = new TextView[1];
         freezeCard.addView(switchBlock(act, ui, "静音音频保活",
                 Prefs.silentAudio(act), "", saRef, saSt));
@@ -175,7 +175,7 @@ final class PowerLab {
                 "会持续占用一个音频通道，有轻微耗电；检测到你在放音乐或通话时会自动让出，不会打断你。");
         divider(act, ui, freezeCard);
 
-        final android.widget.Switch[] a11yRef = new android.widget.Switch[1];
+        final ToggleSwitch[] a11yRef = new ToggleSwitch[1];
         final TextView[] a11ySt = new TextView[1];
         freezeCard.addView(switchBlock(act, ui, "无障碍防冻结通道（不读屏）",
                 Prefs.a11yKeepAlive(act), "", a11yRef, a11ySt));
@@ -212,7 +212,7 @@ final class PowerLab {
         // ================= 卡片 4：自动恢复 =================
         root.addView(section(act, ui, R.drawable.ic_rotate_cw, "自动恢复（实验）"));
         LinearLayout autoCard = card(act, ui);
-        final android.widget.Switch[] jobRef = new android.widget.Switch[1];
+        final ToggleSwitch[] jobRef = new ToggleSwitch[1];
         final TextView[] jobSt = new TextView[1];
         autoCard.addView(switchBlock(act, ui, "定时自检并自动重启",
                 Prefs.autoReviveJob(act), "", jobRef, jobSt));
@@ -226,7 +226,7 @@ final class PowerLab {
             toast(act, on ? "已开启定时自检" : "已关闭定时自检");
         });
         divider(act, ui, autoCard);
-        final android.widget.Switch[] alarmRef = new android.widget.Switch[1];
+        final ToggleSwitch[] alarmRef = new ToggleSwitch[1];
         final TextView[] alarmSt = new TextView[1];
         autoCard.addView(switchBlock(act, ui, "精确唤醒（更准时，略耗电）",
                 Prefs.autoReviveAlarm(act), "", alarmRef, alarmSt));
@@ -340,7 +340,6 @@ final class PowerLab {
         root.addView(rootCard);
 
         final android.app.Dialog dlg = SheetPanel.show(act, ui, "保活策略实验室",
-                "小米 / 澎湃OS 可能在后台冻结整个 App。这里的开关用来降低被冻结/被清理的概率，按需开启。",
                 (list, d) -> list.addView(root));
 
         // ---- 行为 ----
@@ -459,14 +458,14 @@ final class PowerLab {
     }
 
     private static LinearLayout switchBlock(Activity act, Ui ui, String label, boolean on,
-                                            String status, android.widget.Switch[] swRef, TextView[] stRef) {
+                                            String status, ToggleSwitch[] swRef, TextView[] stRef) {
         LinearLayout block = ui.column();
         LinearLayout head = ui.row();
         head.setGravity(android.view.Gravity.CENTER_VERTICAL);
         head.setPadding(0, ui.dp(10), 0, 0);
         TextView lab = ui.text(label, 14.5f, M3.ON_SURFACE, true);
         head.addView(lab, ui.weight(1));
-        android.widget.Switch sw = SheetKit.tintedSwitch(act, ui, on);
+        ToggleSwitch sw = SheetKit.tintedSwitch(act, ui, on);
         head.addView(sw);
         swRef[0] = sw;
         block.addView(head);

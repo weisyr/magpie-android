@@ -26,8 +26,7 @@ final class LayoutScaleSheet {
     }
 
     static void show(final Activity act, final Ui ui) {
-        SheetPanel.show(act, ui, "布局/字体大小",
-                "选完立刻生效。「自适应」按屏幕和系统字体自动算，其余是固定倍率。",
+        SheetPanel.show(act, ui, "字体大小",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {
@@ -53,6 +52,11 @@ final class LayoutScaleSheet {
                                     Prefs.setLayoutMode(act, want);
                                     // v3：抽屉不关、页面不重建——原地重建这扇抽屉，
                                     // 整页重建推迟到菜单关掉以后。
+                                    if (act instanceof NativeHome) {
+                                        MenuSheet.traceMenu("LayoutScaleSheet callback");
+                                        MenuSheet.rebuildInPlace(act);
+                                        ((NativeHome) act).applyThemeLive();
+                                    }
                                     SheetPanel.rebuild(dlg);
                                     ThemeSwitch.requestRecreateOnClose();
                                 });
@@ -86,13 +90,18 @@ final class LayoutScaleSheet {
                                 Prefs.setTextScaleIndex(act, 0);
                                 // v3：抽屉不关、页面不重建——原地重建这扇抽屉，
                                 // 整页重建推迟到菜单关掉以后。
+                                if (act instanceof NativeHome) {
+                                    MenuSheet.traceMenu("LayoutScaleSheet callback");
+                                        MenuSheet.rebuildInPlace(act);
+                                        ((NativeHome) act).applyThemeLive();
+                                }
                                 SheetPanel.rebuild(dlg);
                                 ThemeSwitch.requestRecreateOnClose();
                             }
                         });
                         list.addView(reset);
                     }
-                });
+                }, true);   // 这扇抽屉按内容高度贴合，不撑到屏高 88%
     }
 
     private static String currentText(Activity act, int cur) {

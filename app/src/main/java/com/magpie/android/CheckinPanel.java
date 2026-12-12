@@ -30,7 +30,6 @@ final class CheckinPanel {
         final LinearLayout summaryBox = ui.column();
         final LinearLayout listBox = ui.column();
         SheetPanel.show(host, ui, "签到状态检查",
-                "只能补「今天」这一签；之前漏掉的上游不接受补签。",
                 (list, dlg) -> {
                     list.addView(summaryBox);
                     ScrollView sc = new ScrollView(host);

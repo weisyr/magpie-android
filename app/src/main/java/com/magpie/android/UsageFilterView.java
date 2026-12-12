@@ -415,7 +415,7 @@ final class UsageFilterView {
         }
         final String cur = currentValue == null ? "" : currentValue;
 
-        SheetPanel.show(host, ui, title, "共 " + (labels.size() - 1) + " 项",
+        SheetPanel.show(host, ui, title,
                 (list, dlg) -> {
                     LinearLayout card = SheetKit.whiteCard(host, ui);
                     for (int i = 0; i < labels.size(); i++) {

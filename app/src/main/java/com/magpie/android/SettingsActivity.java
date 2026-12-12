@@ -5,7 +5,6 @@ import android.app.NotificationManager;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,7 +16,6 @@ import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -36,8 +34,7 @@ import android.widget.Toast;
 public class SettingsActivity extends Activity {
 
     private EditText port;
-    private Switch lan;
-    private Switch shellAutoCheck;
+    private ToggleSwitch lan;
     private EditText webReleaseCustomMinutes;
 
     /** 后台 WebView 释放时间当前选的是哪一段：0 从不 / 1=10分 / 2=15分 / 3=30分 / 4 自定义。 */
@@ -91,22 +88,6 @@ public class SettingsActivity extends Activity {
         // 打开设置时对一下：magpie 网页里改过共享的话，以那边为准回写壳
         syncLanFromMagpie();
 
-        // 外观：深色 / 浅色 / 跟随系统（分段选择，选了立刻生效）
-        final int tm = Prefs.themeMode(this);
-        ((LinearLayout) findViewById(R.id.theme_seg)).addView(
-                SheetKit.segmented(this, ui,
-                        new String[]{getString(R.string.settings_theme_system),
-                                getString(R.string.settings_theme_dark),
-                                getString(R.string.settings_theme_light)},
-                        tm == 1 ? 1 : tm == 2 ? 2 : 0, index -> {
-                            int mode = index == 1 ? 1 : index == 2 ? 2 : 0;
-                            if (mode == Prefs.themeMode(SettingsActivity.this)) {
-                                return;
-                            }
-                            Prefs.setThemeMode(SettingsActivity.this, mode);
-                            recreate();
-                        }));
-
         // 数字单位：英文 K/M/B ↔ 中文 万/亿，选了立刻生效
         ((LinearLayout) findViewById(R.id.units_seg)).addView(
                 SheetKit.segmented(this, ui,
@@ -145,12 +126,6 @@ public class SettingsActivity extends Activity {
             setResult(RESULT_OK);
             finish();
         });
-
-        // App 自更新：自动检查开关 + 下载镜像选择
-        shellAutoCheck = findViewById(R.id.shell_auto_check);
-        shellAutoCheck.setChecked(Prefs.shellAutoCheck(this));
-        shellAutoCheck.setOnCheckedChangeListener((button, checked) ->
-                Prefs.setShellAutoCheck(SettingsActivity.this, checked));
 
         paint();
     }
@@ -216,11 +191,19 @@ public class SettingsActivity extends Activity {
     }
 
     private void openBatterySettings() {
+        // 跳到本 App 的系统「应用详情」页（电池/权限/通知都在那一页里）。
+        // 原来用 ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，在 targetSdk 28 上
+        // 常被系统直接拒绝、没有反应；应用详情页是通用入口，必定能打开。
         try {
-            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:" + getPackageName())));
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
         } catch (Exception e) {
-            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -347,8 +330,7 @@ public class SettingsActivity extends Activity {
         ((TextView) findViewById(R.id.settings_title)).setTextColor(c[M3.ON_SURFACE]);
 
         int[] cards = {R.id.card_port, R.id.card_lan, R.id.card_background,
-                R.id.card_background_guide, R.id.card_appearance, R.id.card_units,
-                R.id.card_shell_update};
+                R.id.card_background_guide, R.id.card_units};
         for (int id : cards) {
             View card = findViewById(id);
             card.setBackground(ui.card(18));
@@ -360,23 +342,20 @@ public class SettingsActivity extends Activity {
         }
 
         int[] labels = {R.id.label_port, R.id.label_web_memory, R.id.label_background_guide,
-                R.id.label_appearance, R.id.label_units, R.id.label_shell_update};
+                R.id.label_units};
         for (int id : labels) {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE]);
         }
         int[] hints = {R.id.hint_port, R.id.hint_lan, R.id.hint_web_memory,
-                R.id.hint_background_guide, R.id.hint_appearance, R.id.hint_units,
-                R.id.hint_shell_auto_check};
+                R.id.hint_background_guide, R.id.hint_units};
         for (int id : hints) {
             ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE_VARIANT]);
         }
 
         field(port);
         field(webReleaseCustomMinutes);
-        tintSwitch(lan);
-        ((Switch) lan).setTextColor(c[M3.ON_SURFACE]);
-        ((Switch) shellAutoCheck).setTextColor(c[M3.ON_SURFACE]);
-        tintSwitch(shellAutoCheck);
+        lan.refreshTheme(ui);
+        lan.setTextColor(c[M3.ON_SURFACE]);
 
         // 镜像选择框已移到更新设置页，这里不再有
 
@@ -397,17 +376,6 @@ public class SettingsActivity extends Activity {
         e.setBackground(bg);
         e.setTextColor(c[M3.ON_SURFACE]);
         e.setHintTextColor(c[M3.ON_SURFACE_VARIANT]);
-    }
-
-    private void tintSwitch(Switch sw) {
-        ColorStateList thumb = new ColorStateList(
-                new int[][]{{android.R.attr.state_checked}, {-android.R.attr.state_checked}},
-                new int[]{c[M3.ON_PRIMARY], c[M3.OUTLINE]});
-        ColorStateList track = new ColorStateList(
-                new int[][]{{android.R.attr.state_checked}, {-android.R.attr.state_checked}},
-                new int[]{c[M3.PRIMARY], c[M3.SURFACE_CONTAINER_HIGHEST]});
-        sw.setThumbTintList(thumb);
-        sw.setTrackTintList(track);
     }
 
     /** 白底幽灵按钮：v3 次操作（Dlg 里次按钮同款：白卡底 + 深字）。 */

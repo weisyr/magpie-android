@@ -10,7 +10,7 @@
     <string name="status_settings">设置</string>
     <string name="status_retry">重试</string>
 
-    <string name="settings_title">设置</string>
+    <string name="settings_title">更多设置</string>
     <string name="settings_gateway_port">网关端口</string>
     <string name="settings_gateway_port_hint">3425 是 magpie 的默认值；端口需 ≥1024（小于 1024 为系统保留，会回退默认）</string>
     <string name="settings_lan">允许局域网访问</string>
@@ -27,7 +27,7 @@
     <string name="header_stopped">已停止</string>
 
 
-    <string name="act_settings">设置</string>
+    <string name="act_settings">更多设置</string>
 
     <string name="about_app">Magpie for Android</string>
     <string name="about_upstream">magpie 官方项目</string>

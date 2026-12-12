@@ -97,6 +97,19 @@ public final class MenuSheet {
      */
     private static java.lang.ref.WeakReference<Dialog> sMenu;
     private static java.lang.ref.WeakReference<Activity> sMenuOwner;
+    private static Host sHost;
+    private static Ui sUi;
+    private static BuiltMenu sBuilt;
+    /** 「隐藏最近任务」那只开关：菜单是单例，复开时靠它把开关拨回 Prefs 的值。 */
+    private static java.lang.ref.WeakReference<ToggleSwitch> sHideRecentsSw;
+
+    /** 菜单复开时把隐藏最近任务开关拨回 Prefs 的有效值。 */
+    private static void refreshHideRecentsSwitch(Activity act) {
+        ToggleSwitch sw = sHideRecentsSw == null ? null : sHideRecentsSw.get();
+        if (sw != null) {
+            sw.setChecked(Prefs.hideFromRecents(act));
+        }
+    }
 
     /** 当前正在显示的菜单（宿主已死/已关的就不算），没有则 null。 */
     private static Dialog currentMenu() {
@@ -110,39 +123,104 @@ public final class MenuSheet {
         return null;
     }
 
+    /** 菜单重铺诊断：写文件（诊断包不带内存 AppTrace），我这边能直接读。 */
+    static void traceMenu(String msg) {
+        try {
+            java.io.File f = new java.io.File(
+                    "/sdcard/Download/DSH-Go/magpie-menu-trace.txt");
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date()) + " " + msg + "\n");
+            w.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 主题/字号改了以后原地重铺菜单（同一扇弹窗，不动窗口层级）。 */
+    static void rebuildInPlace(android.app.Activity act) {
+        BuiltMenu b = sBuilt;
+        Ui ui = sUi;
+        Host host = sHost;
+        traceMenu("rebuildInPlace act=" + (act == null ? "null" : act.getClass().getSimpleName())
+                + " b=" + (b != null) + " ui=" + (ui != null) + " host=" + (host != null)
+                + " showing=" + (b != null && b.dialog != null && b.dialog.isShowing()));
+        if (b == null || b.dialog == null || !b.dialog.isShowing()) {
+            traceMenu("  ABORT: menu not showing");
+            return;
+        }
+        if (ui == null || host == null) {
+            traceMenu("  ABORT: ui/host null");
+            return;
+        }
+        ui.refresh();
+        int sheetBg = ui.pageBg();
+        b.bg.setColor(sheetBg);
+        // 顶部渐变遮罩也要跟着换肤：从「新底色 → 全透明」，否则切深色主题后
+        // 标题下面还是一条浅色的渐变带（截图里圈出来的那块）。
+        b.scrimBg.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+        b.scrimBg.setColors(new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
+        b.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
+        b.title.setTextColor(ui.col(M3.ON_SURFACE));
+        b.list.removeAllViews();
+        renderMenuRows(act, ui, host, b.dialog, b.list, b.titles, b.groups);
+        b.root.requestLayout();
+        b.root.invalidate();
+        traceMenu("  OK rows=" + b.list.getChildCount()
+                + " textScale=" + ui.textScale);
+    }
+
+    /**
+     * 任一抽屉关掉时由 {@link SheetPanel} 回调：如果刚在抽屉里换过主题/字号，
+     * 就把还开着（但仍是旧配色）的菜单重建一次，让它带着新主题露出来。
+     * 闸门是 ThemeSwitch 的待刷新标志，没换过就什么也不做。
+     */
+    static void onSheetDismissed(android.app.Activity act) {
+        if (!ThemeSwitch.takePendingRecreate()) {
+            return;
+        }
+        rebuildInPlace(act);
+    }
+
+    /** 关闭当前菜单（打开新手引导等全屏页时调用，避免菜单盖在引导下面）。 */
+    static void closeMenu() {
+        Dialog d = currentMenu();
+        if (d != null) {
+            try {
+                d.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     /** 菜单是不是已经开着（上滑开菜单时用：开着就不再起新手势）。 */
     static boolean isMenuShowing() {
         return currentMenu() != null;
     }
 
-    private static void registerMenu(Dialog d, Activity act) {
+    private static void registerMenu(Dialog d, Activity act, BuiltMenu built) {
         sMenu = new java.lang.ref.WeakReference<>(d);
         sMenuOwner = new java.lang.ref.WeakReference<>(act);
+        sBuilt = built;
         d.setOnDismissListener(dlg -> {
             if (sMenu != null && sMenu.get() == dlg) {
                 sMenu = null;
                 sMenuOwner = null;
+                sBuilt = null;
             }
-            // v3：抽屉里换过主题/字号、重建被推迟到菜单关掉以后——菜单真关了
-            // 才在这里补一次 recreate。宿主已死/正在重建时不触发（新 Activity
-            // 的 onCreate 会把标志清掉，旧 Activity 上也不再重建）。
-            if (ThemeSwitch.takePendingRecreate()
-                    && act != null && !act.isFinishing() && !act.isDestroyed()) {
-                final Activity owner = act;
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    if (!owner.isFinishing() && !owner.isDestroyed()) {
-                        ThemeSwitch.recreate(owner);
-                    }
-                });
-            }
+            // 主题/字号现在由 NativeHome.applyThemeLive() 原地换肤，菜单/主页
+            // 都当场更新；菜单关掉时不再重建 Activity。
+            ThemeSwitch.takePendingRecreate();
         });
     }
 
     static Dialog show(final android.app.Activity act, final Ui ui, final Host host) {
+        sHost = host;
+        sUi = ui;
         Dialog existing = currentMenu();
         if (existing != null) {
             Activity owner = sMenuOwner == null ? null : sMenuOwner.get();
             if (owner == act) {
+                refreshHideRecentsSwitch(act);
                 return existing;
             }
             try {
@@ -153,7 +231,7 @@ public final class MenuSheet {
             sMenuOwner = null;
         }
         BuiltMenu built = buildMenu(act, ui, host, false);
-        registerMenu(built.dialog, act);
+        registerMenu(built.dialog, act, built);
         built.dialog.show();
         return built.dialog;
     }
@@ -163,11 +241,28 @@ public final class MenuSheet {
         final Dialog dialog;
         final View root;
         final SheetPanel.SwipeDrag drag;
+        final LinearLayout list;
+        final String[][] titles;
+        final Group[] groups;
+        final GradientDrawable bg;
+        final GradientDrawable scrimBg;
+        final View handle;
+        final TextView title;
 
-        BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag) {
+        BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag,
+                  LinearLayout list, String[][] titles, Group[] groups,
+                  GradientDrawable bg, GradientDrawable scrimBg,
+                  View handle, TextView title) {
             this.dialog = dialog;
             this.root = root;
             this.drag = drag;
+            this.list = list;
+            this.titles = titles;
+            this.groups = groups;
+            this.bg = bg;
+            this.scrimBg = scrimBg;
+            this.handle = handle;
+            this.title = title;
         }
     }
 
@@ -212,7 +307,7 @@ public final class MenuSheet {
             return null;
         }
         BuiltMenu built = buildMenu(act, ui, host, true);
-        registerMenu(built.dialog, act);
+        registerMenu(built.dialog, act, built);
         int h = SheetPanel.sheetHeightPx(act);
         built.root.setTranslationY(h);
         built.dialog.show();
@@ -234,15 +329,20 @@ public final class MenuSheet {
 
     private static BuiltMenu buildMenu(final android.app.Activity act, final Ui ui,
                                    final Host host, boolean forSwipeUp) {
+        // 统一的菜单构建入口：两条打开路径（点 ⋮ / 底栏上滑）都经过这里，
+        // 所以 sUi/sHost 必须在这里记，不能只在 show() 里记——否则上滑开的菜单
+        // 后面重建时 sUi/sHost 是 null（实测日志：ui=false host=false）。
+        sUi = ui;
+        sHost = host;
         // 旧标题数组：唯一的标题来源，分组只存旧下标，分发下标一个都不动。
         final String[][] titles = {
-                {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "布局/字体大小"},
+                {"打开控制后台", "界面主题", "错误诊断", "AI 排查端口", "字体大小"},
                 {"重启网关", "悬浮球保活", "保活策略实验室", "查看日志",
                         "安装 Antigravity CLI", "固定网关当前访问密钥（K值）", "隐藏最近任务（防误删）",
                         "自定义顶栏"},
                 {"导入本地插件", "插件 Chrome 登录", "文件管理器", "存储分析", "导入 magpie 备份", "导出 magpie 备份"},
                 {"检查 magpie 更新", "检查 App 更新", "更新设置"},
-                {"复制网页登录链接", "用浏览器打开", "设置", "关于", "新手引导"},
+                {"复制网页登录链接", "用浏览器打开", "更多设置", "关于", "新手引导"},
         };
 
         // 新分组：1（主卡）+ 3 + 6 + 6 + 4 + 3 + 3 + 1 = 27 项，一个不少。
@@ -252,13 +352,12 @@ public final class MenuSheet {
                         new Item(0, 1, R.drawable.ic_image, "五套观感", false),
                         new Item(0, 4, R.drawable.ic_sliders_horizontal),
                         new Item(1, 7, R.drawable.ic_layout_dashboard)}),
-                new Group("网关与保活", R.drawable.ic_server, Pastel.SKY, new Item[]{
+                new Group("后台保活", R.drawable.ic_server, Pastel.SKY, new Item[]{
                         // 「重启网关」只在标题行右侧那颗药丸里，组里不再重复
+                        // 「查看日志」「固定网关访问密钥」已移到「诊断与连接」
                         new Item(1, 1, R.drawable.ic_aperture),
                         new Item(1, 2, R.drawable.ic_flask_conical, "实验", true),
-                        new Item(1, 6, R.drawable.ic_eye),
-                        new Item(1, 5, R.drawable.ic_shield_check),
-                        new Item(1, 3, R.drawable.ic_file_text)}),
+                        new Item(1, 6, R.drawable.ic_eye)}),
                 new Group("插件与数据", R.drawable.ic_plug, Pastel.VIOLET, new Item[]{
                         new Item(2, 0, R.drawable.ic_folder),
                         new Item(2, 1, R.drawable.ic_copy),
@@ -269,6 +368,8 @@ public final class MenuSheet {
                 new Group("诊断与连接", R.drawable.ic_circle_alert, Pastel.ROSE, new Item[]{
                         new Item(0, 2, R.drawable.ic_stethoscope),
                         new Item(0, 3, R.drawable.ic_bot),
+                        new Item(1, 3, R.drawable.ic_file_text),          // 查看日志：第三位
+                        new Item(1, 5, R.drawable.ic_shield_check),      // 固定网关访问密钥：复制到链接之上
                         new Item(4, 0, R.drawable.ic_link),
                         new Item(4, 1, R.drawable.ic_external_link)}),
                 new Group("更新", R.drawable.ic_package, Pastel.MINT, new Item[]{
@@ -338,6 +439,60 @@ public final class MenuSheet {
         scroll.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        renderMenuRows(act, ui, host, dialog, list, titles, groups);
+
+        // 顶部渐变过渡遮罩：列表内容在标题下方柔和淡出，而不是被硬切一刀。
+        // 高度 28dp —— 上版 56dp 太长、第一张卡离顶太远，这版取中间值。
+        final int scrimH = ui.dp(28);
+        int sheetBg = ui.pageBg();
+        GradientDrawable scrimBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
+        View scrim = new View(act);
+        scrim.setBackground(scrimBg);
+
+        scroll.setClipToPadding(false);
+        scroll.setPadding(0, scrimH, 0, 0);   // 首屏内容从遮罩下缘开始，不压到遮罩里
+
+        FrameLayout scrollWrap = new FrameLayout(act);
+        scrollWrap.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, scrimH);
+        scrimLp.gravity = Gravity.TOP;
+        scrollWrap.addView(scrim, scrimLp);
+        root.addView(scrollWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            // 高度走全站统一口径（SheetPanel.sheetHeightPx，屏高 88%），
+            // 和所有抽屉页一样高。
+            int hp = act.getResources().getDisplayMetrics().heightPixels;
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.min(SheetPanel.sheetHeightPx(act), hp));
+            if (forSwipeUp) {
+                // 上滑开菜单：窗口自己的入场动画关掉，面板由手指带进来。
+                w.setWindowAnimations(0);
+            }
+        }
+        // 下滑关闭（和所有抽屉同一套）：抓手条、标题行直接拖；
+        // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
+        SheetPanel.SwipeDrag drag =
+                SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
+        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, scrimBg, handle, title);
+    }
+
+    /**
+     * 把菜单的行（主卡 + 7 个折叠分组）铺进 {@code list}。抽出来是为了
+     * 主题/字号改了以后能在同一扇弹窗里原地重铺一遍，不重建窗口、不动层级。
+     */
+    private static void renderMenuRows(final Activity act, final Ui ui, final Host host,
+                                       final Dialog dialog, final LinearLayout list,
+                                       final String[][] titles, final Group[] groups) {
         // 主卡：打开控制后台（旧下标 (0, 0)）。渐变走主题令牌，不硬编码浅色。
         // 控制后台是独立 Activity，宿主返回 true：菜单留着，从网页回来直接回到菜单。
         list.addView(heroCard(act, ui, () -> {
@@ -416,40 +571,37 @@ public final class MenuSheet {
                 // 打开页面时菜单不关：子页（抽屉/弹窗/Activity）盖在上面，
                 // 它一关，底下的菜单直接露出来，就是「返回主菜单」。
                 // 即时动作宿主返回 false，菜单按老样子关掉。
+                // 「隐藏最近任务」开关（旧下标 (1, 6)）的根因和修复：
+                // 点整行和点开关走的是同一条 run，但原来只有点开关会翻开关视图
+                // （平台 Switch 点按自翻），点行只翻 Prefs 不碰视图；菜单又不关
+                // （keepMenu=true），错的状态就一直摆在眼前。之后再点开关，
+                // 开关自翻和 Prefs 翻的方向永远反着，越点越错。所以 run 跑完
+                // 一律重读 Prefs 的有效值拨回开关——点开关时这是空操作，点行时
+                // 才把开关拨到新值；开关本身也只在 buildMenu 时按 Prefs 置过
+                // 一次，复开时再拨一次（见 refreshHideRecentsSwitch）。
+                final ToggleSwitch[] hideSw = new ToggleSwitch[1];
                 Runnable run = () -> {
                     if (!host.onMenuAction(og, oi, itemTitle)) {
                         dialog.dismiss();
                     }
+                    if (hideSw[0] != null) {
+                        hideSw[0].setChecked(Prefs.hideFromRecents(act));
+                    }
                 };
+                // 「界面主题」右侧小字显示当前选中的主题名（而不是固定的「五套观感」）
+                final Item shown = (og == 0 && oi == 1)
+                        ? new Item(item.oldG, item.oldI, item.icon, M3.theme(act).name, false)
+                        : item;
                 View row;
                 if (og == 1 && oi == 6) {
-                    // 「隐藏最近任务」：开关挂在这一行上（旧下标 (1, 6)）。
-                    // 关闭态用中性灰，不用红色；打开态用主色。和设置页同一套 tint。
-                    android.widget.Switch sw = new android.widget.Switch(act);
-                    sw.setChecked(Prefs.hideFromRecents(act));
-                    sw.setClickable(true);
-                    try {
-                        android.content.res.ColorStateList thumb =
-                                new android.content.res.ColorStateList(
-                                        new int[][]{
-                                                {android.R.attr.state_checked},
-                                                {-android.R.attr.state_checked}},
-                                        new int[]{ui.col(M3.ON_PRIMARY), ui.col(M3.OUTLINE)});
-                        android.content.res.ColorStateList track =
-                                new android.content.res.ColorStateList(
-                                        new int[][]{
-                                                {android.R.attr.state_checked},
-                                                {-android.R.attr.state_checked}},
-                                        new int[]{ui.col(M3.PRIMARY),
-                                                ui.col(M3.SURFACE_CONTAINER_HIGHEST)});
-                        sw.setTrackTintList(track);
-                        sw.setThumbTintList(thumb);
-                    } catch (Exception ignored) {
-                    }
+                    ToggleSwitch sw = SheetKit.tintedSwitch(act, ui,
+                            Prefs.hideFromRecents(act));
+                    hideSw[0] = sw;
+                    sHideRecentsSw = new java.lang.ref.WeakReference<>(sw);
                     sw.setOnClickListener(v -> run.run());
-                    row = menuRow(act, ui, item, itemTitle, run, sw);
+                    row = menuRow(act, ui, shown, itemTitle, run, sw);
                 } else {
-                    row = menuRow(act, ui, item, itemTitle, run, null);
+                    row = menuRow(act, ui, shown, itemTitle, run, null);
                 }
                 body.addView(row);
                 rows.add(row);
@@ -485,49 +637,6 @@ public final class MenuSheet {
             });
         }
 
-        // 顶部渐变过渡遮罩：列表内容在标题下方柔和淡出，而不是被硬切一刀。
-        // 高度 28dp —— 上版 56dp 太长、第一张卡离顶太远，这版取中间值。
-        final int scrimH = ui.dp(28);
-        int sheetBg = ui.pageBg();
-        GradientDrawable scrimBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
-        View scrim = new View(act);
-        scrim.setBackground(scrimBg);
-
-        scroll.setClipToPadding(false);
-        scroll.setPadding(0, scrimH, 0, 0);   // 首屏内容从遮罩下缘开始，不压到遮罩里
-
-        FrameLayout scrollWrap = new FrameLayout(act);
-        scrollWrap.addView(scroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, scrimH);
-        scrimLp.gravity = Gravity.TOP;
-        scrollWrap.addView(scrim, scrimLp);
-        root.addView(scrollWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        dialog.setContentView(root);
-        Window w = dialog.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(Gravity.BOTTOM);
-            // 高度走全站统一口径（SheetPanel.sheetHeightPx，屏高 88%），
-            // 和所有抽屉页一样高。
-            int hp = act.getResources().getDisplayMetrics().heightPixels;
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.min(SheetPanel.sheetHeightPx(act), hp));
-            if (forSwipeUp) {
-                // 上滑开菜单：窗口自己的入场动画关掉，面板由手指带进来。
-                w.setWindowAnimations(0);
-            }
-        }
-        // 下滑关闭（和所有抽屉同一套）：抓手条、标题行直接拖；
-        // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
-        SheetPanel.SwipeDrag drag =
-                SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap, titleRow, title);
-        return new BuiltMenu(dialog, root, drag);
     }
 
     /** 主卡：打开控制后台。渐变走 PRIMARY → TERTIARY 令牌，深色/五套观感都跟得上。 */
@@ -616,13 +725,8 @@ public final class MenuSheet {
             trlp.leftMargin = ui.dp(8);
             trlp.gravity = Gravity.CENTER_VERTICAL;
             row.addView(trailing, trlp);
-        } else {
-            TextView chev = ui.text("›", 17, M3.ON_SURFACE_VARIANT, false);
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp.leftMargin = ui.dp(8);
-            row.addView(chev, clp);
         }
+        // 小类目行右侧不再画 ›（应用户要求），开关行仍保留它自己的 trailing。
 
         row.setOnClickListener(v -> action.run());
         return row;

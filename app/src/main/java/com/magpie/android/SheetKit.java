@@ -157,32 +157,13 @@ final class SheetKit {
     }
 
     /**
-     * 开关：和菜单「隐藏最近任务」那只同一套 tint。
-     * 打开 = 主色轨道 + 白字拇指；关闭 = 中性灰轨道，绝不用红色（红=错误/危险）。
+     * 开关：全站唯一的 iOS 风格开关（见 {@link ToggleSwitch}）。
+     * 打开 = 蓝轨道 + 白圆钮 + 轨道里白字 ON；关闭 = 浅色轨道 + 蓝圆钮 + 蓝字 OFF。
+     * 行为和原来那只平台 Switch 一模一样（点按自翻、setChecked、监听、enable），
+     * 只是样子换了；各处原来的 Prefs / 回调一个字不用改。
      */
-    static android.widget.Switch tintedSwitch(Activity act, Ui ui, boolean checked) {
-        android.widget.Switch sw = new android.widget.Switch(act);
-        sw.setChecked(checked);
-        sw.setClickable(true);
-        try {
-            android.content.res.ColorStateList thumb =
-                    new android.content.res.ColorStateList(
-                            new int[][]{
-                                    {android.R.attr.state_checked},
-                                    {-android.R.attr.state_checked}},
-                            new int[]{ui.col(M3.ON_PRIMARY), ui.col(M3.OUTLINE)});
-            android.content.res.ColorStateList track =
-                    new android.content.res.ColorStateList(
-                            new int[][]{
-                                    {android.R.attr.state_checked},
-                                    {-android.R.attr.state_checked}},
-                            new int[]{ui.col(M3.PRIMARY),
-                                    ui.col(M3.SURFACE_CONTAINER_HIGHEST)});
-            sw.setTrackTintList(track);
-            sw.setThumbTintList(thumb);
-        } catch (Exception ignored) {
-        }
-        return sw;
+    static ToggleSwitch tintedSwitch(Activity act, Ui ui, boolean checked) {
+        return new ToggleSwitch(act, ui, checked);
     }
 
     /**
@@ -203,7 +184,10 @@ final class SheetKit {
             TextView b = ui.text(labels[i], 13,
                     idx == cur[0] ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT, true);
             b.setGravity(Gravity.CENTER);
-            b.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+            // 分段标签一律单行、不换行；窄格子里宁可省略也不折成两行
+            b.setSingleLine(true);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            b.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             b.setLayoutParams(lp);

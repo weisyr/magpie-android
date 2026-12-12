@@ -28,14 +28,13 @@ final class FloatingBallSheet {
     }
 
     static void show(final Activity act, final Ui ui) {
-        final android.widget.Switch[] ballSwRef = new android.widget.Switch[1];
-        final android.widget.Switch[] keepSwRef = new android.widget.Switch[1];
+        final ToggleSwitch[] ballSwRef = new ToggleSwitch[1];
+        final ToggleSwitch[] keepSwRef = new ToggleSwitch[1];
         final TextView[] iconValueRef = new TextView[1];
         final TextView[] sizeValueRef = new TextView[1];
         final TextView[] keepValueRef = new TextView[1];
 
         SheetPanel.show(act, ui, "悬浮球保活",
-                "部分系统即使电源设了「无限制」，息屏后仍会掐掉网关；屏幕上有悬浮窗，冻结判定会宽松很多。",
                 (list, dlg) -> {
                     // ================= 卡片 1：悬浮球 =================
                     LinearLayout ballCard = SheetKit.whiteCard(act, ui);
@@ -44,6 +43,7 @@ final class FloatingBallSheet {
 
                     ballSwRef[0] = switchRow(act, ui, ballCard, "显示悬浮球",
                             Prefs.ballEnabled(act));
+                    ballCard.addView(padDivider(act, ui));
 
                     iconValueRef[0] = valueText(act, ui,
                             Prefs.ballIconMode(act) == Prefs.BALL_ICON_DEFAULT ? "自身图标"
@@ -51,6 +51,7 @@ final class FloatingBallSheet {
                     ballCard.addView(paramRow(act, ui, "图标",
                             "自身 logo / 相册图片 / 透明", iconValueRef[0],
                             v -> pickIcon(act, ui, iconValueRef[0])));
+                    ballCard.addView(padDivider(act, ui));
 
                     sizeValueRef[0] = valueText(act, ui, Prefs.ballSizeDp(act) + " dp");
                     ballCard.addView(paramRow(act, ui, "大小",
@@ -60,6 +61,7 @@ final class FloatingBallSheet {
                                 sizeValueRef[0].setText(n + " dp");
                                 FloatingBall.refresh(act);
                             })));
+                    ballCard.addView(padDivider(act, ui));
 
                     // 复位位置：球拖到屏幕外（比如状态栏里）够不着时用这个拉回来
                     TextView resetValue = valueText(act, ui, "复位");
@@ -79,6 +81,7 @@ final class FloatingBallSheet {
 
                     keepSwRef[0] = switchRow(act, ui, keepCard, "启用保活窗口",
                             Prefs.keepAliveEnabled(act));
+                    keepCard.addView(padDivider(act, ui));
 
                     keepValueRef[0] = valueText(act, ui, Prefs.ballKeepAliveDp(act) + " dp");
                     keepCard.addView(paramRow(act, ui, "窗口大小",
@@ -93,8 +96,8 @@ final class FloatingBallSheet {
                 });
 
         // ================= 行为 =================
-        final android.widget.Switch ballSw = ballSwRef[0];
-        final android.widget.Switch keepSw = keepSwRef[0];
+        final ToggleSwitch ballSw = ballSwRef[0];
+        final ToggleSwitch keepSw = keepSwRef[0];
         ballSw.setOnCheckedChangeListener((b, checked) -> {
             Prefs.setBallEnabled(act, checked);
             if (checked && !ensurePermission(act, ui, () -> ballSw.setChecked(false))) {
@@ -140,6 +143,9 @@ final class FloatingBallSheet {
     private static View cardHead(Activity act, Ui ui, int icon, String title, String sub) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
+        // 卡内行的左右边距和其它卡一致（12dp）：原来这里没设 padding，
+        // 图标和标题直接贴到卡边上。
+        row.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11));
         row.setLayoutParams(ui.matchWrap(8));
         row.addView(Pastel.iconBox(act, ui, icon, Pastel.hueFor(title), 30, 15),
                 new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
@@ -157,20 +163,31 @@ final class FloatingBallSheet {
         return row;
     }
 
+    /** 本页专用分隔线：左右都 16dp，和卡内行的内容两端对齐（不留末尾那条）。 */
+    private static View padDivider(Activity act, Ui ui) {
+        View v = new View(act);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        lp.leftMargin = ui.dp(16);
+        lp.rightMargin = ui.dp(16);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
     /** 开关行：标题 + 右侧 tintedSwitch，点整行也能切；返回开关供调用方挂监听。 */
-    private static android.widget.Switch switchRow(Activity act, Ui ui,
-                                                   LinearLayout card, String label, boolean on) {
+    private static ToggleSwitch switchRow(Activity act, Ui ui,
+                                          LinearLayout card, String label, boolean on) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        row.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11));
         TextView lab = ui.text(label, 14.5f, M3.ON_SURFACE, true);
         row.addView(lab, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final android.widget.Switch sw = SheetKit.tintedSwitch(act, ui, on);
+        final ToggleSwitch sw = SheetKit.tintedSwitch(act, ui, on);
         row.addView(sw);
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         card.addView(row);
-        card.addView(SheetKit.divider(act, ui));
         return sw;
     }
 
@@ -185,7 +202,8 @@ final class FloatingBallSheet {
                                  TextView value, View.OnClickListener onClick) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        // 左右 12dp，和卡里其它行一致：原来左右是 0，标题和值胶囊贴到卡边上。
+        row.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
         row.setLayoutParams(ui.matchWrap(2));
 
         LinearLayout texts = ui.column();
@@ -203,13 +221,7 @@ final class FloatingBallSheet {
                 ui.col(M3.OUTLINE_VARIANT), 1));
         row.addView(value);
 
-        View divider = new View(act);
-        divider.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
-        LinearLayout wrap = ui.column();
-        wrap.addView(row);
-        wrap.addView(divider, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        return wrap;
+        return row;
     }
 
     // ------------------------------------------------------------------
@@ -237,7 +249,7 @@ final class FloatingBallSheet {
                     for (int i = 0; i < items.length; i++) {
                         final int which = i;
                         if (i > 0) {
-                            card.addView(SheetKit.divider(act, ui));
+                            card.addView(padDivider(act, ui));
                         }
                         LinearLayout row = SheetKit.iconRow(act, ui,
                                 R.drawable.ic_image, hues[i], items[i], null, null);

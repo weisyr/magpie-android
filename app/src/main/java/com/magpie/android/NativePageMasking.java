@@ -500,7 +500,7 @@ final class NativePageMasking extends NativePage {
         // 「开」则把快照写回去。总闸状态记在壳的 Prefs.maskMaster，
         // 关着的时候子开关在设置面板里一律灰掉（防止单开一个又被总闸盖掉）。
         // v3：真 Switch + tint（开 = 主色轨道 + 白拇指，关 = 中性灰轨道，绝不用红）
-        final android.widget.Switch toggle = SheetKit.tintedSwitch(host, ui, on);
+        final ToggleSwitch toggle = SheetKit.tintedSwitch(host, ui, on);
         toggle.setContentDescription(on ? "脱敏已开启，点按关闭" : "脱敏已关闭，点按开启");
         if (maskSettings != null) {
             toggle.setOnClickListener(v -> {
@@ -1023,7 +1023,7 @@ final class NativePageMasking extends NativePage {
         // v3：走 SheetPanel + 白卡选项行（和 UsageFilterView.showOptions 同一套）：
         // 14.5sp 行、选中项薰衣草色粗字 + 右侧 ✓，行间 1px 分隔线。
         final String title = kind.equals("agent") ? "选择智能体" : "选择提供方";
-        SheetPanel.show(host, ui, title, "共 " + (names.size() - 1) + " 项",
+        SheetPanel.show(host, ui, title,
                 (list, dlg) -> {
                     LinearLayout card = SheetKit.whiteCard(host, ui);
                     for (int i = 0; i < names.size(); i++) {
@@ -1469,12 +1469,9 @@ final class NativePageMasking extends NativePage {
         if (key.isEmpty()) {
             return;
         }
-        final String sub = NativeData.pretty(NativeData.str(r, "agent", "")) + " → "
-                + (NativeData.str(r, "provider", "").isEmpty()
-                ? "厂商" : NativeData.pretty(NativeData.str(r, "provider", "")));
         // v3：走 SheetPanel（面板自带滚动，异步读到的原文直接填进 body）。
         final LinearLayout[] bodyRef = new LinearLayout[1];
-        SheetPanel.show(host, ui, "脱敏详情", sub, (list, dlg) -> {
+        SheetPanel.show(host, ui, "脱敏详情", (list, dlg) -> {
             bodyRef[0] = list;
             list.addView(ui.text("正在读取原文…", 12, M3.ON_SURFACE_VARIANT, false));
         });
@@ -1532,7 +1529,6 @@ final class NativePageMasking extends NativePage {
         final LinearLayout[] rowsRef = new LinearLayout[1];
         final TextView[] statusRef = new TextView[1];
         android.app.Dialog dlg = SheetPanel.show(host, ui, "脱敏设置",
-                "改完立刻保存到 magpie，下一个请求就生效",
                 (list, d) -> {
                     // 总闸关着时：顶部一条提示 + 所有子开关保存动作直接拦下
                     if (!masterOn) {

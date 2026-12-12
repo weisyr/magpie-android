@@ -26,7 +26,6 @@ final class TopBarSheet {
 
     static void show(final Activity act, final Ui ui) {
         SheetPanel.show(act, ui, "自定义顶栏",
-                "勾选要显示的项，选完立刻生效，最多显示 3 个。",
                 new SheetPanel.Body() {
                     @Override
                     public void build(LinearLayout list, final Dialog dlg) {
@@ -129,7 +128,7 @@ final class TopBarSheet {
                                   String label, int hue,
                                   final int bit, final int exclusiveBit,
                                   final java.util.List<Runnable> refreshers) {
-        final android.widget.Switch sw = SheetKit.tintedSwitch(act, ui,
+        final ToggleSwitch sw = SheetKit.tintedSwitch(act, ui,
                 Prefs.topbarOn(act, bit));
         LinearLayout row = SheetKit.charRow(act, ui, label, hue, name, desc, sw);
 

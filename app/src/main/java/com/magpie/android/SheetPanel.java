@@ -27,10 +27,14 @@ import android.widget.TextView;
  *
  * <p>用法：
  * <pre>
- *   Dialog d = SheetPanel.show(act, ui, "标题", "副标题", (list, dlg) -&gt; {
+ *   Dialog d = SheetPanel.show(act, ui, "标题", (list, dlg) -&gt; {
  *       list.addView(ui.text("内容", 13, M3.ON_SURFACE, false));
  *   });
  * </pre>
+ *
+ * <p>大标题统一规矩（2026-12-12 用户定）：21sp 粗体、离抽屉顶 20dp、
+ * 标题下面不再有副标题小字、内容从标题下方 25dp 处开始。所有抽屉都走
+ * 这里，所以改这一处全站跟；主菜单是另一套铬层，不受这条管。
  */
 final class SheetPanel {
 
@@ -54,11 +58,31 @@ final class SheetPanel {
         return (int) (hp * SHEET_HEIGHT_FRACTION);
     }
 
-    static Dialog show(Activity act, Ui ui, String title, String subtitle, Body body) {
+    /**
+     * 大标题：21sp 粗体（全站抽屉的统一字号，以界面主题抽屉为准）。
+     * 标题顶离抽屉顶 25dp = 根布局上边距 13dp + 抓手条 12dp；
+     * 内容从标题下方 25dp 处开始（标题下边距 25dp）。
+     * 标题下面不再有副标题小字（2026-12-12 用户定，全站抽屉统一删）。
+     */
+    static final float TITLE_SP = 21f;
+    static final int TITLE_TOP_DP = 25;
+    static final int TITLE_GAP_DP = 25;
+
+    static Dialog show(Activity act, Ui ui, String title, Body body) {
+        return show(act, ui, title, body, false);
+    }
+
+    /**
+     * @param wrapHeight true = 抽屉高度贴合内容（用于「布局/字体大小」这种很短的
+     *                   抽屉，不要硬撑到屏高 88%）；false = 全站统一 0.88 屏高。
+     */
+    static Dialog show(Activity act, Ui ui, String title, Body body, boolean wrapHeight) {
         Dialog dlg = new Dialog(act, R.style.Theme_Magpie_Sheet);
         // v2：点抽屉外的空白处不给任何响应（原来样式里 windowCloseOnTouchOutside=true，
         // 点一下外面就关了）。退出只剩返回键、下滑、和页里自己的关闭按钮。
         dlg.setCanceledOnTouchOutside(false);
+        // 抽屉关掉时若刚换过主题/字号，让还在下面开着的菜单重建一次，带新配色露出。
+        dlg.setOnDismissListener(d -> MenuSheet.onSheetDismissed(act));
 
         LinearLayout root = new LinearLayout(act);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -67,13 +91,15 @@ final class SheetPanel {
         float r = ui.dp(28);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
-        root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
+        // 上边距 13dp：抓手条 12dp + 这 13dp = 标题顶离抽屉顶正好 25dp。
+        root.setPadding(ui.dp(16), ui.dp(13), ui.dp(16),
                 ui.dp(16) + MainActivity.barHeightOf(act, "navigation_bar_height"));
 
         // 拖拽条：整条可点，点一下关闭统一面板
         android.widget.FrameLayout handleWrap = new android.widget.FrameLayout(act);
         LinearLayout.LayoutParams hwlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(28));
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(12));
+        handleWrap.setLayoutParams(hwlp);
         View handle = new View(act);
         handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
         android.widget.FrameLayout.LayoutParams hlp =
@@ -90,18 +116,10 @@ final class SheetPanel {
 
         TextView titleView = null;
         if (title != null && !title.isEmpty()) {
-            TextView t = ui.text(title, 21, M3.ON_SURFACE, true);
-            t.setPadding(ui.dp(4), 0, 0, ui.dp(4));
+            TextView t = ui.text(title, TITLE_SP, M3.ON_SURFACE, true);
+            t.setPadding(ui.dp(4), 0, 0, ui.dp(TITLE_GAP_DP));
             root.addView(t);
             titleView = t;
-        }
-        TextView subtitleView = null;
-        if (subtitle != null && !subtitle.isEmpty()) {
-            TextView s = ui.text(subtitle, 12.5f, M3.ON_SURFACE_VARIANT, false);
-            s.setLineSpacing(ui.dp(2), 1f);
-            s.setPadding(ui.dp(4), 0, 0, ui.dp(10));
-            root.addView(s);
-            subtitleView = s;
         }
 
         DragScrollView scroll = new DragScrollView(act);
@@ -110,8 +128,10 @@ final class SheetPanel {
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(scroll, wrapHeight
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         try {
             body.build(list, dlg);
@@ -126,7 +146,8 @@ final class SheetPanel {
             w.setGravity(Gravity.BOTTOM);
             int hp = act.getResources().getDisplayMetrics().heightPixels;
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.min(sheetHeightPx(act), hp));
+                    wrapHeight ? ViewGroup.LayoutParams.WRAP_CONTENT
+                            : Math.min(sheetHeightPx(act), hp));
         }
         // 下滑关闭：抓手条和标题区直接拖；内容区只在已滚到顶且往下拉时接管，
         // 正常上下滚动不受影响。点抓手条（没拖动）还是原来的点一下关闭。
@@ -136,7 +157,7 @@ final class SheetPanel {
             attachSwipeDismiss(dlg, root, scroll, handleWrap);
         }
         STATES.put(dlg, new SheetState(act, ui, body, root, bg,
-                handleWrap, handle, titleView, subtitleView, scroll, list));
+                handleWrap, handle, titleView, scroll, list));
         dlg.show();
         return dlg;
     }
@@ -154,13 +175,12 @@ final class SheetPanel {
         final android.widget.FrameLayout handleWrap;
         final View handle;
         final TextView titleView;
-        final TextView subtitleView;
         final DragScrollView scroll;
         final LinearLayout list;
 
         SheetState(Activity act, Ui ui, Body body, LinearLayout root,
                    GradientDrawable bg, android.widget.FrameLayout handleWrap,
-                   View handle, TextView titleView, TextView subtitleView,
+                   View handle, TextView titleView,
                    DragScrollView scroll, LinearLayout list) {
             this.act = act;
             this.ui = ui;
@@ -170,7 +190,6 @@ final class SheetPanel {
             this.handleWrap = handleWrap;
             this.handle = handle;
             this.titleView = titleView;
-            this.subtitleView = subtitleView;
             this.scroll = scroll;
             this.list = list;
         }
@@ -199,21 +218,15 @@ final class SheetPanel {
         Ui ui = st.ui;
         ui.refresh();
         st.bg.setColor(ui.pageBg());
-        st.root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16),
+        st.root.setPadding(ui.dp(16), ui.dp(13), ui.dp(16),
                 ui.dp(16) + MainActivity.barHeightOf(st.act, "navigation_bar_height"));
-        st.handleWrap.getLayoutParams().height = ui.dp(28);
+        st.handleWrap.getLayoutParams().height = ui.dp(12);
         st.handleWrap.requestLayout();
         st.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
         if (st.titleView != null) {
-            st.titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(21));
+            st.titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(TITLE_SP));
             st.titleView.setTextColor(ui.col(M3.ON_SURFACE));
-            st.titleView.setPadding(ui.dp(4), 0, 0, ui.dp(4));
-        }
-        if (st.subtitleView != null) {
-            st.subtitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12.5f));
-            st.subtitleView.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
-            st.subtitleView.setLineSpacing(ui.dp(2), 1f);
-            st.subtitleView.setPadding(ui.dp(4), 0, 0, ui.dp(10));
+            st.titleView.setPadding(ui.dp(4), 0, 0, ui.dp(TITLE_GAP_DP));
         }
         int sy = st.scroll.getScrollY();
         st.list.removeAllViews();

@@ -2,7 +2,13 @@ package com.magpie.android;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -23,7 +29,7 @@ import android.widget.TextView;
 final class FeatureGuide {
 
     /** 每一步：目标控件 + 标题 + 说明 + 指向方向（1=气泡在目标下方，-1=上方）。 */
-    private static final int N = 3;
+    private static final int N = 4;
 
     private FeatureGuide() {
     }
@@ -50,6 +56,9 @@ final class FeatureGuide {
         if (idx == 0) {
             return host.guideAvatar();
         }
+        if (idx == 2) {
+            return host.guideTabBar();
+        }
         return host.guideMenu();
     }
 
@@ -59,6 +68,9 @@ final class FeatureGuide {
         }
         if (idx == 1) {
             return "点这里，打开控制后台";
+        }
+        if (idx == 2) {
+            return "从这里上滑，唤出菜单";
         }
         return "省电策略：别让系统冻结网关";
     }
@@ -72,12 +84,18 @@ final class FeatureGuide {
             return "点右上角的 ⋮，选「打开控制后台」，进入 magpie 完整网页控制台："
                     + "装插件、加供应商、改模型、看用量都在里面。";
         }
+        if (idx == 2) {
+            return "在底部这五个按钮那一行往上滑，就能唤出功能菜单；"
+                    + "里面所有抽屉卡片也都支持手势：往下滑关闭、从按钮行往上滑打开。";
+        }
         return "小米等系统会在后台冻结 App，AI 会一直卡在「正在思考」。"
                 + "在 ⋮ → 网关 → 保活策略实验室 里可以一键设成「无限制」。点下面直接带你过去。";
     }
 
     static void show(final NativeHome host, final Ui ui, final int idx) {
         final Activity act = host;
+        // 打开引导时先关掉菜单抽屉：引导是全屏遮罩，菜单留着会盖在下面/透出来。
+        MenuSheet.closeMenu();
         final View target = targetOf(host, idx);
         if (target == null || target.getWidth() == 0) {
             // 控件还没布局好，等一下再试
@@ -119,13 +137,9 @@ final class FeatureGuide {
         root.addView(ring, rlp);
 
         // ---- 气泡 ----
+        final int triH = ui.dp(10);
         LinearLayout bubble = new LinearLayout(act);
         bubble.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ui.col(M3.SURFACE));
-        bg.setCornerRadius(ui.dp(18));
-        bubble.setBackground(bg);
-        bubble.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14));
 
         TextView t = ui.text(titleOf(idx), 16, M3.ON_SURFACE, true);
         bubble.addView(t);
@@ -172,7 +186,7 @@ final class FeatureGuide {
                     show(host, ui, idx + 1);
                 } else {
                     Prefs.setFeatureGuideSeen(act, true);
-                    // 直接跳到保活策略实验室，省得用户自己翻菜单
+                    // 最后一条是省电策略：直接跳到保活策略实验室
                     try {
                         host.openPowerLabGuide();
                     } catch (Throwable ignored) {
@@ -193,32 +207,22 @@ final class FeatureGuide {
         boolean putBelow = below + ui.dp(180) < screenH;
         int left = Math.max(ui.dp(20), Math.min(cx - bubbleW / 2, screenW - bubbleW - ui.dp(20)));
         blp.leftMargin = left;
-        blp.topMargin = putBelow ? below : Math.max(ui.dp(40),
+        // 三角朝上（气泡在目标下方）时，View 整体再上移 triH，让圆角矩形顶边仍在 below；
+        // 三角朝下时 View 顶边不动，三角占底部 padding。
+        int bubbleTop = putBelow ? below : Math.max(ui.dp(40),
                 loc[1] - ui.dp(16) - ui.dp(170));
-
-        // ---- 箭头（旋转 45° 的小方块）----
-        View tail = new View(act);
-        GradientDrawable tg = new GradientDrawable();
-        tg.setColor(ui.col(M3.SURFACE));
-        tg.setCornerRadius(ui.dp(3));
-        tail.setBackground(tg);
-        tail.setRotation(45f);
-        int tailSize = ui.dp(16);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(tailSize, tailSize);
-        tlp.leftMargin = cx - tailSize / 2;
-        tlp.topMargin = (putBelow ? below : blp.topMargin) - tailSize / 2 + ui.dp(1);
-        root.addView(tail, tlp);
-
+        blp.topMargin = putBelow ? bubbleTop - triH : bubbleTop;
+        // 顶部/底部多留 triH，Drawable 才有区域画伸出的三角；内容位置不受影响。
+        bubble.setPadding(ui.dp(18),
+                ui.dp(16) + (putBelow ? triH : 0),
+                ui.dp(18),
+                ui.dp(14) + (putBelow ? 0 : triH));
+        // 三角和圆角矩形画在同一条 Path：圆角矩形避开 triH 那条，三角占住它，
+        // 两者共边一次填充——既伸出气泡外可见，又不会露缝。
+        bubble.setBackground(new BubbleDrawable(
+                ui.col(M3.SURFACE), ui.dp(18), putBelow,
+                cx - left, ui.dp(9), triH));
         root.addView(bubble, blp);
-
-        // 点遮罩空白处 = 跳过
-        root.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.setFeatureGuideSeen(act, true);
-                dlg.dismiss();
-            }
-        });
 
         dlg.setContentView(root);
         Window w = dlg.getWindow();
@@ -227,7 +231,77 @@ final class FeatureGuide {
             w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         }
-        dlg.setCanceledOnTouchOutside(true);
+        // 引导期间只允许点卡片上的按钮（跳过/下一步/去看看）；点外面、返回键都不打断。
+        dlg.setCanceledOnTouchOutside(false);
+        dlg.setCancelable(false);
         dlg.show();
+    }
+
+    /**
+     * 气泡背景：圆角矩形 + 指向三角画在同一条 Path 里，一次填充，
+     * 三角和气泡是一体的——不像独立 View 那样会因坐标取整/抗锯齿露出缝或漏点。
+     */
+    private static final class BubbleDrawable extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final int radius, triHalf, triH;
+        private final boolean pointUp;
+        private final float triCx;   // 三角中心相对气泡左边
+
+        BubbleDrawable(int color, int radius, boolean pointUp,
+                       float triCx, int triHalf, int triH) {
+            this.radius = radius;
+            this.pointUp = pointUp;
+            this.triCx = triCx;
+            this.triHalf = triHalf;
+            this.triH = triH;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        public void onBoundsChange(Rect b) {
+            path.reset();
+            float cx = b.left + triCx;
+            float lo = b.left + radius + triHalf;
+            float hi = b.right - radius - triHalf;
+            cx = hi > lo ? Math.max(lo, Math.min(cx, hi)) : b.left + b.width() / 2f;
+            if (pointUp) {
+                // 圆角矩形从 triH 以下开始；三角占住顶部 triH，尖朝上
+                path.addRoundRect(new RectF(b.left, b.top + triH, b.right, b.bottom),
+                        radius, radius, Path.Direction.CW);
+                path.moveTo(cx, b.top);
+                path.lineTo(cx + triHalf, b.top + triH);
+                path.lineTo(cx - triHalf, b.top + triH);
+            } else {
+                // 圆角矩形到 bottom-triH 为止；三角占住底部 triH，尖朝下
+                path.addRoundRect(new RectF(b.left, b.top, b.right, b.bottom - triH),
+                        radius, radius, Path.Direction.CW);
+                path.moveTo(cx - triHalf, b.bottom - triH);
+                path.lineTo(cx + triHalf, b.bottom - triH);
+                path.lineTo(cx, b.bottom);
+            }
+            path.close();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            canvas.drawPath(path, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter cf) {
+            paint.setColorFilter(cf);
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.OPAQUE;
+        }
     }
 }

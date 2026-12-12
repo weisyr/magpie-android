@@ -74,7 +74,7 @@
             android:paddingEnd="16dp"
             android:paddingBottom="14dp">
 
-            <Switch
+            <com.magpie.android.ToggleSwitch
                 android:id="@+id/lan"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -187,39 +187,6 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 外观：深色 / 浅色 / 跟随系统（分段选择，代码填入） -->
-        <LinearLayout
-            android:id="@+id/card_appearance"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:id="@+id/label_appearance"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_appearance"
-                android:textSize="15.5sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/hint_appearance"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/settings_appearance_hint"
-                android:textSize="12.5sp" />
-
-            <LinearLayout
-                android:id="@+id/theme_seg"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-        </LinearLayout>
-
         <LinearLayout
             android:id="@+id/card_units"
             android:layout_width="match_parent"
@@ -250,43 +217,6 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:orientation="vertical" />
-        </LinearLayout>
-
-        <!-- 壳（APK）自更新：自动检查开关、下载镜像选择 -->
-        <LinearLayout
-            android:id="@+id/card_shell_update"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="vertical"
-            android:paddingStart="16dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="14dp">
-
-            <TextView
-                android:id="@+id/label_shell_update"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_shell_update"
-                android:textSize="15.5sp"
-                android:textStyle="bold" />
-
-            <Switch
-                android:id="@+id/shell_auto_check"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="8dp"
-                android:text="@string/settings_shell_auto_check"
-                android:textSize="14.5sp" />
-
-            <TextView
-                android:id="@+id/hint_shell_auto_check"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_shell_auto_check_hint"
-                android:textSize="12.5sp" />
-
         </LinearLayout>
 
         <Button
