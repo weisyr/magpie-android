@@ -520,29 +520,55 @@ abstract class NativePage {
         t.setGravity(android.view.Gravity.CENTER);
         box.addView(t);
 
-        // 常驻提示：装错包（壳包 <1M）是新手最常见的问题，直接在启动页说清楚
-        boolean k = true;
+        // 三种状态分开说，别把「正在解压」误报成「装错包」：
+        //   extracted=true           → 解压已完成，正在拉起进程
+        //   extracted=false, inApk   → 正在从安装包解压（首次十几秒）
+        //   extracted=false, 不在包内 → 真的装了壳子包
+        boolean extracted = false;
+        boolean inApk = false;
         try {
-            k = new java.io.File(GatewayService.rootDir(host), "magpie").isFile()
-                    || new java.io.File(GatewayService.rootDir(host), "magpie.bak").isFile();
+            java.io.File k = new java.io.File(GatewayService.rootDir(host), "magpie");
+            java.io.File kb = new java.io.File(GatewayService.rootDir(host), "magpie.bak");
+            extracted = k.isFile() || kb.isFile();
+            if (!extracted) {
+                try {
+                    host.getAssets().open("bin/magpie.bin").close();
+                    inApk = true;
+                } catch (Throwable ignored) {
+                    inApk = false;
+                }
+            }
         } catch (Throwable ignored) {
-            k = true;
+            extracted = true;
         }
-        final boolean hasKernel = k;
+        final boolean needKernelPkg = !extracted && !inApk;
+        final String bootErr = GatewayService.bootError();
 
-        TextView s = ui.text(hasKernel
-                        ? "magpie 的内核第一次启动要解压二进制，通常十几秒。"
-                        : "没有检测到内核文件，当前安装的可能是「壳包」。",
-                12.5f, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
+        TextView s = ui.text(needKernelPkg
+                        ? "这个安装包不含内核，且手机上还没有已安装的内核。"
+                        : extracted
+                        ? "内核已就绪，正在拉起网关进程…"
+                        : "正在从安装包解压内核（首次启动通常十几秒，请稍候）。",
+                12.5f, needKernelPkg ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
         s.setGravity(android.view.Gravity.CENTER);
         s.setLayoutParams(ui.matchWrap(8));
         s.setLineSpacing(ui.dp(3), 1f);
         box.addView(s);
 
+        // 真的启动失败时，把错误原文摆出来（以前只写进日志，用户看不到）
+        if (bootErr != null && !bootErr.isEmpty()) {
+            TextView e = ui.mono(bootErr, 11, M3.ERROR);
+            e.setGravity(android.view.Gravity.CENTER);
+            e.setLineSpacing(ui.dp(3), 1f);
+            e.setLayoutParams(ui.matchWrap(10));
+            box.addView(e);
+        }
+
         TextView tip = ui.text(
-                "如果网关启动超过三分钟，请检查下载的是否是小于 1M 不带内核安装包；"
-                        + "第一次使用请下载大于等于 98M 带内核的安装包。",
-                12.5f, hasKernel ? M3.ON_SURFACE_VARIANT : M3.ERROR, false);
+                needKernelPkg
+                        ? "请下载「完整包」（含内核，约 100MB）安装；壳子包（约 649KB）只能用于升级。"
+                        : "如果卡在这里超过三分钟，点下面的「看日志」。",
+                12.5f, needKernelPkg ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
         tip.setGravity(android.view.Gravity.CENTER);
         tip.setLineSpacing(ui.dp(4), 1f);
         tip.setLayoutParams(ui.matchWrap(10));

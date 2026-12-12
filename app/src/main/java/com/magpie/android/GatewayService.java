@@ -346,8 +346,14 @@ public class GatewayService extends Service {
                             + "（uid=" + ownerUid + "）");
                 }
             }
-            patchPlugins(this);
+            // 内核解压是启动最关键的一步，先做；插件补丁只是锦上添花，
+            // 万一它出错也不能把「解压内核」堵住（曾经因此让用户卡在「没有内核」）。
             File bin = ensureBinary(this);
+            try {
+                patchPlugins(this);
+            } catch (Throwable t) {
+                appendLog("插件补丁失败（不影响启动）：" + t);
+            }
             startProcess(this, bin);
             // 关闭 magpie 自带更新后置到后台：两次 execQuiet 各可等 30s，别拖住首启（见 #48）。
             Thread q = new Thread(() -> quietOwnUpdater(bin), "magpie-quiet-updater");
