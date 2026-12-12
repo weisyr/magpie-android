@@ -405,6 +405,13 @@ public class NativeHome extends Activity {
         }
         refreshHeader(true);
         NativePage p = currentPage();
+        // 回到前台 = 用户在看：把每一页的 TTL 都作废，保证「打开就是最新」。
+        // 后台时不刷（onPause 已停掉所有定时器），所以省电不受影响。
+        for (NativePage pg : pages) {
+            if (pg != null) {
+                pg.invalidate();
+            }
+        }
         p.onAttach();
         if (MainActivity.webReturnAt > lastHandledWebReturn) {
             // 从 magpie 网页（WebView）退出/切走走回原生：强刷当前页，不等节流、不被 inFlight 挡
@@ -415,7 +422,8 @@ public class NativeHome extends Activity {
             }
             p.forceRefreshOnReturn();
         } else if (gatewayReady) {
-            p.refresh(false); // 切 Tab 走 TTL（30s 内不重复拉）
+            // 前台打开就要所见即所得：不走 30s TTL，强制拉一次
+            p.forceRefreshOnReturn();
         }
         // 自动模式：回前台补一次检查（30 分钟内不重复）
         try {
@@ -1319,9 +1327,10 @@ public class NativeHome extends Activity {
                     // 拉数据会重建页面内容，重建瞬间内容高度塌一下，ScrollView
                     // 被顶回顶部 —— 和横向滑动同时发生就成了「边滑边从下往上顶」。
                     // 有滑动时把这次刷新放到动画之后再跑。
-                    pageHost.postDelayed(() -> p.refresh(false), 260);
+                    pageHost.postDelayed(() -> p.refresh(true), 260);
                 } else {
-                    p.refresh(false);
+                    // 前台切页当作用户在看：直接拉最新，不排队等 TTL
+                    p.refresh(true);
                 }
             }
         } else {

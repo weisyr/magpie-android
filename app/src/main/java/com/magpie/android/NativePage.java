@@ -402,6 +402,16 @@ abstract class NativePage {
         });
     }
 
+    /**
+     * 让这页的「30 秒 TTL」失效：下次 refresh 一定真的去拉数据。
+     *
+     * <p>回前台时把**所有**页面都标脏，这样切到任意一页都是最新数据
+     * （所见即所得），而不是被上次的 lastLoadAt 挡住。
+     */
+    void invalidate() {
+        lastLoadAt = 0;
+    }
+
     /** 回前台/从网页返回时强刷：正在加载就记下，加载完(done)立刻再刷一次。 */
     void forceRefreshOnReturn() {
         if (loading || inFlight) {
