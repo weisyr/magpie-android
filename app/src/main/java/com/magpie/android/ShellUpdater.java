@@ -88,12 +88,19 @@ public final class ShellUpdater {
         /** APK 的 GitHub 原始直链（未拼镜像）。 */
         public final String downloadUrl;
         public final String error;
+        /** Release 的发布说明（Markdown 原文，可能为空）。 */
+        public final String notes;
 
         Result(String tag, String page, String downloadUrl, String error) {
+            this(tag, page, downloadUrl, error, "");
+        }
+
+        Result(String tag, String page, String downloadUrl, String error, String notes) {
             this.latestTag = tag;
             this.page = page;
             this.downloadUrl = downloadUrl;
             this.error = error;
+            this.notes = notes == null ? "" : notes;
         }
 
         public boolean ok() {
@@ -103,6 +110,44 @@ public final class ShellUpdater {
         /** 是否有可下载的 APK。 */
         public boolean hasApk() {
             return downloadUrl != null && !downloadUrl.isEmpty();
+        }
+    }
+
+    /**
+     * 从 releases.atom 里取选定条目后面的 {@code <content>}，粗粗去掉 HTML 标签。
+     * atom 是兜底通道（API 403 时才走），格式不完全可控，所以这里只求「有内容可看」。
+     */
+    private static String atomNotes(String body, int from) {
+        try {
+            if (from < 0) {
+                return "";
+            }
+            int c = body.indexOf("<content", from);
+            if (c < 0) {
+                return "";
+            }
+            int gt = body.indexOf('>', c);
+            int endTag = body.indexOf("</content>", gt < 0 ? c : gt);
+            if (gt < 0 || endTag < 0) {
+                return "";
+            }
+            String raw = body.substring(gt + 1, endTag);
+            // CDATA 包裹时取里面
+            int cd = raw.indexOf("<![CDATA[");
+            if (cd >= 0) {
+                int cde = raw.indexOf("]]>", cd);
+                if (cde > cd) {
+                    raw = raw.substring(cd + 9, cde);
+                }
+            }
+            raw = raw.replace("<br />", "\n").replace("<br/>", "\n").replace("<br>", "\n");
+            raw = raw.replace("</p>", "\n").replace("</li>", "\n");
+            raw = raw.replaceAll("<[^>]+>", "");
+            raw = raw.replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+            return raw.trim();
+        } catch (Throwable t) {
+            return "";
         }
     }
 
@@ -261,7 +306,10 @@ public final class ShellUpdater {
             }
             String tag = chosen.optString("tag_name", "");
             String page = chosen.optString("html_url", releasesPage());
-            return new Attempt(new Result(versionOfTag(tag), page, chosenDl, null), null);
+            // 发布说明：Release 的 body（Markdown）。自动/手动检查都把它显示出来，
+            // 以前这里根本没取，用户只能看到「发现新版本 X」，不知道改了什么。
+            String notes = chosen.optString("body", "");
+            return new Attempt(new Result(versionOfTag(tag), page, chosenDl, null, notes), null);
         } catch (Exception e) {
             return new Attempt(null, label + " " + describe(e));
         } finally {
@@ -371,6 +419,7 @@ public final class ShellUpdater {
             String marker = "Repository/";
             int idx = 0;
             String chosenTag = null;
+            int atomIdx = -1;
             while (true) {
                 int i = body.indexOf(marker, idx);
                 if (i < 0) {
@@ -381,8 +430,17 @@ public final class ShellUpdater {
                 if (end < 0) {
                     break;
                 }
-                String tag = body.substring(start, end).trim();
+                String raw = body.substring(start, end).trim();
                 idx = end;
+                // GitHub 的 atom id 是 tag:github.com,2008:Repository/<仓库id>/<tag>，
+                // 所以 "Repository/" 后面还有仓库数字 id 一段，真正的 tag 在最后一个 / 之后。
+                // 以前直接拿整段（"1490205612/v1.8.261"）去 startsWith("v")，永远不成立，
+                // 结果 API 被限流(403)时这条兜底通道一个 Release 都选不出来，等于没有兜底。
+                String tag = raw;
+                int slash = raw.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < raw.length()) {
+                    tag = raw.substring(slash + 1);
+                }
                 if (!tag.startsWith("v")) {
                     continue;
                 }
@@ -394,6 +452,7 @@ public final class ShellUpdater {
                     continue;
                 }
                 chosenTag = tag;
+                atomIdx = start;
                 break;
             }
             if (chosenTag == null) {
@@ -415,7 +474,9 @@ public final class ShellUpdater {
             }
             String dl = "https://github.com/" + OWNER + "/" + REPO
                     + "/releases/download/" + chosenTag + "/" + asset;
-            return new Attempt(new Result(ver, page, dl, null), null);
+            // atom 的 <content> 里也带发布说明（HTML），尽力取一段；取不到就是空。
+            String notes = atomNotes(body, atomIdx);
+            return new Attempt(new Result(ver, page, dl, null, notes), null);
         } catch (Exception e) {
             return new Attempt(null, label + " " + describe(e));
         } finally {

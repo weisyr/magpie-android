@@ -157,8 +157,6 @@ public final class MenuSheet {
         b.bg.setColor(sheetBg);
         // 顶部渐变遮罩也要跟着换肤：从「新底色 → 全透明」，否则切深色主题后
         // 标题下面还是一条浅色的渐变带（截图里圈出来的那块）。
-        b.scrimBg.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-        b.scrimBg.setColors(new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
         b.handle.setBackground(ui.round(ui.col(M3.OUTLINE_VARIANT), 2));
         b.list.removeAllViews();
         renderMenuRows(act, ui, host, b.dialog, b.list, b.titles, b.groups);
@@ -244,13 +242,11 @@ public final class MenuSheet {
         final String[][] titles;
         final Group[] groups;
         final GradientDrawable bg;
-        final GradientDrawable scrimBg;
         final View handle;
 
         BuiltMenu(Dialog dialog, View root, SheetPanel.SwipeDrag drag,
                   LinearLayout list, String[][] titles, Group[] groups,
-                  GradientDrawable bg, GradientDrawable scrimBg,
-                  View handle) {
+                  GradientDrawable bg, View handle) {
             this.dialog = dialog;
             this.root = root;
             this.drag = drag;
@@ -258,7 +254,6 @@ public final class MenuSheet {
             this.titles = titles;
             this.groups = groups;
             this.bg = bg;
-            this.scrimBg = scrimBg;
             this.handle = handle;
         }
     }
@@ -385,21 +380,60 @@ public final class MenuSheet {
         // v2：点抽屉外的空白处不给任何响应（样式里 windowCloseOnTouchOutside=true，
         // 点一下外面就关了）。退出只剩返回键、下滑、和页里自己的关闭按钮。
         dialog.setCanceledOnTouchOutside(false);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
+        // 用 FrameLayout 三层叠放：内容铺满 → 抓手浮在最上面。
+        // 内容铺满整扇面板，靠 root 自己的圆角背景 + clipToOutline 裁剪，
+        // 这样内容滑到顶端时，露出来的上边界就是和抽屉一致的两个 28dp 圆角
+        // （不再需要那条渐变遮罩）。
+        FrameLayout root = new FrameLayout(act);
+        final GradientDrawable bg = new GradientDrawable();
         bg.setColor(ui.pageBg());
-        float r = ui.dp(28);
+        final float r = ui.dp(28);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
-        // 底部不再留遮挡（用户要求去掉）：左右 16dp、上 10dp、下 0
-        root.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), 0);
+        root.setClipToOutline(true);   // 内容按上面的圆角矩形剪裁
 
-        // 拖拽条：整条可点，点一下关闭（用户反馈「小横条应该能关弹窗」）
+        // 层 1（底）：滚动内容，铺满整扇面板。
+        // 内容起点 28dp（实测参考图：抽屉顶边→卡片顶 43dp，减去卡片自身 14dp 上边距）。
+        final int handleH = ui.dp(28);
+        final int handleTop = ui.dp(6);          // 抓手条比之前上提 4dp（10 → 6）
+        final int contentTop = ui.dp(28);
+        SheetPanel.DragScrollView scroll = new SheetPanel.DragScrollView(act);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        // 滚动区自己就是一块「上两角同抽屉圆角」的矩形：内容往上滚时被这块
+        // 圆角形状剪裁，看上去内容上方也是圆角（而不是被一条直线切掉）。
+        final GradientDrawable clipBg = new GradientDrawable();
+        clipBg.setColor(ui.pageBg());
+        clipBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        scroll.setBackground(clipBg);
+        scroll.setClipToOutline(true);
+        LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        // 卡片左右缩进放这里（原来在 root 的 padding 上）
+        list.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        scroll.addView(list, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        renderMenuRows(act, ui, host, dialog, list, titles, groups);
+        // 滚动区从内容起点开始（圆心落在 contentTop，圆角才切在内容上沿）
+        FrameLayout.LayoutParams scLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        scLp.topMargin = contentTop;
+        root.addView(scroll, scLp);
+
+        // 层 2（中）：真实遮罩。内容往上滚时真的被它挡住（不是只裁圆角），
+        // 两端圆角取抽屉同一个半径，遮罩轮廓和抽屉顶部完全同形，不会露出方角。
+        final GradientDrawable maskBg = new GradientDrawable();
+        maskBg.setColor(ui.pageBg());
+        maskBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        View mask = new View(act);
+        mask.setBackground(maskBg);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, contentTop);
+        mlp.gravity = Gravity.TOP;
+        root.addView(mask, mlp);
+
+        // 层 3（顶）：抓手条，浮在遮罩之上；点一下关闭。
         FrameLayout handleWrap = new FrameLayout(act);
-        LinearLayout.LayoutParams hwlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(28));
-        handleWrap.setLayoutParams(hwlp);
         View handle = new View(act);
         GradientDrawable hb = ui.round(ui.col(M3.OUTLINE_VARIANT), 2);
         handle.setBackground(hb);
@@ -407,42 +441,14 @@ public final class MenuSheet {
         hlp.gravity = Gravity.CENTER;
         handleWrap.addView(handle, hlp);
         handleWrap.setOnClickListener(v -> dialog.dismiss());
-        root.addView(handleWrap);
+        FrameLayout.LayoutParams hwlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, handleH);
+        hwlp.gravity = Gravity.TOP;
+        hwlp.topMargin = handleTop;
+        hwlp.leftMargin = ui.dp(16);
+        hwlp.rightMargin = ui.dp(16);
+        root.addView(handleWrap, hwlp);
 
-        // 顶部不再有「菜单」标题行：控制台 + 重启网关两张等宽卡在列表最上面
-        // （见 renderMenuRows 的 topCardsRow），左右边和下面分组卡对齐。
-
-        SheetPanel.DragScrollView scroll = new SheetPanel.DragScrollView(act);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout list = new LinearLayout(act);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        renderMenuRows(act, ui, host, dialog, list, titles, groups);
-
-        // 顶部渐变过渡遮罩：列表内容在抓手条下方柔和淡出，而不是被硬切一刀。
-        // 高度 28dp —— 上版 56dp 太长、第一张卡离顶太远，这版取中间值。
-        final int scrimH = ui.dp(28);
-        int sheetBg = ui.pageBg();
-        GradientDrawable scrimBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{sheetBg, (sheetBg & 0x00FFFFFF)});
-        View scrim = new View(act);
-        scrim.setBackground(scrimBg);
-
-        scroll.setClipToPadding(false);
-        scroll.setPadding(0, scrimH, 0, 0);   // 首屏内容从遮罩下缘开始，不压到遮罩里
-
-        FrameLayout scrollWrap = new FrameLayout(act);
-        scrollWrap.addView(scroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, scrimH);
-        scrimLp.gravity = Gravity.TOP;
-        scrollWrap.addView(scrim, scrimLp);
-        root.addView(scrollWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         dialog.setContentView(root);
         Window w = dialog.getWindow();
@@ -463,7 +469,7 @@ public final class MenuSheet {
         // 内容区滚到顶时往下拉也接管，正常滚动不受影响。
         SheetPanel.SwipeDrag drag =
                 SheetPanel.attachSwipeDismiss(dialog, root, scroll, handleWrap);
-        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, scrimBg, handle);
+        return new BuiltMenu(dialog, root, drag, list, titles, groups, bg, handle);
     }
 
     /**

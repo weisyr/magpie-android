@@ -71,12 +71,15 @@ final class BackupImport {
         col.setPadding(0, ui.dp(8), 0, ui.dp(4));
 
         TextView hint = ui.text(
-                "选一个 magpie 导出的 .magpie-backup 文件，输入当初设置的口令。",
+                "选一个 magpie 导出的 .magpie-backup 文件，输入当初设置的口令。\n\n"
+                        + "也可以直接导入 WorkBuddy 的账号备份（.json）："
+                        + "口令留空即可，会自动识别文件类型、必要时先装好 WorkBuddy 插件，"
+                        + "再把账号写进 magpie。",
                 13, M3.ON_SURFACE_VARIANT, false);
         hint.setLineSpacing(ui.dp(2), 1f);
         col.addView(hint, ui.matchWrap(0));
 
-        final EditText pass = passField(act, ui, "备份口令");
+        final EditText pass = passField(act, ui, "备份口令（导入 WorkBuddy 账号时可留空）");
         LinearLayout.LayoutParams plp = ui.matchWrap(ui.dp(12));
         plp.height = ui.dp(48);
         col.addView(pass, plp);
@@ -117,11 +120,71 @@ final class BackupImport {
         }
         final Uri uri = data.getData();
         if (pass.isEmpty()) {
-            Toast.makeText(target, "没有输入口令，已取消", Toast.LENGTH_LONG).show();
+            // 没口令：先当 WorkBuddy 账号备份试试，不是这种文件再提示要口令
+            doImportWb(target, uri);
             return true;
         }
         doImport(target, uri, pass);
         return true;
+    }
+
+    /**
+     * 没输口令的导入：把所选文件当 WorkBuddy 账号备份处理。
+     *
+     * <p>识别不到就明确告诉用户「这不是 WorkBuddy 账号备份，恢复 magpie 备份要输口令」，
+     * 而不是笼统地说「没有输入口令」。
+     */
+    private static void doImportWb(final Activity act, final Uri uri) {
+        final android.app.Dialog dlg = Dlg.show(act, new Ui(act), "正在识别备份…", null,
+                body -> {
+                    android.widget.ProgressBar pb = new android.widget.ProgressBar(act);
+                    pb.setIndeterminate(true);
+                    body.addView(pb, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT));
+                },
+                null, null, null, null);
+        dlg.setCancelable(false);
+        pendingDlg = dlg;
+        new Thread(() -> {
+            String msg;
+            try {
+                byte[] bytes = readUri(act, uri);
+                if (bytes.length == 0) {
+                    msg = "所选文件是空的";
+                } else if (!WbAccountImport.looksLike(bytes)) {
+                    msg = "这不是 WorkBuddy 账号备份。\n恢复 magpie 备份需要输入口令。";
+                } else {
+                    msg = WbAccountImport.run(act, bytes);
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "WorkBuddy 账号导入失败", e);
+                msg = "导入失败：" + e.getMessage();
+            }
+            final String m = msg;
+            act.runOnUiThread(() -> {
+                if (dlg.isShowing()) {
+                    dlg.dismiss();
+                }
+                Toast.makeText(act, m, Toast.LENGTH_LONG).show();
+            });
+        }, "magpie-wb-import").start();
+    }
+
+    /** 读所选文件（壳自己读，不受 WebView content 访问限制）。 */
+    private static byte[] readUri(Activity act, Uri uri) throws java.io.IOException {
+        try (InputStream in = act.getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new java.io.IOException("读不到所选文件");
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
     }
 
     private static void doImport(final Activity act, final Uri uri, final String pass) {

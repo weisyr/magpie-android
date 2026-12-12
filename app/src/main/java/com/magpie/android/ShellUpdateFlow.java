@@ -10,6 +10,7 @@ import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
@@ -58,7 +59,7 @@ final class ShellUpdateFlow {
             Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                     act.getString(R.string.shell_update_auto_found, r.latestTag)
                             + pkgNote(r),
-                    null,
+                    body -> notesBlock(act, ui, body, r.notes),
                     act.getString(R.string.shell_download_install),
                     () -> {
                         if (r.hasApk()) {
@@ -72,6 +73,44 @@ final class ShellUpdateFlow {
                             act.getString(android.R.string.cancel)},
                     new Runnable[]{() -> openPage(act, r.page), null});
         });
+    }
+
+    /**
+     * 把发布说明铺到对话框正文里：可滚动的等宽小字块，最多占屏高约 1/3。
+     * 没有说明时什么都不加（老 Release 的 body 可能是空的）。
+     */
+    private static void notesBlock(android.app.Activity act, Ui ui,
+                                   android.widget.LinearLayout body, String notes) {
+        if (notes == null) {
+            return;
+        }
+        String text = notes.trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        // 发布说明里有 Markdown 记号，简单清一下更耐看；链接等原样保留。
+        text = text.replace("\r\n", "\n").replace("\r", "\n");
+        while (text.contains("\n\n\n")) {
+            text = text.replace("\n\n\n", "\n\n");
+        }
+
+        TextView tv = ui.text(text, 11.5f, ui.col(M3.ON_SURFACE_VARIANT), false);
+        tv.setLineSpacing(ui.dp(2), 1f);
+        int pad = ui.dp(12);
+        tv.setPadding(pad, pad, pad, pad);
+        tv.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGH), 12));
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(act);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.addView(tv, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        int h = Math.min(ui.dp(220),
+                act.getResources().getDisplayMetrics().heightPixels / 3);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, h);
+        lp.topMargin = ui.dp(10);
+        body.addView(sv, lp);
     }
 
     /** 手动检查壳更新（菜单里的「检查 App 更新」）。 */
@@ -107,7 +146,7 @@ final class ShellUpdateFlow {
             Dlg.show(act, ui, act.getString(R.string.shell_update_title),
                     act.getString(R.string.shell_update_available_download,
                             r.latestTag, mirrorName) + pkgNote(r),
-                    null,
+                    body -> notesBlock(act, ui, body, r.notes),
                     act.getString(R.string.shell_download_install),
                     () -> downloadAndInstall(act, url, onStyle),
                     new String[]{act.getString(R.string.shell_open_page),
