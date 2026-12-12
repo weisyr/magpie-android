@@ -52,6 +52,12 @@ public final class Prefs {
     public static final String SHELL_LAST_CHECK = "shell_last_check";
     /** 壳更新：上次检查时看到的新版本号。 */
     public static final String SHELL_KNOWN_LATEST = "shell_known_latest";
+    /** 上一次弹过更新提醒的版本号，用来「同一个版本别反复烦人」。 */
+    public static final String SHELL_PROMPTED_VERSION = "shell_prompted_version";
+    /** 上次弹更新提醒的时间。 */
+    public static final String SHELL_PROMPTED_AT = "shell_prompted_at";
+    /** 上次检查更新时 App 自己的版本号：换了版本就一定要重新查一次。 */
+    public static final String SHELL_CHECKED_VERSION = "shell_checked_version";
     /** 壳更新：当前下载镜像前缀（空串 = GitHub 官方直连）。 */
     public static final String SHELL_MIRROR = "shell_mirror";
     /** 壳更新：用户手动添加的镜像前缀列表。 */
@@ -326,11 +332,31 @@ public final class Prefs {
         sp(ctx).edit()
                 .putLong(SHELL_LAST_CHECK, System.currentTimeMillis())
                 .putString(SHELL_KNOWN_LATEST, latest == null ? "" : latest)
+                .putString(SHELL_CHECKED_VERSION, ShellUpdater.localVersion(ctx))
                 .apply();
+    }
+
+    public static String shellCheckedVersion(Context ctx) {
+        return sp(ctx).getString(SHELL_CHECKED_VERSION, "");
     }
 
     public static String shellKnownLatest(Context ctx) {
         return sp(ctx).getString(SHELL_KNOWN_LATEST, "");
+    }
+
+    public static String shellPromptedVersion(Context ctx) {
+        return sp(ctx).getString(SHELL_PROMPTED_VERSION, "");
+    }
+
+    public static long shellPromptedAt(Context ctx) {
+        return sp(ctx).getLong(SHELL_PROMPTED_AT, 0);
+    }
+
+    public static void noteShellPrompted(Context ctx, String version) {
+        sp(ctx).edit()
+                .putString(SHELL_PROMPTED_VERSION, version == null ? "" : version)
+                .putLong(SHELL_PROMPTED_AT, System.currentTimeMillis())
+                .apply();
     }
 
     /** 当前壳更新镜像前缀；空串表示 GitHub 官方直连。 */

@@ -34,7 +34,20 @@ final class ShellUpdateFlow {
     }
 
     /**
-     * 静默检查：24 小时一次，看到新版就问一句要不要装。
+     * 检查「多久去问一次 GitHub」。
+     *
+     * <p>以前是 24 小时，而且**只要这次检查成功（哪怕没发现新版）就把时间戳刷新**，
+     * 于是「今天查过一次、明天才发新版」这种最常见的情况会整整一天都不再查，
+     * 用户就一直看不到更新提醒。改成 3 小时：一天最多 8 次匿名请求，
+     * 对 GitHub 的限额（每小时 60 次）毫无压力，又能在发版后几小时内提醒到。
+     */
+    private static final long CHECK_INTERVAL_MS = 3L * 60 * 60 * 1000;
+
+    /** 同一个版本提醒过一次后，多久内不再重复弹（用户点了「取消」就别一直烦）。 */
+    private static final long PROMPT_INTERVAL_MS = 24L * 60 * 60 * 1000;
+
+    /**
+     * 静默检查：看到新版就问一句要不要装。
      *
      * @param onStyle 给对话框上色的回调，可以是 null
      */
@@ -42,8 +55,12 @@ final class ShellUpdateFlow {
         if (!Prefs.shellAutoCheck(act)) {
             return;
         }
-        if (System.currentTimeMillis() - Prefs.shellLastCheck(act)
-                < 24L * 60 * 60 * 1000) {
+        final long now = System.currentTimeMillis();
+        // 换了版本（刚装了新包）就无视间隔立刻查一次：否则「装完新版本来想看看
+        // 有没有更新」会被上一次的时间戳挡住，最长还要等满一个间隔。
+        boolean versionChanged =
+                !ShellUpdater.localVersion(act).equals(Prefs.shellCheckedVersion(act));
+        if (!versionChanged && now - Prefs.shellLastCheck(act) < CHECK_INTERVAL_MS) {
             return;
         }
         ShellUpdater.check(act, r -> {
@@ -54,6 +71,12 @@ final class ShellUpdateFlow {
             if (!ShellUpdater.newer(r.latestTag, ShellUpdater.localVersion(act))) {
                 return;
             }
+            // 同一个版本 24 小时内只提醒一次：用户可能是有意先不更新的
+            if (r.latestTag.equals(Prefs.shellPromptedVersion(act))
+                    && now - Prefs.shellPromptedAt(act) < PROMPT_INTERVAL_MS) {
+                return;
+            }
+            Prefs.noteShellPrompted(act, r.latestTag);
             final String mirror = Prefs.shellMirror(act);
             final Ui ui = new Ui(act);
             Dlg.show(act, ui, act.getString(R.string.shell_update_title),
