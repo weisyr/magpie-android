@@ -73,6 +73,14 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
             android:windowSoftInputMode="adjustResize" />
 
+
+        <!-- 添加供应商：全屏原生页，供应商/插件双标签（原跳网页供应商页）。 -->
+        <activity
+            android:name=".AddProviderActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false"

@@ -190,13 +190,15 @@ final class NativePageAccounts extends NativePage {
 
         // 缓存：只要 PageCache 有额度缓存就算「有缓存」（用于快超时/失败提示），
         // 但只在首绘(!painted)才铺缓存画面，避免每次刷新重画跳动。
+        // 用户回前台/切页强刷(forcedVisible)时完全绕过：不能拿磁盘缓存的旧账号冒充最新。
+        final boolean useCache = !forcedVisible;
         boolean acctHasCache = false;
         MagpieApi.Result cq = null;
         try {
             cq = MagpieApi.cached(host, "/api/usage/quotas");
         } catch (Throwable ignored) {
         }
-        if (cq != null && cq.array() != null && !netArrived) {
+        if (useCache && cq != null && cq.array() != null && !netArrived) {
             acctHasCache = true;
             if (!painted) {
                 final JSONArray cqArr = QuotaCache.merge(cq.array());
@@ -226,7 +228,7 @@ final class NativePageAccounts extends NativePage {
                 });
             }
         }
-        final boolean hasCache = acctHasCache;
+        final boolean hasCache = acctHasCache && useCache;
 
         // 网络阶段：有缓存则超时缩短；providers/state 与额度并行，避免串行干等
         final int qTimeout = hasCache ? 9000 : MagpieApi.READ_SLOW_MS;
@@ -235,7 +237,10 @@ final class NativePageAccounts extends NativePage {
         final MagpieApi.Result[] stateRef = new MagpieApi.Result[1];
         Thread psThread = new Thread(() -> {
             try {
-                provRef[0] = MagpieApi.providersLast(host, psTimeout);
+                // 用户强刷时拉真数据：?last=1 是内核缓存，增删账号后是旧的。
+                provRef[0] = forcedVisible
+                        ? MagpieApi.providersFull(host)
+                        : MagpieApi.providersLast(host, psTimeout);
                 stateRef[0] = MagpieApi.stateLast(host, psTimeout);
             } catch (Throwable ignored) {
             }
@@ -869,13 +874,14 @@ final class NativePageAccounts extends NativePage {
         allModels.setOnClickListener(v -> showAllModels());
         row.addView(allModels, mlp);
 
-        // 添加供应商：跳到 magpie 网页的「供应商」页
-        LinearLayout addProvider = ui.actionButton(R.drawable.ic_link, "添加供应商", 1, false, -1);
+        // 添加供应商：全屏原生页（供应商/插件双标签，AddProviderActivity）
+        LinearLayout addProvider = ui.actionButton(R.drawable.ic_link, "供应商", 1, false, -1);
         scaleActionIcon(addProvider, 12);
         tintActionText(addProvider, ui.col(M3.ON_SURFACE_VARIANT));
         LinearLayout.LayoutParams alp = ui.wrap();
         alp.leftMargin = ui.dp(8);
-        addProvider.setOnClickListener(v -> host.openProvidersPage());
+        addProvider.setOnClickListener(v -> host.startActivity(
+                new android.content.Intent(host, AddProviderActivity.class)));
         row.addView(addProvider, alp);
 
         // 「全部展开 / 全部收起」那颗切换胶囊已按用户要求去掉：
@@ -912,8 +918,9 @@ final class NativePageAccounts extends NativePage {
         strip.addView(trackAction(R.drawable.ic_layout_dashboard, "全部模型",
                 v -> showAllModels()), weight());
         strip.addView(trackSplit());
-        strip.addView(trackAction(R.drawable.ic_link, "添加供应商",
-                v -> host.openProvidersPage()), weight());
+        strip.addView(trackAction(R.drawable.ic_link, "供应商",
+                v -> host.startActivity(
+                        new android.content.Intent(host, AddProviderActivity.class))), weight());
 
         wrap.addView(strip);
         return wrap;

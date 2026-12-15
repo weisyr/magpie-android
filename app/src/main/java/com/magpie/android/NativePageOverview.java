@@ -71,6 +71,14 @@ final class NativePageOverview extends NativePage {
     }
 
     @Override
+    protected void clearQuotaCache() {
+        cachedQuotas = null;
+        cachedQuotaWhy = null;
+        cachedQuotaVersion = -1;
+        quotaPending = false;
+        quotaAt = 0;
+    }
+
     void load() {
         // 用量是本地日志算的，很快就回来；额度要问供应商，可能十几秒。
         // 所以分两步画：先把数字摆上去，额度那块慢慢补，别让整页空着等。

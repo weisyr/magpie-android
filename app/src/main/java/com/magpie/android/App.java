@@ -27,6 +27,7 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
         ctx = getApplicationContext();
+        installCrashDump();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity a, Bundle b) {
@@ -67,6 +68,37 @@ public class App extends Application {
         // 本版把「后台释放页面内存」的默认改成 5 分钟，并对老用户强制覆盖一次
         // （只做一次，之后用户在设置里改的值照样保留）
         Prefs.migrateWebReleaseOnce(this, SHELL_DEFAULT_WEBC_RELEASE);
+    }
+
+    /**
+     * 临时诊断：把未捕获异常写到公共下载目录，方便真机闪退后直接读堆栈。
+     * 写完全交给系统默认处理器（照样闪退），不改变行为。
+     */
+    private void installCrashDump() {
+        final Thread.UncaughtExceptionHandler sys =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                java.io.File dir = new java.io.File("/sdcard/Download/DSH-Go");
+                if (!dir.isDirectory()) {
+                    dir.mkdirs();
+                }
+                java.io.File f = new java.io.File(dir, "magpie-crash.txt");
+                java.io.StringWriter sw = new java.io.StringWriter();
+                java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+                e.printStackTrace(pw);
+                pw.flush();
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f, true)) {
+                    o.write((new java.util.Date().toString()
+                            + "  thread=" + t.getName() + "\n"
+                            + sw.toString() + "\n\n").getBytes("UTF-8"));
+                }
+            } catch (Throwable ignored) {
+            }
+            if (sys != null) {
+                sys.uncaughtException(t, e);
+            }
+        });
     }
 
     /**

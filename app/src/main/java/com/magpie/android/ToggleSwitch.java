@@ -51,6 +51,12 @@ final class ToggleSwitch extends CompoundButton {
     private static final int OFF_TRACK_FALLBACK = 0xFFFFFFFF;
     private static final int OFF_BORDER_FALLBACK = 0xFFE1E4E8;
 
+    /** 点击拦截：返回 true 表示这次点击已被接管（先弹窗确认），开关不翻转。 */
+    interface ToggleInterceptor {
+        boolean onToggleRequest(boolean targetChecked);
+    }
+
+    private ToggleInterceptor interceptor;
     private Ui ui;
     private int offTrack = OFF_TRACK_FALLBACK;
     private int offBorder = OFF_BORDER_FALLBACK;
@@ -128,6 +134,20 @@ final class ToggleSwitch extends CompoundButton {
             a.recycle();
         } catch (Exception ignored) {
         }
+    }
+
+    void setToggleInterceptor(ToggleInterceptor i) {
+        this.interceptor = i;
+    }
+
+    @Override
+    public boolean performClick() {
+        // 先确认后翻转：停用要先选时长，选之前开关纹丝不动，
+        // 不能先翻过去再弹回来（用户真机反馈的严重 bug）。
+        if (interceptor != null && interceptor.onToggleRequest(!isChecked())) {
+            return true;
+        }
+        return super.performClick();
     }
 
     /** 主题换了（设置页 paint 时调）：关态轨道/描边跟新主题重读一遍。 */

@@ -191,9 +191,13 @@ final class SwipePager extends FrameLayout {
             if (child.getVisibility() != VISIBLE) {
                 continue;
             }
-            // 把父容器坐标换算成子 view 的本地坐标（含滚动偏移）
-            float cx = x + parent.getScrollX() - child.getLeft();
-            float cy = y + parent.getScrollY() - child.getTop();
+            // 把父容器坐标换算成子 view 的本地坐标（含滚动偏移与平移）。
+            // 平移必须算：切页 strip 是靠 translationX 移的，不算的话
+            // 第 2 页起横滚标签行永远测不中，整页跟着一起滑。
+            float cx = x + parent.getScrollX() - child.getLeft()
+                    - child.getTranslationX();
+            float cy = y + parent.getScrollY() - child.getTop()
+                    - child.getTranslationY();
             if (cx < 0 || cy < 0 || cx > child.getWidth() || cy > child.getHeight()) {
                 continue;
             }

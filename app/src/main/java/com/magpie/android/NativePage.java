@@ -32,6 +32,13 @@ abstract class NativePage {
     /** 缓存态「缓存 · 更新中…」提示，网络失败/超时后要撤掉。 */
     protected TextView cacheHint;
     private boolean pendingForceRefresh = false;
+    /** done() 里补刷时也要带 asked=1（否则被先行的 load 消费掉标志后拿到缓存）。 */
+    private boolean pendingAskQuota = false;
+    /**
+     * 本次 load 是「用户回前台/切页看的强刷」：额度页据此绕过内核 last=1 缓存、
+     * 用真数据（providersFull / asked=1）。后台轮询的 refresh(false) 不会置位。
+     */
+    protected boolean forcedVisible = false;
     /** 后台真正在跑着的加载：onDetach 不清它，避免快速回挂时并发第二份 load。 */
     private volatile boolean inFlight;
     /**
@@ -406,12 +413,17 @@ abstract class NativePage {
             inFlight = false;
             loading = false;
             painted = true;
+            forcedVisible = false;
             headerSpinner(false);
             if (layout != null) {
                 layout.finishRefresh();
             }
             if (pendingForceRefresh) {
                 pendingForceRefresh = false;
+                if (pendingAskQuota) {
+                    pendingAskQuota = false;
+                    askQuotaNext = true;   // 补刷必须带 asked=1
+                }
                 host.post(() -> refresh(true));
             }
         });
@@ -429,14 +441,44 @@ abstract class NativePage {
 
     /** 回前台/从网页返回时强刷：正在加载就记下，加载完(done)立刻再刷一次。 */
     void forceRefreshOnReturn() {
+        refreshVisible();
+    }
+
+    /**
+     * 「用户此刻正在看这页」式的刷新：所见即所得。
+     *
+     * <p>和后台轮询的 {@code refresh(false)} 严格分开：这里**一定**带
+     * {@code asked=1} 让内核真的去问供应商/重读账号，而不只是回它上次缓存的
+     * 那份（在 magpie 网页里增删账号后，内核的「上次缓存」还是旧的，只有
+     * asked=1 才会变）。同时把内容缓存和 TTL 一起作废。
+     *
+     * <p>只有前台可见时会调（onResume / 切页 / 下拉），后台定时器绝不调，
+     * 所以「问供应商很慢很费电」的代价只在用户真的在看时付。
+     */
+    void refreshVisible() {
+        forcedVisible = true;
         askQuotaNext = true;
-        sLastQuotaAskAt = System.currentTimeMillis();
+        // 注意：这里**不**更新 sLastQuotaAskAt。那个时间戳原本是给 45 秒节流
+        // 用的，而节流的本意只是「后台两页间来回滑别反复问供应商」——用户
+        // 回前台/切页是明确在看，不该被它挡住（旧代码在这里更新它，正好把
+        // 45 秒内切到另一张额度页的 asked 给挡掉了）。
+        QuotaCache.reset();
+        clearQuotaCache();
         if (loading || inFlight) {
+            // 竞态：正在跑的那次 load 可能已经把 askQuotaNext 消费掉了，
+            // 等它 done() 再刷时 asked 就变成 false。用一个专门的重刷标志，
+            // done() 里重新置位，保证那次一定带 asked=1。
             pendingForceRefresh = true;
+            pendingAskQuota = true;
             return;
         }
         refresh(true);
     }
+
+    /** 清掉本页自己的额度结果缓存；有这类缓存的页（概览/账号）覆写它。 */
+    protected void clearQuotaCache() {
+    }
+
 
     /**
      * magpie 说「额度还在读」时，过一会儿自己再问一次。

@@ -410,6 +410,13 @@ public class NativeHome extends Activity {
         for (NativePage pg : pages) {
             if (pg != null) {
                 pg.invalidate();
+                // 额度页必须预置 asked：在 magpie 网页里增删账号后，内核的
+                // 「上次缓存」还是旧的，只有 asked=1 才会真的重读。以前只给
+                // 当前页置位，若当前在用量/脱敏/路由页，标志落在不消费它的
+                // 页上被浪费，45 秒内切到概览/账号就拿旧数据。
+                if (pg instanceof NativePageOverview || pg instanceof NativePageAccounts) {
+                    pg.askQuotaNext = true;
+                }
             }
         }
         // 关键：额度卡的进程内合并缓存是「只增不减」的（删掉的账号要等 30 分钟
@@ -1283,13 +1290,13 @@ public class NativeHome extends Activity {
         }
 
         NativePage p = currentPage();
-        // 切到「概览/账号」这类额度页时，也让内核真的重读一次（45s 内不重复，
-        // 避免在两页之间来回滑时反复问供应商）。其它页的数据是实时算的，不需要。
+        // 切到「概览/账号」这类额度页 = 用户明确在看，一定让内核重读账号
+        // （asked=1）。取消原来的 45 秒节流：那个节流本意是省电，但后台本来
+        // 就不刷（onPause 停了定时器、ticker 走 refresh(false) 不带 asked），
+        // 前台切页是用户动作，不该被它挡住导致删掉的账号还显示。
         if (gatewayReady && refresh
-                && (p instanceof NativePageOverview || p instanceof NativePageAccounts)
-                && System.currentTimeMillis() - NativePage.sLastQuotaAskAt > 45_000L) {
+                && (p instanceof NativePageOverview || p instanceof NativePageAccounts)) {
             p.askQuotaNext = true;
-            NativePage.sLastQuotaAskAt = System.currentTimeMillis();
         }
         p.onAttach();
         bindTabBarAutoHide(p);
@@ -1341,10 +1348,10 @@ public class NativeHome extends Activity {
                     // 拉数据会重建页面内容，重建瞬间内容高度塌一下，ScrollView
                     // 被顶回顶部 —— 和横向滑动同时发生就成了「边滑边从下往上顶」。
                     // 有滑动时把这次刷新放到动画之后再跑。
-                    pageHost.postDelayed(() -> p.refresh(true), 260);
+                    pageHost.postDelayed(() -> p.refreshVisible(), 260);
                 } else {
                     // 前台切页当作用户在看：直接拉最新，不排队等 TTL
-                    p.refresh(true);
+                    p.refreshVisible();
                 }
             }
         } else {
