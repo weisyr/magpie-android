@@ -316,6 +316,12 @@ final class SheetPanel {
      * ACTION_CANCEL，整串手势归我们。所以从行上起手往下拉也能关抽屉，
      * 而往上滑、横向滑、内容没到顶时一律不拦截，滚动原样。
      */
+    /** 日志抽屉用：关掉「内容区下滑跟手关闭」，只留顶部抓手那一行的跟手。 */
+    static void disableScrollSwipe(Dialog dlg) {
+        SheetState st = STATES.get(dlg);
+        if (st != null && st.scroll != null) st.scroll.setSwipeDrag(null);
+    }
+
     static final class DragScrollView extends ScrollView {
         private SwipeDrag swipe;
         private final int touchSlop;

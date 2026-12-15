@@ -10,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Html;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -44,6 +45,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -94,6 +96,13 @@ public class AddProviderActivity extends Activity {
     private boolean pluginOnlyNew;
     private int pageWidth;
     private FrameLayout overlay;
+    /** 悬顶遮罩子页的滚动容器（同页刷新时用来恢复滚动位置）。 */
+    private ScrollView overlayStickyScroll;
+    /** 当前显示中的插件说明页 pkg + 同页重建动作（安装/状态变化时刷新同步）。 */
+    private String pluginDetailPkg;
+    private Runnable pluginDetailReload;
+    /** 下一次 showOverlaySticky 不播进场动画（同页刷新用，避免闪一下）。 */
+    private boolean skipOverlayEnterAnim;
     private final List<Runnable> overlayStack = new ArrayList<>();
     private volatile boolean destroyed;
 
@@ -110,6 +119,8 @@ public class AddProviderActivity extends Activity {
     private String pluginError;
     private boolean pluginLoading;
     private final Set<String> installing = new HashSet<>();
+    /** 正在更新的插件（spec）：按钮显示转圈。 */
+    private final Set<String> updating = new HashSet<>();
     private final Map<String, String> installNote = new HashMap<>();
     private final Set<String> expanded = new HashSet<>();
     /** 「已停用的订阅」折叠栏是否展开 */
@@ -265,6 +276,7 @@ public class AddProviderActivity extends Activity {
         for (int i = 0; i < 3; i++) {
             pageScroll[i] = new ScrollView(this);
             pageScroll[i].setFillViewport(true);
+            pageScroll[i].setVerticalScrollBarEnabled(false);
             LinearLayout page = ui.column();
             page.setPadding(ui.dp(14), ui.dp(6), ui.dp(14),
                     ui.dp(24) + Ui.navBarHeight(this));
@@ -338,6 +350,7 @@ public class AddProviderActivity extends Activity {
         // 聚合搜索结果层：盖在 pager 上、搜索条下，分组列三类命中
         searchResultsScroll = new ScrollView(this);
         searchResultsScroll.setFillViewport(true);
+        searchResultsScroll.setVerticalScrollBarEnabled(false);
         searchResultsScroll.setBackgroundColor(ui.pageBg());
         searchResultsScroll.setVisibility(View.GONE);
         searchResults = ui.column();
@@ -400,7 +413,7 @@ public class AddProviderActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout labels = ui.row();
-        String[] names = {"供应商", "插件", "已安装"};
+        String[] names = {"供应商", "发现", "已安装"};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
             TextView t = ui.text(names[i], 14, M3.ON_SURFACE, true);
@@ -453,7 +466,39 @@ public class AddProviderActivity extends Activity {
             setExpandedSingle(supplierKey);
         }
         renderProviders();
-        pageScroll[0].post(this::animateFocusIn);
+        pageScroll[0].post(() -> {
+            animateFocusIn();
+            // 等布局完成后再把展开的卡片滚到搜索栏正下方（截图位置）
+            pageScroll[0].post(this::scrollFocusCardToTop);
+        });
+    }
+
+    /**
+     * 把当前聚焦的展开卡片滚到视口顶部（搜索栏正下方）。
+     * 用屏幕 Y 差值计算，不受列表层级/内边距影响。
+     */
+    private void scrollFocusCardToTop() {
+        scrollFocusCardToTop(0);
+    }
+
+    private void scrollFocusCardToTop(final int attempt) {
+        final ScrollView scroll = pageScroll[0];
+        final View focus = focusCardRef;
+        if (scroll == null || focus == null) return;
+        focus.post(() -> {
+            if (focus.getParent() == null) return;
+            if (focus.getHeight() == 0 && attempt < 10) {
+                scrollFocusCardToTop(attempt + 1);
+                return;
+            }
+            int[] fLoc = new int[2];
+            int[] sLoc = new int[2];
+            focus.getLocationInWindow(fLoc);
+            scroll.getLocationInWindow(sLoc);
+            int delta = fLoc[1] - sLoc[1] - ui.dp(6);
+            int target = scroll.getScrollY() + delta;
+            scroll.scrollTo(0, Math.max(0, target));
+        });
     }
 
     /** 插件列表统一按钮（5 态）：安装 / 更新 / 已登录 / 登录 / 工具已安装。尺寸统一 60×31。 */
@@ -469,12 +514,12 @@ public class AddProviderActivity extends Activity {
             case 2:
                 text = "✓已登录"; fg = 0xFF1B7A4B; bg = 0; break;
             case 3:
-                text = "登录"; fg = ui.col(M3.ON_SURFACE); bg = 0x33000000; break;
+                text = "登录"; fg = ui.col(M3.ON_SURFACE); bg = 0x26000000; break;
             case 4:
                 text = "✓已安装"; fg = 0xFF1B7A4B; bg = 0; break;
             case 0:
             default:
-                text = "↓安装"; fg = ui.col(M3.ON_SURFACE); bg = 0x33000000; break;
+                text = "↓安装"; fg = ui.col(M3.ON_SURFACE); bg = 0x26000000; break;
         }
         TextView b = ui.textColor(text, 12, fg, true);
         b.setGravity(Gravity.CENTER);
@@ -622,7 +667,7 @@ public class AddProviderActivity extends Activity {
         searchHost = ui.column();
         searchHost.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(2));
         searchBox = new EditText(this);
-        searchBox.setHint("搜索供应商 / 插件 / 已安装，或粘贴地址 + Key");
+        searchBox.setHint("搜索/粘贴url+key");
         searchBox.setContentDescription("聚合搜索");
         searchBox.setSingleLine(true);
         searchBox.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(13.5f));
@@ -679,29 +724,101 @@ public class AddProviderActivity extends Activity {
         showOverlay(title, content);
     }
 
-    private void showOverlay(String title, View content) {
+    /** 悬顶遮罩子页：sticky 固定在顶部（不随内容滚动），其余 content 在下面滚动。 */
+    private void pushOverlaySticky(View sticky, View content) {
+        overlayStack.add(() -> showOverlaySticky(sticky, content));
+        showOverlaySticky(sticky, content);
+    }
+
+    private void showOverlaySticky(View sticky, View content) {
         overlay.removeAllViews();
         LinearLayout shell = ui.column();
         shell.setPadding(0, Ui.statusBarHeight(this), 0, 0);
-        LinearLayout titleRow = ui.row();
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.setPadding(ui.dp(8), ui.dp(10), ui.dp(16), ui.dp(4));
-        TextView back = ui.text("‹", 26, M3.ON_SURFACE, false);
-        back.setGravity(Gravity.CENTER);
-        back.setContentDescription("返回");
-        back.setMinWidth(ui.dp(48));
-        back.setMinHeight(ui.dp(48));
-        ui.clickable(back, ui.round(0, 24));
-        back.setOnClickListener(v -> popOverlay());
-        titleRow.addView(back);
-        TextView t = ui.text(title, 21, M3.ON_SURFACE, true);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        titleRow.addView(t, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        shell.addView(titleRow);
+
+        // 顶部悬顶遮罩：不放在 ScrollView 里，内容从它下面滚过
+        LinearLayout stickyBox = ui.column();
+        stickyBox.setBackgroundColor(ui.pageBg());
+        stickyBox.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(2));
+        stickyBox.setElevation(ui.dp(3));
+        if (sticky.getParent() instanceof ViewGroup) {
+            ((ViewGroup) sticky.getParent()).removeView(sticky);
+        }
+        stickyBox.addView(sticky);
+        shell.addView(stickyBox);
+        View sdiv = new View(this);
+        sdiv.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        shell.addView(sdiv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1))));
+
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        overlayStickyScroll = sv;
+        LinearLayout page = ui.column();
+        page.setPadding(ui.dp(14), ui.dp(10), ui.dp(14),
+                ui.dp(24) + Ui.navBarHeight(this));
+        if (content.getParent() instanceof ViewGroup) {
+            ((ViewGroup) content.getParent()).removeView(content);
+        }
+        page.addView(content);
+        sv.addView(page, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        shell.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        overlay.addView(shell, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.setVisibility(View.VISIBLE);
+        int w = getResources().getDisplayMetrics().widthPixels;
+        overlay.setPivotX(w / 2f);
+        overlay.setPivotY(getResources().getDisplayMetrics().heightPixels / 2f);
+        if (skipOverlayEnterAnim) {
+            // 同页刷新：不播进场动画（避免闪一下）
+            skipOverlayEnterAnim = false;
+            overlay.setTranslationX(0f);
+            overlay.setAlpha(1f);
+            overlay.setScaleX(1f);
+            overlay.setScaleY(1f);
+            return;
+        }
+        overlay.setTranslationX(w * 0.35f);
+        overlay.setAlpha(0.6f);
+        overlay.setScaleX(0.97f);
+        overlay.setScaleY(0.97f);
+        overlay.animate().translationX(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(240).setInterpolator(Motion.fastOutSlowIn()).start();
+    }
+
+    private void showOverlay(String title, View content) {
+        pluginDetailPkg = null;
+        pluginDetailReload = null;
+        overlay.removeAllViews();
+        LinearLayout shell = ui.column();
+        shell.setPadding(0, Ui.statusBarHeight(this), 0, 0);
+        // 空标题的子页（如插件说明，对应核心的弹窗）不画返回行
+        if (title != null && !title.isEmpty()) {
+            LinearLayout titleRow = ui.row();
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            titleRow.setPadding(ui.dp(8), ui.dp(10), ui.dp(16), ui.dp(4));
+            TextView back = ui.text("‹", 26, M3.ON_SURFACE, false);
+            back.setGravity(Gravity.CENTER);
+            back.setContentDescription("返回");
+            back.setMinWidth(ui.dp(48));
+            back.setMinHeight(ui.dp(48));
+            ui.clickable(back, ui.round(0, 24));
+            back.setOnClickListener(v -> popOverlay());
+            titleRow.addView(back);
+            TextView t = ui.text(title, 21, M3.ON_SURFACE, true);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            titleRow.addView(t, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            shell.addView(titleRow);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
         LinearLayout page = ui.column();
         page.setPadding(ui.dp(14), ui.dp(10), ui.dp(14),
                 ui.dp(24) + Ui.navBarHeight(this));
@@ -720,24 +837,62 @@ public class AddProviderActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         overlay.setVisibility(View.VISIBLE);
         int w = getResources().getDisplayMetrics().widthPixels;
+        overlay.setPivotX(w / 2f);
+        overlay.setPivotY(getResources().getDisplayMetrics().heightPixels / 2f);
         overlay.setTranslationX(w * 0.35f);
         overlay.setAlpha(0.6f);
-        overlay.animate().translationX(0f).alpha(1f).setDuration(220)
-                .setInterpolator(Motion.fastOutSlowIn()).start();
+        overlay.setScaleX(0.97f);
+        overlay.setScaleY(0.97f);
+        overlay.animate().translationX(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(240).setInterpolator(Motion.fastOutSlowIn()).start();
+    }
+
+    /** 同页重建插件说明页：不播进场动画、保持滚动位置（同页刷新，避免闪）。 */
+    private void replayPluginDetail(String name, String pkg, String desc,
+                                    String spec, List<String> providerIds) {
+        int sy = overlayStickyScroll == null ? 0 : overlayStickyScroll.getScrollY();
+        if (!overlayStack.isEmpty()) {
+            overlayStack.remove(overlayStack.size() - 1);
+        }
+        skipOverlayEnterAnim = true;
+        openPluginDetail(name, pkg, desc, spec, providerIds);
+        if (overlayStickyScroll != null) {
+            overlayStickyScroll.post(() -> overlayStickyScroll.scrollTo(0, sy));
+        }
+    }
+
+    /** 若当前正显示该插件的说明页，就刷新它的按钮状态（安装中/已装等）。 */
+    private void refreshPluginDetailIfShowing(String pkg) {
+        if (pkg == null) return;
+        if (pluginDetailPkg != null && pluginDetailPkg.equals(pkg)
+                && pluginDetailReload != null) {
+            pluginDetailReload.run();
+        }
     }
 
     private void popOverlay() {
         if (overlayStack.isEmpty()) return;
         overlayStack.remove(overlayStack.size() - 1);
         if (overlayStack.isEmpty()) {
-            overlay.animate().translationX(
-                            getResources().getDisplayMetrics().widthPixels * 0.35f)
-                    .alpha(0.6f).setDuration(180)
-                    .setInterpolator(Motion.fastOutSlowIn())
+            pluginDetailPkg = null;
+            pluginDetailReload = null;
+            // 退场：比原来 180ms 的硬滑出更顺 —— 淡出 + 轻微缩小 + 缓加速
+            int w = getResources().getDisplayMetrics().widthPixels;
+            overlay.setPivotX(w / 2f);
+            overlay.setPivotY(getResources().getDisplayMetrics().heightPixels / 2f);
+            overlay.animate()
+                    .translationX(w * 0.35f)
+                    .alpha(0f)
+                    .scaleX(0.96f)
+                    .scaleY(0.96f)
+                    .setDuration(260)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator(1.3f))
                     .withEndAction(() -> {
                         overlay.setVisibility(View.GONE);
                         overlay.setTranslationX(0f);
                         overlay.setAlpha(1f);
+                        overlay.setScaleX(1f);
+                        overlay.setScaleY(1f);
                         overlay.removeAllViews();
                     }).start();
         } else {
@@ -794,6 +949,18 @@ public class AddProviderActivity extends Activity {
             return "连不上核心（网关可能没在运行），先确认网关状态再重试。";
         }
         return s.trim();
+    }
+
+    /** 模型设置弹窗里的横线：左右边距相同（原来左边 54dp、右边 12dp）。 */
+    private View evenDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        lp.leftMargin = ui.dp(12);
+        lp.rightMargin = ui.dp(12);
+        v.setLayoutParams(lp);
+        return v;
     }
 
     private LinearLayout card() {
@@ -877,46 +1044,53 @@ public class AddProviderActivity extends Activity {
         return b;
     }
 
-    private View iconTile(int res, String name) {
-        return iconTile(res, name, "");
-    }
-
     /**
-     * 图标块：优先本地资源 → 内核图标接口（file:hash / http(s)）→ 首字母兜底。
-     * 核心不直接下发图片，icon 字段是 `file:<hash>`（→ /api/icons/<hash>）
-     * 或内置名（本地资源），原始 http(s) URL 才直接取。
+     * 图标块：完全按内核 icon 字段（对应网页端 app.js 的 icon()）异步加载，
+     * 不再用壳里手写的 name→drawable 映射。加载期间先用首字母垫底。
      */
-    private View iconTile(int res, String name, String iconField) {
-        if (res != 0) {
-            ImageView iv = new ImageView(this);
-            iv.setImageResource(res);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
-            return iv;
-        }
-        String icon = iconField == null ? "" : iconField.trim();
-        if (!icon.isEmpty() && (icon.startsWith("file:") || icon.startsWith("http"))) {
-            ImageView iv = new ImageView(this);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
-            iv.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 11));
-            loadIconInto(iv, icon, name);
-            return iv;
-        }
-        TextView t = ui.text(ProviderIcons.initial(name), 16,
+    private View iconTile(String iconName, String name) {
+        FrameLayout box = new FrameLayout(this);
+        box.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
+
+        TextView letter = ui.text(ProviderIcons.initial(name), 16,
                 M3.ON_PRIMARY_CONTAINER, true);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 11));
-        t.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
-        return t;
+        letter.setGravity(Gravity.CENTER);
+        letter.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 11));
+        box.addView(letter, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        box.addView(iv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        KernelIcons.loadInto(this, iv, iconName, ui.dp(48),
+                ui.col(M3.ON_SURFACE_VARIANT), letter);
+        return box;
     }
 
-    /** 从供应商列表里找某个 agent 的 icon 字段（订阅行用）。 */
+    /** core 的 provider 对象里的 icon 字段（空时回落到同 id 的 preset icon）。 */
+    private String iconOfProvider(JSONObject p) {
+        String ic = str(p, "icon");
+        if (!ic.isEmpty()) return ic;
+        String preset = str(p, "preset");
+        if (!preset.isEmpty()) {
+            for (JSONObject pr : objects(arr(catalog, "presets"))) {
+                if (preset.equals(str(pr, "id"))) {
+                    String pic = str(pr, "icon");
+                    if (!pic.isEmpty()) return pic;
+                }
+            }
+        }
+        return "";
+    }
+
+    /** 从供应商/目录/agent 数据里找某个 agent 的 icon 字段（订阅行用）。 */
     private String iconOfAgent(String agent) {
         for (JSONObject p : addedProviders()) {
+            JSONObject account = p.optJSONObject("account");
             if (agent.equals(str(p, "preset")) || agent.equals(str(p, "id"))
-                    || agent.equals(str(p.optJSONObject("account"), "agent"))) {
-                String ic = str(p, "icon");
+                    || agent.equals(str(account, "agent"))) {
+                String ic = iconOfProvider(p);
                 if (!ic.isEmpty()) return ic;
             }
         }
@@ -926,45 +1100,64 @@ public class AddProviderActivity extends Activity {
                 if (!ic.isEmpty()) return ic;
             }
         }
+        // core 的 providerJSON.agents[] 带检测到的 agent 与 icon
+        for (JSONObject p : addedProviders()) {
+            for (JSONObject a : objects(arr(p, "agents"))) {
+                if (agent.equals(str(a, "id"))) {
+                    String ic = str(a, "icon");
+                    if (!ic.isEmpty()) return ic;
+                }
+            }
+        }
+        // 内置订阅兜底：核心 agent/provider 用的 icon 名（core 源码里逐个查证）
+        return KernelIcons.agentFallbackIcon(agent);
+    }
+
+    /** 已安装插件的 icon：entry.icon → 对应插件订阅的 icon。 */
+    private String iconOfInstalled(JSONObject p) {
+        String ic = str(p, "icon");
+        if (!ic.isEmpty()) return ic;
+        String spec = str(p, "spec");
+        String pkg = packageNameOf(spec);
+        for (JSONObject s : pluginSubs()) {
+            String sp = str(s, "spec");
+            if (spec.equals(sp) || pkg.equals(packageNameOf(sp))) {
+                String sic = str(s, "icon");
+                if (!sic.isEmpty()) return sic;
+            }
+        }
         return "";
     }
 
-    /** 异步取内核图标：file:hash → /api/icons/hash；http(s) 直连。失败静默留底色。 */
-    private void loadIconInto(ImageView iv, String icon, String name) {
-        final String url = icon.startsWith("file:")
-                ? "/api/icons/" + icon.substring(5)
-                : icon.startsWith("http") ? icon : "";
-        if (url.isEmpty()) return;
-        bg(() -> {
-            try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                        new java.net.URL(icon.startsWith("http") ? url
-                                : MagpieApi.base(this) + url).openConnection();
-                // 内核图标接口要带 web key（和 MagpieApi 其它请求一致）
-                c.setRequestProperty("Cookie", MagpieApi.cookie(this));
-                c.setConnectTimeout(6000);
-                c.setReadTimeout(8000);
-                int code = c.getResponseCode();
-                if (code != 200) return;
-                byte[] bytes = readAllBytes(c.getInputStream());
-                final android.graphics.Bitmap bm =
-                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                if (bm == null) return;
-                runOnUiThread(() -> {
-                    if (iv.isAttachedToWindow()) iv.setImageBitmap(bm);
-                });
-            } catch (Throwable ignored) {
+    /** 插件发现列表项的 icon：listing.icon → npm.icon → github.icon → 已安装 → 订阅。 */
+    private String iconOfListing(JSONObject l) {
+        String ic = str(l, "icon");
+        if (!ic.isEmpty()) return ic;
+        JSONObject npm = l.optJSONObject("npm");
+        if (npm != null) {
+            ic = str(npm, "icon");
+            if (!ic.isEmpty()) return ic;
+        }
+        JSONObject gh = l.optJSONObject("github");
+        if (gh != null) {
+            ic = str(gh, "icon");
+            if (!ic.isEmpty()) return ic;
+        }
+        String pkg = str(l, "package");
+        JSONObject entry = installedEntry(pkg, pkg);
+        if (entry != null) {
+            ic = iconOfInstalled(entry);
+            if (!ic.isEmpty()) return ic;
+        }
+        for (JSONObject s : pluginSubs()) {
+            if (pkg.equals(str(s, "pid")) || pkg.equals(str(s, "id"))
+                    || pkg.equals(packageNameOf(str(s, "spec")))
+                    || pkg.equals(str(s, "spec"))) {
+                ic = str(s, "icon");
+                if (!ic.isEmpty()) return ic;
             }
-        });
-    }
-
-    private byte[] readAllBytes(java.io.InputStream in) throws java.io.IOException {
-        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        in.close();
-        return bos.toByteArray();
+        }
+        return "";
     }
 
     /** 列表行：图标 + 标题/副标题 + 右侧动作；整行可点，最小高 56dp。 */
@@ -1088,6 +1281,12 @@ public class AddProviderActivity extends Activity {
 
     private View listRow(View icon, CharSequence title, String sub, View trailing,
                          Runnable onClick) {
+        return listRowWithBadge(icon, title, null, sub, trailing, onClick);
+    }
+
+    /** 同 listRow，但标题后可跟一枚小标签（模型倍率/免费等）。 */
+    private View listRowWithBadge(View icon, CharSequence title, View badge,
+                                  String sub, View trailing, Runnable onClick) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
@@ -1103,7 +1302,17 @@ public class AddProviderActivity extends Activity {
         t.setText(title);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        texts.addView(t);
+        if (badge != null) {
+            LinearLayout titleLine = ui.row();
+            titleLine.setGravity(Gravity.CENTER_VERTICAL);
+            titleLine.addView(t);
+            LinearLayout.LayoutParams blp = ui.wrap();
+            blp.leftMargin = ui.dp(8);
+            titleLine.addView(badge, blp);
+            texts.addView(titleLine);
+        } else {
+            texts.addView(t);
+        }
         if (sub != null && !sub.isEmpty()) {
             TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
             s.setMaxLines(2);
@@ -1928,8 +2137,9 @@ public class AddProviderActivity extends Activity {
             if (title.isEmpty()) title = str(l, "masked");
             if (title.isEmpty()) title = isKey ? "API Key" : str(p, "name");
             final String titleF = title;
-            boolean preferred = hasActive ? l.optBoolean("active")
-                    : (on && !firstOnMarked);
+            // 只有一个账号时不显示「首选」（它必然是首选，标出来没意义）
+            boolean preferred = accounts.size() > 1 && (hasActive ? l.optBoolean("active")
+                    : (on && !firstOnMarked));
             if (on) firstOnMarked = true;
             JSONObject q = quotaForAccount(p, user, str(l, "alias"));
             box.addView(accountCard(p, l, isKey, titleF, on, preferred, q,
@@ -1986,7 +2196,9 @@ public class AddProviderActivity extends Activity {
         TextView name = ui.text(title, 14.5f, M3.ON_SURFACE, true);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        nameRow.addView(name);
+        // 名字占剩余宽度：过长先省略，不把「首选」标签挤出去
+        nameRow.addView(name, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (preferred) {
             TextView pref = ui.pill("首选", M3.TERTIARY_CONTAINER,
                     M3.ON_TERTIARY_CONTAINER);
@@ -2045,29 +2257,42 @@ public class AddProviderActivity extends Activity {
         head.addView(pill, glp);
         card.addView(head);
 
+        // 账号/模型限额警报（与核心网页端 accountRests 的 restLineOf 同口径、同字体）：
+        // 一行自适应文本，缩起和展开都显示（放在 detail 外面）。
+        for (JSONObject rest : RestAlert.shown(p, str(l, "user"))) {
+            TextView alert = RestAlert.chip(this, ui, rest);
+            card.addView(alert, RestAlert.lp(ui, 22, 4));
+        }
+
         LinearLayout detail = ui.column();
         detail.setVisibility(View.GONE);
         detail.setPadding(ui.dp(22), ui.dp(4), 0, 0);
+        boolean showFirst = !preferred && on && !onlyAccount;
         if (!hideToggle) {
             LinearLayout bar = ui.row();
             bar.setGravity(Gravity.CENTER_VERTICAL);
             bar.setPadding(0, ui.dp(6), 0, ui.dp(2));
             bar.addView(new View(this), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
+            // 「设为首选」和「刷新额度」同行，在刷新额度左边，间隔 5dp
+            if (showFirst) {
+                // 和主页账号卡片同一套标签按钮样式
+                TextView first = ui.pill("设为首选", M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
+                first.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
+                first.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+                first.setOnClickListener(v -> makeAccountFirst(p, l, isKey, accounts));
+                bar.addView(first, ui.wrap());
+            }
             TextView refresh = ui.pill("刷新额度", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
             refresh.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
             refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
             refresh.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
             refresh.setOnClickListener(v -> refreshQuota(p, str(l, "user"), refresh));
-            bar.addView(refresh);
+            LinearLayout.LayoutParams rlp = ui.wrap();
+            if (showFirst) rlp.leftMargin = ui.dp(5);
+            bar.addView(refresh, rlp);
             detail.addView(bar);
         }
         buildAccountDetail(q, l, detail);
-        if (!preferred && on) {
-            TextView first = compactButton("设为首选", false,
-                    () -> makeAccountFirst(p, l, isKey, accounts));
-            first.setLayoutParams(ui.matchWrap(10));
-            detail.addView(first);
-        }
         card.addView(detail);
         ui.clickable(head, ui.round(0, 12));
         head.setOnClickListener(v -> {
@@ -2435,16 +2660,28 @@ public class AddProviderActivity extends Activity {
         String latest = entry == null ? "" : str(entry, "latest");
         if (latest.isEmpty()) latest = latestFallback == null ? "" : latestFallback;
         if (entry == null && latest.isEmpty()) return null;
+        boolean update = !latest.isEmpty() && !latest.equals(version)
+                && (entry == null || !entry.optBoolean("pinned"));
+        boolean unknownVer = entry != null && version.isEmpty();
+        // 核心没给版本的：这一行隐藏且不占位（除非还有可用更新要显示）
+        if (unknownVer && !update) return null;
         LinearLayout row = ui.row();
         row.setContentDescription("版本行");
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setLayoutParams(ui.matchWrap(2));
-        String label = !version.isEmpty() ? "插件版本 v" + version
-                : entry != null ? "插件版本未知（核心未给出）"
-                : "插件未安装";
-        row.addView(ui.text(label, 12.5f, M3.ON_SURFACE_VARIANT, true));
-        boolean update = !latest.isEmpty() && !latest.equals(version)
-                && (entry == null || !entry.optBoolean("pinned"));
+        if (!unknownVer) {
+            String label = !version.isEmpty() ? "插件版本 v" + version : "插件未安装";
+            row.addView(ui.text(label, 12.5f, M3.ON_SURFACE_VARIANT, true));
+        }
+        if (update && entry != null && updating.contains(str(entry, "spec"))) {
+            // 更新中：同样的位置显示转圈
+            ProgressBar pb = new ProgressBar(this);
+            LinearLayout.LayoutParams ulp = ui.wrap();
+            ulp.leftMargin = ui.dp(14);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(28), ui.dp(24)));
+            row.addView(pb, ulp);
+            return row;
+        }
         if (update) {
             TextView up = ui.text("更新至 v" + latest, 12.5f, M3.PRIMARY, true);
             up.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
@@ -2475,12 +2712,31 @@ public class AddProviderActivity extends Activity {
 
     private Runnable updateActionFor(JSONObject entry) {
         if (entry == null) return null;
-        return () -> {
-            JSONObject body = new JSONObject();
-            try { body.put("spec", str(entry, "spec")); } catch (Exception ignored) { }
-            toast("正在更新…");
-            pluginOp("upgrade", body, "已更新");
-        };
+        return () -> startUpgrade(entry, null);
+    }
+
+    /** 触发更新：置 updating 状态（按钮变转圈），完成后刷新数据。
+     *  afterDone 在结束（成功或失败）后于 UI 线程调用。 */
+    private void startUpgrade(final JSONObject entry, final Runnable afterDone) {
+        if (entry == null) return;
+        final String spec = str(entry, "spec");
+        if (spec.isEmpty() || updating.contains(spec)) return;
+        updating.add(spec);
+        JSONObject body = new JSONObject();
+        try { body.put("spec", spec); } catch (Exception ignored) { }
+        toast("正在更新…");
+        renderAll();  // 让对应按钮立刻变成转圈状态
+        bg(() -> {
+            MagpieApi.Result r = MagpieApi.post(this, "/api/plugins/upgrade",
+                    body.toString(), 600_000);
+            onUi(() -> {
+                updating.remove(spec);
+                toast(r.ok() ? "已更新" : "操作失败：" + human(r));
+                if (afterDone != null) afterDone.run();
+                loadPlugins();
+                loadCatalog();
+            });
+        });
     }
 
     /** 第四行默认形态：说明文字与按钮之间留足行距，不黏在一起。 */
@@ -2544,6 +2800,7 @@ public class AddProviderActivity extends Activity {
         box.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(10));
         box.addView(ui.text(title, 16, M3.ON_SURFACE, true));
         ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
         if (content.getParent() instanceof ViewGroup) {
             ((ViewGroup) content.getParent()).removeView(content);
         }
@@ -2772,7 +3029,7 @@ public class AddProviderActivity extends Activity {
             if (q.isEmpty() || hit(q, str(p, "name"), id, str(p, "preset"))) offs.add(p);
         }
         if (offs.isEmpty()) return;
-        TextView head = ui.text("已停用的订阅(" + offs.size() + ")"
+        TextView head = ui.text("已关闭的订阅(" + offs.size() + ")"
                 + (disabledFoldOpen ? " ︿" : " ›"), 13, M3.ON_SURFACE_VARIANT, true);
         head.setLayoutParams(ui.matchWrap(16));
         head.setPadding(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6));
@@ -2787,12 +3044,11 @@ public class AddProviderActivity extends Activity {
         for (int i = 0; i < offs.size(); i++) {
             if (i > 0) c.addView(SheetKit.divider(this, ui));
             JSONObject p = offs.get(i);
-            int res = ProviderIcons.ofProvider(this, p);
             String name = str(p, "name");
             String sub = str(p, "host");
             if (sub.isEmpty()) sub = str(p, "preset");
             if (!sub.isEmpty()) sub += " · " + modelsOf(p) + " 个模型";
-            View row = taggedRow(iconTile(res, name, str(p, "icon")), name,
+            View row = taggedRow(iconTile(iconOfProvider(p), name), name,
                     sub, providerToggle(p, name),
                     () -> toggleExpand("off:" + str(p, "id"), this::renderProviders),
                     new String[]{"已关闭"});
@@ -2831,7 +3087,6 @@ public class AddProviderActivity extends Activity {
             String subText = logged ? loggedInRemark(count, models)
                     : sub[2] + " · " + sub[4]
                     + ("1".equals(sub[5]) ? " · 有封号风险" : "");
-            int res = ProviderIcons.of(this, sub[0], sub[0], sub[0]);
             String key = "sub:" + sub[0];
             View trailing;
             if (withdrawn && !logged) {
@@ -2848,12 +3103,12 @@ public class AddProviderActivity extends Activity {
             }
             boolean open = expanded.contains(key);
             LinearLayout wrap = ui.column();
-            wrap.addView(taggedRow(iconTile(res, sub[1], iconOfAgent(sub[0])), sub[1], subText,
+            wrap.addView(taggedRow(iconTile(iconOfAgent(sub[0]), sub[1]), sub[1], subText,
                     trailing, () -> toggleExpand(key, this::renderProviders),
                     logged ? statusTags(sub, mine) : null));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
-                chips.add(compactButton("说明", false, () -> showContentDialog(
+                chips.add(compactButton("详情", false, () -> showContentDialog(
                         sub[1], note(sub[2] + "\n" + sub[4]
                                 + ("1".equals(sub[5])
                                 ? "\n通过第三方客户端走订阅额度，可能被厂商封号。" : "")))));
@@ -2916,22 +3171,40 @@ public class AddProviderActivity extends Activity {
             String key = "acct:" + str(p, "id");
             JSONObject account = p.optJSONObject("account");
             String subText = loggedInRemark(Math.max(accounts, 1), modelsOf(p));
-            int res = ProviderIcons.ofProvider(this, p);
             View trailing = providerToggle(p, name);
             boolean open = expanded.contains(key);
             LinearLayout wrap = ui.column();
-            wrap.addView(taggedRow(iconTile(res, name, str(p, "icon")), name, subText,
+            wrap.addView(taggedRow(iconTile(iconOfProvider(p), name), name, subText,
                     trailing, () -> toggleExpand(key, this::renderProviders),
                     new String[]{"套餐"}));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
-                chips.add(compactButton("说明", false, () -> showContentDialog(name,
-                        note(str(p, "host") + "\n" + str(p, "preset")))));
+                chips.add(compactButton("详情", false, () -> {
+                    // 插件订阅账号对应的供应商：打开该插件的说明页（而不是一段对话框）
+                    JSONObject psub = pluginSubForProvider(p);
+                    if (psub != null) {
+                        String pkg0 = packageNameOf(str(psub, "spec"));
+                        JSONObject e0 = installedEntry(pkg0, str(psub, "spec"));
+                        String nm0 = e0 != null ? installedShownName(e0) : str(psub, "name");
+                        openPluginDetail(nm0, pkg0, "", str(psub, "spec"),
+                                strings(arr(psub, "providers")));
+                    } else {
+                        showContentDialog(name,
+                                note(str(p, "host") + "\n" + str(p, "preset")));
+                    }
+                }));
+                chips.add(compactButton("添加账号", false, () -> {
+                    openLogin(key);
+                    renderProviders();
+                }));
                 chips.add(compactButton("模型设置", false, () -> openModelDrawer(p)));
                 chips.add(compactButton("移除", false, () ->
                         confirmRemoveProvider(name, str(p, "id"))));
-                // 已登录账号：展开显示账号列表 + 模型设置，不再塞 Key 输入面板
-                View addRow = addAccountHint("", null, null);
+                // 已登录账号：展开显示账号列表；点「添加账号」后在当前卡片内
+                // 按类型出现登录/Key 面板（直登订阅 / 插件订阅 / 预设 Key）
+                View addRow = loginExpanded.contains(key)
+                        ? buildAddAccountPanel(p, name, key)
+                        : addAccountHint("", null, null);
                 wrap.addView(expansionBlock(chips,
                         java.util.Collections.singletonList(p),
                         versionRow(p, "", updateActionFor(p)), addRow));
@@ -2939,6 +3212,52 @@ public class AddProviderActivity extends Activity {
             items.add(groupItem(key, wrap));
         }
         if (!items.isEmpty()) addGroup(list, items);
+    }
+
+    /** 找这个已登录账号供应商对应的插件订阅（pluginSubs 那条）；非插件来源返回 null。 */
+    private JSONObject pluginSubForProvider(JSONObject p) {
+        JSONObject account = p.optJSONObject("account");
+        String agent = account == null ? "" : str(account, "agent");
+        for (JSONObject s : pluginSubs()) {
+            if (providerForPluginSub(s) == p || (!agent.isEmpty()
+                    && (agent.equals(str(s, "pid")) || agent.equals(str(s, "id"))))) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 第一栏已登录账号的「添加账号」面板：按供应商类型选对应登录面板。
+     * 插件订阅 → 插件登录面板；直登订阅 → 直登面板；其它 Key 型 → 预设 Key 面板。
+     */
+    private View buildAddAccountPanel(JSONObject p, String name, String key) {
+        JSONObject account = p.optJSONObject("account");
+        String agent = account == null ? "" : str(account, "agent");
+        for (JSONObject s : pluginSubs()) {
+            if (providerForPluginSub(s) == p || (!agent.isEmpty()
+                    && (agent.equals(str(s, "pid")) || agent.equals(str(s, "id"))))) {
+                return buildPluginSignInPanel(s, key);
+            }
+        }
+        if (!agent.isEmpty()) {
+            for (String[] sub : SUBS) {
+                if (agent.equals(sub[0]) && "1".equals(sub[3])) {
+                    return buildDirectSignInPanel(sub, key);
+                }
+            }
+        }
+        JSONObject preset = null;
+        String pid = str(p, "preset");
+        if (!pid.isEmpty()) {
+            for (JSONObject pr : objects(arr(catalog, "presets"))) {
+                if (pid.equals(str(pr, "id"))) {
+                    preset = pr;
+                    break;
+                }
+            }
+        }
+        return buildPresetKeyPanel(preset != null ? preset : p, name, key);
     }
 
     /** 供应商显示名兜底：ownName → id → preset。 */
@@ -2966,7 +3285,6 @@ public class AddProviderActivity extends Activity {
             String subText = signedIn ? loggedInRemark(Math.max(count, 1), models)
                     : "未登录" + (models > 0 ? " · " + models + " 个模型" : "")
                     + (p.optBoolean("single") ? " · 单账号" : "");
-            int res = ProviderIcons.of(this, str(p, "icon"), str(p, "id"), str(p, "pid"));
             String key = "psub:" + str(p, "pid");
             Runnable rerender = () -> {
                 if (pluginTab) renderPlugins(); else renderProviders();
@@ -2976,14 +3294,17 @@ public class AddProviderActivity extends Activity {
                     : loginButton(key, rerender);
             boolean open = expanded.contains(key);
             LinearLayout wrap = ui.column();
-            wrap.addView(listRow(iconTile(res, str(p, "name")), str(p, "name"),
+            wrap.addView(listRow(iconTile(str(p, "icon"), str(p, "name")), str(p, "name"),
                     subText, trailing, () -> toggleExpand(key, rerender)));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
-                chips.add(compactButton("说明", false, () -> showContentDialog(
-                        str(p, "name"), note("由插件 " + str(p, "spec")
-                                + " 提供登录，凭据保存在本机核心。"
-                                + (p.optBoolean("single") ? "\n单账号：新登录会替换现有账号。" : "")))));
+                chips.add(compactButton("详情", false, () -> {
+                    String pkg0 = packageNameOf(str(p, "spec"));
+                    JSONObject e0 = installedEntry(pkg0, str(p, "spec"));
+                    String nm0 = e0 != null ? installedShownName(e0) : str(p, "name");
+                    openPluginDetail(nm0, pkg0, "", str(p, "spec"),
+                            strings(arr(p, "providers")));
+                }));
                 chips.add(compactButton("添加账号", false, () -> {
                     openLogin(key);
                     rerender.run();
@@ -3048,7 +3369,6 @@ public class AddProviderActivity extends Activity {
             String subText = signedIn ? loggedInRemark(Math.max(count, 1), models)
                     : "未登录" + (models > 0 ? " · " + models + " 个模型" : "")
                     + (p.optBoolean("single") ? " · 单账号" : "");
-            int res = ProviderIcons.of(this, str(p, "icon"), str(p, "id"), str(p, "pid"));
             String key = "psub:" + str(p, "pid");
             View trailing = signedIn && provider != null
                     ? providerToggle(provider, str(p, "name"))
@@ -3057,15 +3377,18 @@ public class AddProviderActivity extends Activity {
                     ? new String[]{"已关闭"} : null;
             boolean open = expanded.contains(key);
             LinearLayout wrap = ui.column();
-            wrap.addView(taggedRow(iconTile(res, str(p, "name"), str(p, "icon")),
+            wrap.addView(taggedRow(iconTile(str(p, "icon"), str(p, "name")),
                     str(p, "name"), subText, trailing,
                     () -> toggleExpand(key, this::renderProviders), tags));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
-                chips.add(compactButton("说明", false, () -> showContentDialog(
-                        str(p, "name"), note("由插件 " + str(p, "spec")
-                                + " 提供登录，凭据保存在本机核心。"
-                                + (p.optBoolean("single") ? "\n单账号：新登录会替换现有账号。" : "")))));
+                chips.add(compactButton("详情", false, () -> {
+                    String pkg0 = packageNameOf(str(p, "spec"));
+                    JSONObject e0 = installedEntry(pkg0, str(p, "spec"));
+                    String nm0 = e0 != null ? installedShownName(e0) : str(p, "name");
+                    openPluginDetail(nm0, pkg0, "", str(p, "spec"),
+                            strings(arr(p, "providers")));
+                }));
                 chips.add(compactButton("添加账号", false, () -> {
                     openLogin(key);
                     renderProviders();
@@ -3190,7 +3513,7 @@ public class AddProviderActivity extends Activity {
             flp.leftMargin = ui.dp(8);
             actions.addView(show);
             actions.addView(forget, flp);
-            c.addView(listRow(iconTile(0, name, ""), name, "仍保持登录，已从账号池移除",
+            c.addView(listRow(iconTile(str(x, "agentIcon"), name), name, "仍保持登录，已从账号池移除",
                     null, null));
             LinearLayout wrap = ui.row();
             wrap.setPadding(ui.dp(62), 0, ui.dp(12), ui.dp(12));
@@ -3265,12 +3588,12 @@ public class AddProviderActivity extends Activity {
                 final String fname = name;
                 LinearLayout wrap = ui.column();
                 wrap.addView(listRow(
-                        iconTile(ProviderIcons.ofPreset(this, p), name),
+                        iconTile(str(p, "icon"), name),
                         name, subText, trailing,
                         () -> toggleExpand(key, this::renderProviders)));
                 if (open) {
                     List<TextView> chips = new ArrayList<>();
-                    chips.add(compactButton("说明", false, () -> showContentDialog(
+                    chips.add(compactButton("详情", false, () -> showContentDialog(
                             fname, note(noteTextOf(p)))));
                     chips.add(compactButton("添加账号", false, () -> {
                         openLogin(key);
@@ -3422,6 +3745,64 @@ public class AddProviderActivity extends Activity {
         return m != null && m.optBoolean("free");
     }
 
+    /** 网页端 namedFree：id/name 里有独立的 free 词（不含 freedom）。 */
+    private static boolean namedFree(String... names) {
+        for (String n : names) {
+            if (n != null && java.util.regex.Pattern
+                    .compile("(^|[^a-z])free($|[^a-z])", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(n).find()) return true;
+        }
+        return false;
+    }
+
+    private static String fmtRate(double n) {
+        if (n < 0.01) return "<0.01";
+        java.math.BigDecimal bd = new java.math.BigDecimal(n)
+                .setScale(2, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros();
+        return bd.toPlainString();
+    }
+
+    /**
+     * 模型倍率小标签（对应核心网页端 rateTag/freeBadge）：
+     * 免费 → 浅绿底「免费」；否则 → 10% 不透明黑底「x0.5」，有原价折扣时把原价划掉。
+     */
+    private TextView modelRateTag(JSONObject m) {
+        if (m == null) return null;
+        boolean free = m.optBoolean("free") || m.optBoolean("zero")
+                || namedFree(str(m, "id"), str(m, "name"));
+        double rate = m.optDouble("rate", 0);
+        double was = m.optDouble("rateWas", 0);
+        if (!free && !(rate > 0) && !(was > rate)) return null;
+        boolean showFree = free || (!(rate > 0) && was > rate);
+        TextView tag = ui.textColor("", 10.5f, 0, true);
+        tag.setGravity(Gravity.CENTER);
+        tag.setSingleLine(true);
+        tag.setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1));
+        if (showFree) {
+            tag.setText("免费");
+            tag.setTextColor(0xFF1B7A4B);
+            tag.setBackground(ui.round(0xFFE3F4EA, 5));
+        } else {
+            CharSequence text;
+            if (was > rate) {
+                android.text.SpannableString sp = new android.text.SpannableString(
+                        fmtRate(was) + "x " + fmtRate(rate) + "x");
+                sp.setSpan(new android.text.style.StrikethroughSpan(), 0,
+                        (fmtRate(was) + "x").length(),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                text = sp;
+            } else {
+                text = fmtRate(rate) + "x";
+            }
+            tag.setText(text);
+            tag.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+            // 10% 不透明度的黑底
+            tag.setBackground(ui.round(0x1A000000, 5));
+        }
+        return tag;
+    }
+
     private void openModelDrawer(JSONObject provider) {
         List<JSONObject> models = objects(arr(provider, "models"));
         if (models.isEmpty()) {
@@ -3472,7 +3853,7 @@ public class AddProviderActivity extends Activity {
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         String pname = str(provider, "name");
         if (pname.isEmpty()) pname = str(provider, "id");
-        View icon = iconTile(ProviderIcons.ofProvider(this, provider), pname);
+        View icon = iconTile(iconOfProvider(provider), pname);
         icon.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         headRow.addView(icon);
         LinearLayout titles = ui.column();
@@ -3494,10 +3875,11 @@ public class AddProviderActivity extends Activity {
         headRow.addView(saveBtn);
         header.addView(headRow);
         root.addView(header);
-        root.addView(SheetKit.divider(this, ui));
+        root.addView(evenDivider());
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body = ui.column();
         body.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(20));
         scroll.addView(body, new ScrollView.LayoutParams(
@@ -3573,7 +3955,7 @@ public class AddProviderActivity extends Activity {
                 boolean free = isFreeModel(m);
                 if ("free".equals(viewFilter[0]) && !free) continue;
                 if ("paid".equals(viewFilter[0]) && free) continue;
-                if (!firstVisible) c.addView(SheetKit.divider(this, ui));
+                if (!firstVisible) c.addView(evenDivider());
                 firstVisible = false;
                 String mid = str(m, "id");
                 boolean on = picked.contains(mid);
@@ -3589,7 +3971,6 @@ public class AddProviderActivity extends Activity {
                 if (mname.isEmpty()) mname = mid;
                 StringBuilder sub = new StringBuilder(mid);
                 if (m.optBoolean("images")) sub.append(" · 可看图");
-                if (free) sub.append(" · 免费");
                 if (m.optInt("context") > 0) {
                     // 上下文按常用单位显示（1000→K，1e6→M），不再是一长串纯数字
                     sub.append(" · 上下文 ").append(NativeData.tokens(m.optLong("context")));
@@ -3601,7 +3982,7 @@ public class AddProviderActivity extends Activity {
                 if (!str(m, "kind").isEmpty()) {
                     sub.append(" · ").append(str(m, "kind"));
                 }
-                c.addView(listRow(null, mname, sub.toString(), box, () -> {
+                c.addView(listRowWithBadge(null, mname, modelRateTag(m), sub.toString(), box, () -> {
                     if (detailOpen.contains(mid)) detailOpen.remove(mid);
                     else detailOpen.add(mid);
                     refresh[0].run();
@@ -4732,6 +5113,8 @@ public class AddProviderActivity extends Activity {
                     githubRepos = arr(gh.json(), "repos");
                 }
                 renderPlugins();
+                // listings 到了要重画已安装页：不然名字还是包名（要等点筛选才刷新）
+                renderInstalledPage();
             });
         });
         bg(() -> {
@@ -4879,17 +5262,22 @@ public class AddProviderActivity extends Activity {
         for (JSONObject s : pluginSubs()) {
             if (providerIds.contains(str(s, "pid"))
                     || providerIds.contains(str(s, "id"))
-                    || pkg.equals(str(s, "spec"))) out.add(s);
+                    || providerIds.contains(str(s, "name"))
+                    || pkg.equals(str(s, "spec"))
+                    || pkg.equals(packageNameOf(str(s, "spec")))) out.add(s);
         }
         return out;
     }
 
     /** 插件页第一栏目：手动安装 + npm 搜索结果（图二）。 */
     private void addManualInstallCard(LinearLayout list) {
-        // 卡片外的「手动安装」标题已删：卡片内已有「手动安装」标签，不再重复
+        // 「手动安装」文字标签（卡片外与卡片内）都已删：直接给输入框和按钮
         LinearLayout manual = card();
         EditText specIn = compactField("包名、github:owner/repo 或路径", false);
-        manual.addView(fieldRow("手动安装", specIn));
+        LinearLayout specBox = ui.column();
+        specBox.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        specBox.addView(specIn);
+        manual.addView(specBox);
         LinearLayout manualBtns = ui.row();
         manualBtns.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(12));
         manualBtns.addView(compactButton("安装", true, () -> {
@@ -5201,8 +5589,6 @@ public class AddProviderActivity extends Activity {
         JSONObject provider = signedSub == null ? null
                 : providerForPluginSub(signedSub);
         String desc = summaryOf(l);
-        int res = ProviderIcons.of(this, str(l, "icon"), pkg, "");
-
         // 右边状态按钮：已登录「✓已登录」淡绿底、未登录「登录」主色，
         // 点击都跳到供应商页对应账号的展开状态。
         boolean signed = signedSub != null;
@@ -5218,6 +5604,11 @@ public class AddProviderActivity extends Activity {
         if (installing.contains(pkg)) {
             ProgressBar pb = new ProgressBar(this);
             pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
+            trailing = pb;
+        } else if (entry != null && updating.contains(str(entry, "spec"))) {
+            // 更新中：跟安装一样转圈，但按「↑更新」按钮的大小（60×31）
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(60), ui.dp(31)));
             trailing = pb;
         } else if (entry == null) {
             // 未安装：↓安装
@@ -5250,7 +5641,7 @@ public class AddProviderActivity extends Activity {
 
         // 点名字/整行 = 弹插件说明（不再展开卡片管理）
         LinearLayout wrap = ui.column();
-        wrap.addView(listRow(iconTile(res, name, str(l, "icon")), name, fullSub,
+        wrap.addView(listRow(iconTile(iconOfListing(l), name), name, fullSub,
                 trailing, () -> openPluginDetail(name, pkg, desc, pkg, providerIds)));
         return wrap;
     }
@@ -5340,9 +5731,12 @@ public class AddProviderActivity extends Activity {
     }
 
     private void confirmDeletePlugin(JSONObject entry, String name) {
-        confirm("删除插件 " + name + "？",
-                "插件会被移除，它提供的账号将不可用。确认后立即删除。",
-                "删除插件", () -> {
+        // 用 showDialogNoJump（show 前就把窗口背景/宽度设好），
+        // 不再走 confirm() 的 show 后再改窗口 —— 那样会抖一下。
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("删除插件 " + name + "？")
+                .setMessage("插件会被移除，它提供的账号将不可用。确认后立即删除。")
+                .setPositiveButton("删除插件", (d, w) -> {
                     JSONObject body = new JSONObject();
                     try { body.put("spec", str(entry, "spec")); }
                     catch (Exception ignored) { }
@@ -5367,13 +5761,21 @@ public class AddProviderActivity extends Activity {
                             loadCatalog();
                         });
                     });
-                });
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showDialogNoJump(dlg);
     }
 
     // ------------------------------------------------------------------
-    // 已安装页：只加载已安装插件（插件页安装 + 手动/本地安装），
-    // 手动安装区保留在下方；内置/更新设置在手动安装之后。
+    // 已安装页：严格按核心 Plugins › Installed 的界面与功能。
+    // 更新横幅 → 种类/来源/排序 → 已安装插件卡片 → 页脚（Bun · 检查更新）
     // ------------------------------------------------------------------
+
+    /** 已安装页的筛选/排序状态（跨重绘保持，与发现页那组独立）。 */
+    private String installedKindPick = "";
+    private String installedSrcPick = "";
+    private String installedSort = "az";
 
     private void renderInstalledPage() {
         if (pageList[2] == null) return;
@@ -5383,77 +5785,604 @@ public class AddProviderActivity extends Activity {
         seenExpandKeys.clear();
         String q = query();
 
-        // 已安装页只加载插件：插件页安装 + 手动/本地安装的插件。
-        // 不再混入已添加供应商，也不等 catalog/quotas（真机反馈慢/出不来）。
-        List<JSONObject> plugins = new ArrayList<>();
-        for (JSONObject p : installedPlugins()) {
-            final String name = !(str(p, "ownName")).isEmpty() ? (str(p, "ownName")) : (packageNameOf(str(p, "spec")));
-            if (hit(q, name, str(p, "spec"), str(p, "package"))) plugins.add(p);
-        }
         if (pluginsState == null) {
             list.addView(pluginError == null
                     ? loadingCard("正在读取已安装插件…")
                     : stateCard("已安装插件没读到", pluginError,
                             "重试", this::loadPlugins));
+            pageScroll[2].post(() -> pageScroll[2].scrollTo(0, scrollY));
+            return;
+        }
+
+        List<JSONObject> es = installedPlugins();
+        if (es.isEmpty()) {
+            list.addView(stateCard(q.isEmpty() ? "还没装插件" : "没找到已安装插件",
+                    q.isEmpty() ? "在插件页发现里挑一个，或在插件页手动填包名安装。" : "",
+                    null, null));
         } else {
-            list.addView(section("已安装插件（" + plugins.size() + "）"));
-            if (plugins.isEmpty()) {
-                list.addView(stateCard(q.isEmpty() ? "还没装插件" : "没找到已安装插件",
-                        q.isEmpty() ? "在插件页发现里挑一个，或在下方手动填包名安装。" : "",
-                        null, null));
-            } else {
-                List<GroupItem> items = new ArrayList<>();
-                for (JSONObject plugin : plugins) {
-                    items.add(groupItem("plugin:" + str(plugin, "spec"),
-                            installedPluginRow(plugin)));
-                }
-                addGroup(list, items);
+            // ① 有新版本的提示条（核心 .pm-updates）：N 个插件有新版本 + 全部更新
+            List<JSONObject> outdated = new ArrayList<>();
+            for (JSONObject e : es) {
+                if (!e.optBoolean("off") && installedHasUpdate(e)) outdated.add(e);
             }
-            List<JSONObject> leftovers = objects(arr(pluginsState, "leftovers"));
-            if (!leftovers.isEmpty()) {
-                list.addView(section("残留文件"));
-                LinearLayout lc = card();
-                for (int i = 0; i < leftovers.size(); i++) {
-                    JSONObject l = leftovers.get(i);
-                    if (i > 0) lc.addView(SheetKit.divider(this, ui));
-                    String name = str(l, "name");
-                    lc.addView(listRow(null, name, "已卸载插件的残留目录",
-                            compactButton("清理", false, () -> {
-                                JSONObject body = new JSONObject();
-                                try { body.put("spec", name); }
-                                catch (Exception ignored) { }
-                                pluginOp("leftover", body, "已清理");
-                            }), null));
+            if (!outdated.isEmpty()) list.addView(installedUpdatesBar(outdated));
+
+            // ② 种类 strip（全部 N / 订阅 N / 工具 N …）
+            String[] order = {"pv", "mw", "ag", "tl", "pg"};
+            List<String> kindKeys = new ArrayList<>();
+            kindKeys.add("");
+            for (String k : order) {
+                for (JSONObject e : es) {
+                    if (k.equals(installedKindOf(e))) { kindKeys.add(k); break; }
                 }
-                list.addView(lc);
+            }
+            if (!kindKeys.contains(installedKindPick)) installedKindPick = "";
+
+            // 来源只列存在的那几种（同核心 srcs）
+            List<String> srcKeys = new ArrayList<>();
+            srcKeys.add("");
+            for (String k : new String[]{"ours", "third", "gh"}) {
+                for (JSONObject e : es) {
+                    if (k.equals(installedSrcOf(e))) { srcKeys.add(k); break; }
+                }
+            }
+            if (!srcKeys.contains(installedSrcPick)) installedSrcPick = "";
+
+            // 先按搜索词收窄，再按种类/来源筛
+            List<JSONObject> afterQ = new ArrayList<>();
+            for (JSONObject e : es) {
+                String nm = installedShownName(e);
+                if (q.isEmpty() || hit(q, nm, str(e, "spec"), str(e, "package"))) afterQ.add(e);
+            }
+
+            // ③ 分类条 + 来源下拉 同一行
+            LinearLayout bar1 = ui.row();
+            bar1.setGravity(Gravity.CENTER_VERTICAL);
+            bar1.setLayoutParams(ui.matchWrap(10));
+            LinearLayout strip = ui.row();
+            strip.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_LOW), 10));
+            strip.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+            for (String k : kindKeys) {
+                int cnt = 0;
+                for (JSONObject e : afterQ) {
+                    if (k.isEmpty() || k.equals(installedKindOf(e))) cnt++;
+                }
+                String lab = (k.isEmpty() ? "全部" : kindLabel(k)) + " " + cnt;
+                TextView chip = installedSegChip(lab, k.equals(installedKindPick), () -> {
+                    installedKindPick = k;
+                    renderInstalledPage();
+                });
+                strip.addView(chip, ui.wrap());
+            }
+            bar1.addView(strip);
+            bar1.addView(new View(this), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
+            if (srcKeys.size() > 1) {
+                String srcLabel = installedSrcLabel(installedSrcPick);
+                TextView srcBtn = ui.text("来源 " + srcLabel + " ⌄", 12, M3.ON_SURFACE, true);
+                srcBtn.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+                srcBtn.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 8,
+                        ui.col(M3.OUTLINE_VARIANT), 1));
+                srcBtn.setOnClickListener(v -> showChoiceDialog("来源",
+                        new String[]{"", "ours", "third", "gh"},
+                        new String[]{"全部来源", "magpie 社区", "第三方", "非官方插件 · GitHub"},
+                        installedSrcPick, i -> {
+                            installedSrcPick = new String[]{"", "ours", "third", "gh"}[i];
+                            renderInstalledPage();
+                        }));
+                bar1.addView(srcBtn, ui.wrap());
+            }
+            list.addView(bar1);
+
+            // ④ 排序 A→Z / Z→A（同核心 sortBy("plugins", NAME_SORTS)）
+            LinearLayout bar2 = ui.row();
+            bar2.setLayoutParams(ui.matchWrap(8));
+            LinearLayout sortStrip = ui.row();
+            sortStrip.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_LOW), 10));
+            sortStrip.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+            for (String[] so : new String[][]{{"az", "A→Z"}, {"za", "Z→A"}}) {
+                sortStrip.addView(installedSegChip(so[1], so[0].equals(installedSort), () -> {
+                    installedSort = so[0];
+                    renderInstalledPage();
+                }), ui.wrap());
+            }
+            bar2.addView(sortStrip);
+            list.addView(bar2);
+
+            // ⑤ 过滤后的列表
+            List<JSONObject> shown = new ArrayList<>();
+            for (JSONObject e : afterQ) {
+                if (!installedKindPick.isEmpty()
+                        && !installedKindPick.equals(installedKindOf(e))) continue;
+                if (!installedSrcPick.isEmpty()
+                        && !installedSrcPick.equals(installedSrcOf(e))) continue;
+                shown.add(e);
+            }
+            Collections.sort(shown, (a, b) -> installedShownName(a)
+                    .compareToIgnoreCase(installedShownName(b)));
+            if ("za".equals(installedSort)) Collections.reverse(shown);
+
+            if (shown.isEmpty()) {
+                list.addView(stateCard("没有匹配的插件", "换个筛选，或看全部。",
+                        "显示全部", () -> {
+                            installedKindPick = "";
+                            installedSrcPick = "";
+                            renderInstalledPage();
+                        }));
+            } else {
+                LinearLayout c = card();
+                for (int i = 0; i < shown.size(); i++) {
+                    if (i > 0) c.addView(installedCardDivider());
+                    c.addView(installedCard(shown.get(i)));
+                }
+                list.addView(c);
             }
         }
 
-        // 图一底部：检查更新 + Bun 版本（只留这两项，不混入其它数据）
-        if (pluginsState != null) renderInstalledSettings(list);
+        // ⑥ 页脚：Bun 版本 + 检查更新
+        list.addView(installedFoot());
+
+        // ⑦ 残留文件（同核心 pmLeftovers）
+        List<JSONObject> leftovers = objects(arr(pluginsState, "leftovers"));
+        if (!leftovers.isEmpty()) {
+            list.addView(section("不属于任何插件"));
+            LinearLayout lc = card();
+            for (int i = 0; i < leftovers.size(); i++) {
+                JSONObject l = leftovers.get(i);
+                if (i > 0) lc.addView(SheetKit.divider(this, ui));
+                String nm = str(l, "name");
+                lc.addView(listRow(null, nm, "已卸载插件的残留目录",
+                        compactButton("清理", false, () -> {
+                            JSONObject body = new JSONObject();
+                            try { body.put("spec", nm); }
+                            catch (Exception ignored) { }
+                            pluginOp("leftover", body, "已清理");
+                        }), null));
+            }
+            list.addView(lc);
+        }
         pageScroll[2].post(() -> pageScroll[2].scrollTo(0, scrollY));
     }
 
-    /** 已安装页底部：检查更新 + Bun 版本（图一底部两项）。 */
-    private void renderInstalledSettings(LinearLayout list) {
-        LinearLayout c = card();
-        c.addView(listRow(null, "检查更新", "向核心询问插件是否有新版本",
-                ghostButton("检查", () -> {
-                    toast("正在检查更新…");
-                    bg(() -> {
-                        MagpieApi.Result r = MagpieApi.post(this,
-                                "/api/plugins/check", "{}", MagpieApi.READ_MS);
-                        onUi(() -> {
-                            toast(r.ok() ? "检查完成" : "检查失败：" + human(r));
-                            loadPlugins();
-                        });
-                    });
-                }), null));
-        list.addView(c);
-        String bun = str(pluginsState, "bunVersion");
-        list.addView(note(bun.isEmpty()
-                ? "插件运行在 Bun（版本由核心管理）。"
-                : "插件运行在 Bun " + bun + " 上"));
+    /** 已安装卡片内的分割线：左端跟右边一样是 12dp 边距（不再用左边 54 的 SheetKit.divider）。 */
+    private View installedCardDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        lp.leftMargin = ui.dp(12);
+        lp.rightMargin = ui.dp(12);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** 新版更新提示条：● N 个插件有新版本：A、B、C     [全部更新（N）] */
+    private View installedUpdatesBar(List<JSONObject> outdated) {
+        LinearLayout bar = ui.row();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 10));
+        bar.setPadding(ui.dp(12), ui.dp(9), ui.dp(10), ui.dp(9));
+        bar.setLayoutParams(ui.matchWrap(10));
+        View dot = new View(this);
+        dot.setBackground(ui.round(ui.col(M3.PRIMARY), 999));
+        bar.addView(dot, new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6)));
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; i < outdated.size(); i++) {
+            if (i > 0) names.append("、");
+            names.append(installedShownName(outdated.get(i)));
+        }
+        TextView msg = ui.text(outdated.size() + " 个插件有新版本：" + names,
+                12, M3.ON_SURFACE, false);
+        msg.setLineSpacing(ui.dp(1), 1f);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.leftMargin = ui.dp(8);
+        bar.addView(msg, mlp);
+        TextView up = ui.textColor("全部更新（" + outdated.size() + "）", 12.5f, 0xFF1B7A4B, true);
+        up.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
+        up.setBackground(ui.roundStroke(
+                ui.col(M3.SURFACE_CONTAINER_LOWEST), 999, 0xFF1B7A4B, 1));
+        up.setOnClickListener(v -> {
+            toast("正在全部更新…");
+            pluginOp("update", new JSONObject(), "全部更新完成");
+        });
+        LinearLayout.LayoutParams ulp = ui.wrap();
+        ulp.leftMargin = ui.dp(8);
+        bar.addView(up, ulp);
+        return bar;
+    }
+
+    private static String installedSrcLabel(String src) {
+        if ("ours".equals(src)) return "magpie 社区";
+        if ("third".equals(src)) return "第三方";
+        if ("gh".equals(src)) return "GitHub";
+        return "全部";
+    }
+
+    private TextView installedSegChip(String label, boolean on, Runnable r) {
+        TextView t = ui.text(label, 12.5f,
+                on ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT, on);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        if (on) {
+            t.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 8,
+                    ui.col(M3.OUTLINE_VARIANT), 1));
+        }
+        t.setOnClickListener(v -> r.run());
+        return t;
+    }
+
+    /** 已安装插件的 listing（市场里那条；找不到为 null）。 */
+    private JSONObject installedListingOf(JSONObject e) {
+        String pkg = packageNameOf(str(e, "spec"));
+        for (JSONObject l : objects(listings)) {
+            if (pkg.equals(str(l, "package"))) return l;
+        }
+        return null;
+    }
+
+    private static boolean isGitSpec(String spec) {
+        String s = spec == null ? "" : spec;
+        return s.startsWith("github:") || s.startsWith("git+")
+                || s.contains("github.com/");
+    }
+
+    /** 已安装插件显示名（同核心 shownName：市场名 → ownName → package）。 */
+    /**
+     * 名字含中/英文括号且括号前文字超过 5 个字时拆分：
+     * 括号前当标题，括号里的内容当副标题。
+     * 例："Agnes AI (国内/国际双API · 支持生图与免费)" → "Agnes AI" / "国内/国际双API · 支持生图与免费"
+     */
+    private static String[] splitInstalledName(String raw) {
+        if (raw == null) return new String[]{"", ""};
+        int lb = -1;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '(' || c == '（') { lb = i; break; }
+        }
+        if (lb > 5) {
+            int rb = -1;
+            for (int i = raw.length() - 1; i > lb; i--) {
+                char c = raw.charAt(i);
+                if (c == ')' || c == '）') { rb = i; break; }
+            }
+            if (rb > lb) {
+                String t = raw.substring(0, lb).trim();
+                String sub = raw.substring(lb + 1, rb).trim();
+                if (!t.isEmpty() && !sub.isEmpty()) return new String[]{t, sub};
+            }
+        }
+        return new String[]{raw, ""};
+    }
+
+    private String installedShownName(JSONObject e) {
+        String pkg = packageNameOf(str(e, "spec"));
+        JSONObject l = installedListingOf(e);
+        if (l != null && !str(l, "name").isEmpty()) return str(l, "name");
+        String own = str(e, "ownName");
+        if (!own.isEmpty()) return own;
+        if (isGitSpec(str(e, "spec")) && !str(e, "package").isEmpty()) {
+            return str(e, "package");
+        }
+        return pkg.isEmpty() ? str(e, "spec") : pkg;
+    }
+
+    /** 已安装插件种类：market listing 的 kind，否则按 entry 字段推（同核心 pmInstalled）。 */
+    private String installedKindOf(JSONObject e) {
+        JSONObject l = installedListingOf(e);
+        if (l != null) return kindOf(l);
+        if (e.optBoolean("isMiddleware") || e.optJSONObject("middleware") != null
+                || e.optBoolean("isGateway") || e.optJSONObject("gateway") != null) {
+            return "mw";
+        }
+        if (e.optBoolean("isAgent")) return "ag";
+        if (arr(e, "tools").length() > 0 && arr(e, "providers").length() == 0) return "tl";
+        if (e.optBoolean("isPage") || e.optJSONObject("page") != null
+                || arr(e, "panels").length() > 0) return "pg";
+        return "pv";
+    }
+
+    /** 已安装插件来源：listing 的 github/community，否则按 spec（同核心 pmInstalled）。 */
+    private String installedSrcOf(JSONObject e) {
+        JSONObject l = installedListingOf(e);
+        if (l != null) {
+            if (l.optJSONObject("github") != null) return "gh";
+            if (l.optBoolean("community")) return "ours";
+            return "third";
+        }
+        String pkg = packageNameOf(str(e, "spec"));
+        if (isGitSpec(str(e, "spec"))) return "gh";
+        if (pkg.startsWith("@magpie-community/")) return "ours";
+        return "third";
+    }
+
+    /** 是否有更新：npm 的 latest 比已装新，或 git 的 commit 落后 head。 */
+    private boolean installedHasUpdate(JSONObject e) {
+        if (e == null) return false;
+        String version = str(e, "version");
+        String latest = str(e, "latest");
+        if (!version.isEmpty() && !latest.isEmpty() && !version.equals(latest)
+                && !e.optBoolean("pinned")) return true;
+        String commit = str(e, "commit");
+        String head = str(e, "head");
+        return !commit.isEmpty() && !head.isEmpty() && !commit.equals(head);
+    }
+
+    /** 已安装插件卡片：核心 installedRow 的布局。 */
+    private View installedCard(JSONObject e) {
+        String spec = str(e, "spec");
+        String pkg = packageNameOf(spec);
+        String nameRaw = installedShownName(e);
+        String[] nameParts = splitInstalledName(nameRaw);
+        String name = nameParts[0];
+        String nameSub = nameParts[1];
+        String version = str(e, "version");
+        String latest = str(e, "latest");
+        boolean update = installedHasUpdate(e);
+        boolean off = e.optBoolean("off");
+        List<JSONObject> subs = subsForPackage(pkg, strings(arr(e, "providers")));
+
+        LinearLayout card = ui.column();
+        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        if (off) card.setAlpha(0.55f);
+
+        LinearLayout top = ui.row();
+        top.setGravity(Gravity.TOP);   // 图标跟自身标题顶部对齐
+        top.setMinimumHeight(ui.dp(56));
+        top.addView(KernelIcons.tile(this, ui, iconOfInstalled(e), name, 38));
+        LinearLayout who = ui.column();
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wlp.leftMargin = ui.dp(12);
+        who.setLayoutParams(wlp);
+        top.addView(who);
+
+        // 名字行：名字 · v版本 · [v最新 可用]
+        LinearLayout nmRow = ui.row();
+        nmRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView nm = ui.text(name, 14.5f, M3.ON_SURFACE, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        nmRow.addView(nm);
+        if (!version.isEmpty()) {
+            TextView ver = ui.text("v" + version, 10.5f, M3.ON_SURFACE_VARIANT, false);
+            ver.setTypeface(Typeface.MONOSPACE);
+            LinearLayout.LayoutParams vlp = ui.wrap();
+            vlp.leftMargin = ui.dp(6);
+            nmRow.addView(ver, vlp);
+        }
+        // 窄屏（手机）: 带淡蓝底纹的文字标签一律隐藏，只留类型文字和 ● 状态行
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 600;
+        if (update && !latest.isEmpty() && !narrow) {
+            TextView up = ui.text("v" + latest + " 可用", 10.5f, M3.PRIMARY, true);
+            up.setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(1));
+            up.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 5));
+            LinearLayout.LayoutParams ulp = ui.wrap();
+            ulp.leftMargin = ui.dp(6);
+            nmRow.addView(up, ulp);
+        }
+        who.addView(nmRow);
+        // 简介（同发现页卡片）—— listing 可能不存在（git / 手动装），要判空
+        JSONObject lst = installedListingOf(e);
+        String sum = lst == null ? "" : summaryOf(lst);
+        if (!nameSub.isEmpty()) sum = nameSub;
+        if (!sum.isEmpty()) {
+            TextView sm = ui.text(sum, 12, M3.ON_SURFACE_VARIANT, false);
+            sm.setMaxLines(2);
+            sm.setEllipsize(TextUtils.TruncateAt.END);
+            sm.setLayoutParams(ui.matchWrap(2));
+            who.addView(sm);
+        }
+
+        // 承载 chip（moved + serves）+ 种类 chip
+        List<String> carried = new ArrayList<>();
+        for (String id : strings(arr(e, "moved"))) {
+            String dn = "";
+            for (String[] sb : SUBS) if (sb[0].equals(id)) { dn = sb[1]; break; }
+            carried.add(dn.isEmpty() ? id : dn);
+        }
+        for (String s2 : strings(arr(e, "serves"))) if (!s2.isEmpty()) carried.add(s2);
+        LinearLayout chipsRow = ui.row();
+        chipsRow.setGravity(Gravity.CENTER_VERTICAL);
+        chipsRow.setLayoutParams(ui.matchWrap(3));
+        if (!carried.isEmpty() && !off && !narrow) {
+            TextView chip = ui.text("● 承载 " + String.join("、", carried), 10.5f,
+                    M3.PRIMARY, false);
+            chip.setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(1));
+            chip.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 5));
+            chipsRow.addView(chip);
+        }
+        String kind = installedKindOf(e);
+        TextView kc = ui.text(kindLabel(kind), 10.5f, M3.PRIMARY, false);
+        LinearLayout.LayoutParams klp = ui.wrap();
+        if (chipsRow.getChildCount() > 0) klp.leftMargin = ui.dp(6);
+        chipsRow.addView(kc, klp);
+        if (chipsRow.getChildCount() > 0) who.addView(chipsRow);
+
+        // 每个订阅一行：● 名字：已登录 / 未登录
+        for (JSONObject sb : subs) {
+            boolean in = sb.optBoolean("signedIn");
+            TextView line = ui.textColor("● " + str(sb, "name") + "：" + (in ? "已登录" : "未登录"),
+                    11.5f, in ? 0xFF1B7A4B : ui.col(M3.ON_SURFACE_VARIANT), false);
+            line.setLayoutParams(ui.matchWrap(2));
+            who.addView(line);
+        }
+        if (off && subs.isEmpty()) {
+            TextView line = ui.text(e.optString("error").isEmpty() ? "已停用" : str(e, "error"),
+                    11.5f, M3.ON_SURFACE_VARIANT, false);
+            line.setLayoutParams(ui.matchWrap(2));
+            who.addView(line);
+        }
+
+        // 更新内容（可展开）
+        if (update) who.addView(installedChangelogFold(e));
+
+        // 按钮行：更新 | 登录 | 停用 | 移除
+        LinearLayout acts = ui.row();
+        acts.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        LinearLayout.LayoutParams alp = ui.matchWrap(6);
+        alp.rightMargin = ui.dp(2);
+        alp.bottomMargin = ui.dp(5);
+        acts.setLayoutParams(alp);
+        if (update && updating.contains(spec)) {
+            // 更新中：同一位置/大小的转圈
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(60), ui.dp(31)));
+            acts.addView(pb);
+        } else if (update) {
+            TextView up = ui.textColor("更新", 13, 0xFF1B7A4B, true);
+            up.setPadding(ui.dp(16), ui.dp(5), ui.dp(16), ui.dp(5));
+            up.setBackground(ui.roundStroke(
+                    ui.col(M3.SURFACE_CONTAINER_LOWEST), 999, 0xFF1B7A4B, 1));
+            up.setOnClickListener(v -> startUpgrade(e, null));
+            acts.addView(up);
+        }
+        final List<JSONObject> outs = new ArrayList<>();
+        boolean anySigned = false;
+        for (JSONObject sb : subs) {
+            if (sb.optBoolean("signedIn")) anySigned = true;
+            else outs.add(sb);
+        }
+        if (!outs.isEmpty() && !off) {
+            final boolean fAnySigned = anySigned;
+            TextView si = ui.text("登录", 13, fAnySigned ? M3.PRIMARY : M3.ON_PRIMARY, true);
+            si.setPadding(ui.dp(18), ui.dp(5), ui.dp(18), ui.dp(5));
+            if (fAnySigned) {
+                si.setBackground(ui.round(0, 999));
+            } else {
+                si.setBackground(ui.round(ui.col(M3.PRIMARY), 999));
+            }
+            si.setOnClickListener(v -> {
+                if (outs.size() == 1) {
+                    JSONObject sb = outs.get(0);
+                    jumpToSupplier(supplierKeyForSub(sb, providerForPluginSub(sb), pkg));
+                    return;
+                }
+                // 多个登录类型：下拉选哪个订阅去登录（同核心 signInTo）
+                String[] values = new String[outs.size()];
+                String[] labels = new String[outs.size()];
+                for (int i = 0; i < outs.size(); i++) {
+                    values[i] = String.valueOf(i);
+                    labels[i] = str(outs.get(i), "name");
+                }
+                showChoiceDialog("登录", values, labels, "", i -> {
+                    JSONObject sb = outs.get(i);
+                    jumpToSupplier(supplierKeyForSub(sb, providerForPluginSub(sb), pkg));
+                });
+            });
+            LinearLayout.LayoutParams slp = ui.wrap();
+            if (acts.getChildCount() > 0) slp.leftMargin = ui.dp(8);
+            acts.addView(si, slp);
+        }
+        TextView offBtn = ui.text(off ? "启用" : "停用", 13, M3.ON_SURFACE_VARIANT, false);
+        offBtn.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        offBtn.setOnClickListener(v -> {
+            JSONObject body = new JSONObject();
+            try { body.put("spec", spec); body.put("off", !off); }
+            catch (Exception ignored) { }
+            pluginOp("off", body, off ? "已启用" : "已停用");
+        });
+        LinearLayout.LayoutParams olp = ui.wrap();
+        if (acts.getChildCount() > 0) olp.leftMargin = ui.dp(4);
+        acts.addView(offBtn, olp);
+        TextView rm = ui.text("移除", 13, M3.ON_SURFACE_VARIANT, false);
+        rm.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        rm.setOnClickListener(v -> confirmDeletePlugin(e, name));
+        LinearLayout.LayoutParams rlp = ui.wrap();
+        rlp.leftMargin = ui.dp(4);
+        acts.addView(rm, rlp);
+
+        // 用带 12/10 padding 的 card 作为卡片容器（以前误建了 card 却返回没 padding 的 wrap）
+        LinearLayout wrap = card;
+        wrap.addView(top);
+        wrap.addView(acts);
+        // 点卡片 → 插件说明（核心 installedRow 的 onclick）
+        ui.clickable(wrap, ui.round(0, 12));
+        wrap.setOnClickListener(v -> openPluginDetail(name, pkg, "", spec,
+                strings(arr(e, "providers"))));
+        return wrap;
+    }
+
+    /** 卡片里的「更新内容 ›」：点开才向核心问 /api/plugins/changes。 */
+    private View installedChangelogFold(JSONObject e) {
+        String pkg = packageNameOf(str(e, "spec"));
+        LinearLayout box = ui.column();
+        box.setLayoutParams(ui.matchWrap(2));
+        TextView t = ui.text("更新内容 ›", 12.5f, M3.ON_SURFACE_VARIANT, false);
+        t.setPadding(0, ui.dp(3), 0, ui.dp(3));
+        box.addView(t);
+        LinearLayout listBox = ui.column();
+        listBox.setVisibility(View.GONE);
+        box.addView(listBox);
+        final boolean[] loaded = {false};
+        t.setOnClickListener(v -> {
+            if (listBox.getVisibility() == View.VISIBLE) {
+                listBox.setVisibility(View.GONE);
+                t.setText("更新内容 ›");
+                return;
+            }
+            listBox.setVisibility(View.VISIBLE);
+            t.setText("更新内容 ⌄");
+            if (loaded[0]) return;
+            loaded[0] = true;
+            bg(() -> {
+                MagpieApi.Result r = MagpieApi.get(this,
+                        "/api/plugins/changes?names=" + Uri.encode(pkg),
+                        MagpieApi.CONNECT_MS, MagpieApi.READ_MS);
+                onUi(() -> {
+                    JSONObject changes = r.ok() && r.json() != null
+                            ? r.json().optJSONObject("changes") : null;
+                    JSONArray arr = changes == null ? null : changes.optJSONArray(pkg);
+                    if (arr == null || arr.length() == 0) {
+                        listBox.setVisibility(View.GONE);
+                        t.setText("更新内容（暂无）");
+                        return;
+                    }
+                    for (int k = 0; k < arr.length(); k++) {
+                        JSONObject ch = arr.optJSONObject(k);
+                        if (ch == null) continue;
+                        String txt = str(ch, "text");
+                        txt = txt.replaceAll("(^|[^\\w/\\[#&`])((?:plugins)?#(\\d+))\\b",
+                                "$1[$2](https://github.com/magpie-community/plugins/issues/$3)");
+                        LinearLayout item = ui.column();
+                        item.setLayoutParams(ui.matchWrap(k == 0 ? 4 : 8));
+                        item.addView(ui.text("v" + str(ch, "version"), 12, M3.ON_SURFACE, true));
+                        item.addView(PluginMarkdown.renderView(this, ui, txt, 12f));
+                        listBox.addView(item);
+                    }
+                });
+            });
+        });
+        return box;
+    }
+
+    /** 已安装页页脚：Bun 版本 + 检查更新（核心 pm-foot）。 */
+    private View installedFoot() {
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = ui.matchWrap(14);
+        rlp.leftMargin = ui.dp(6);
+        rlp.rightMargin = ui.dp(6);
+        row.setLayoutParams(rlp);
+        String bun = pluginsState == null ? "" : str(pluginsState, "bunVersion");
+        TextView bunTv = ui.text(bun.isEmpty() ? "" : "插件运行在 Bun " + bun + " 上",
+                11, M3.ON_SURFACE_VARIANT, false);
+        row.addView(bunTv, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chk = ui.text("检查更新", 12.5f, M3.PRIMARY, true);
+        chk.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4));
+        chk.setOnClickListener(v -> {
+            toast("正在检查更新…");
+            bg(() -> {
+                MagpieApi.Result r = MagpieApi.post(this,
+                        "/api/plugins/check", "{}", MagpieApi.READ_SLOW_MS);
+                onUi(() -> {
+                    toast(r.ok() ? "检查完成" : "检查失败：" + human(r));
+                    loadPlugins();
+                });
+            });
+        });
+        row.addView(chk);
+        return row;
     }
 
     /** 已安装页名称后特小字号 v版本号（核心没给版本就不显示，不编造）。 */
@@ -5466,97 +6395,6 @@ public class AddProviderActivity extends Activity {
         sp.setSpan(new ForegroundColorSpan(ui.col(M3.ON_SURFACE_VARIANT)),
                 name.length(), sp.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return sp;
-    }
-
-    private View installedPluginRow(JSONObject p) {
-        String spec = str(p, "spec");
-        final String name = !(str(p, "ownName")).isEmpty() ? (str(p, "ownName")) : (packageNameOf(spec));
-        String version = str(p, "version");
-        String latest = str(p, "latest");
-        boolean update = !p.optBoolean("off") && !version.isEmpty()
-                && !latest.isEmpty() && !version.equals(latest)
-                && !p.optBoolean("pinned");
-        List<JSONObject> subs = subsForPackage(packageNameOf(spec),
-                strings(arr(p, "providers")));
-        JSONObject signedSub = null;
-        JSONObject unsignedSub = null;
-        for (JSONObject s : subs) {
-            if (s.optBoolean("signedIn")) signedSub = s;
-            else if (unsignedSub == null) unsignedSub = s;
-        }
-        JSONObject provider = signedSub == null ? null
-                : providerForPluginSub(signedSub);
-        String sub;
-        View trailing;
-        if (signedSub != null && provider != null) {
-            sub = loggedInRemark(Math.max(accountsOf(provider), 1),
-                    signedSub.optInt("models") > 0
-                            ? signedSub.optInt("models") : modelsOf(provider));
-            trailing = providerToggle(provider, name);
-        } else if (unsignedSub != null) {
-            sub = "未登录" + (update ? " · 可更新到 v" + latest : "");
-            trailing = loginButton("psub:" + str(unsignedSub, "pid"),
-                    this::renderInstalledPage);
-        } else {
-            sub = (p.optBoolean("off") ? "已停用" : "启用中")
-                    + (update ? " · 可更新到 v" + latest : "")
-                    + (!str(p, "error").isEmpty() ? " · " + str(p, "error") : "");
-            trailing = pluginToggle(p, name);
-        }
-        String key = "plugin:" + spec;
-        boolean open = expanded.contains(key) && seenExpandKeys.add(key);
-        LinearLayout wrap = ui.column();
-        int res = ProviderIcons.of(this, str(p, "icon"), str(p, "package"), "");
-        wrap.addView(listRow(iconTile(res, name, str(p, "icon")), nameWithTinyVersion(name, version),
-                sub, trailing, () -> toggleExpand(key, this::renderInstalledPage)));
-        if (open) {
-            List<TextView> chips = new ArrayList<>();
-            chips.add(compactButton("说明", false, () ->
-                    openPluginDetail(name, packageNameOf(spec), "", spec,
-                            strings(arr(p, "providers")))));
-            if (unsignedSub != null || signedSub != null) {
-                JSONObject target = unsignedSub != null ? unsignedSub : signedSub;
-                chips.add(compactButton("添加账号", false, () -> {
-                    openLogin("psub:" + str(target, "pid"));
-                    renderInstalledPage();
-                }));
-            }
-            if (provider != null && arr(provider, "models").length() > 0) {
-                chips.add(compactButton("模型设置", false,
-                        () -> openModelDrawer(provider)));
-            }
-            if (update) {
-                chips.add(compactButton("更新", false, () -> {
-                    JSONObject body = new JSONObject();
-                    try { body.put("spec", spec); } catch (Exception ignored) { }
-                    toast("正在更新…");
-                    pluginOp("upgrade", body, "已更新");
-                }));
-            }
-            chips.add(compactButton("删除插件", false,
-                    () -> confirmDeletePlugin(p, name)));
-            List<JSONObject> mine = provider == null
-                    ? new ArrayList<>() : java.util.Collections.singletonList(provider);
-            JSONObject target = unsignedSub != null ? unsignedSub : signedSub;
-            View addRow;
-            if (target != null && loginExpanded.contains("psub:" + str(target, "pid"))) {
-                addRow = buildPluginSignInPanel(target, "psub:" + str(target, "pid"));
-            } else if (target != null) {
-                addRow = addAccountHint("", null, null);
-            } else {
-                addRow = addAccountHint("这个插件不提供账号登录。", null, null);
-            }
-            if (target != null && loginExpanded.contains("psub:" + str(target, "pid"))
-                    && signedSub == null) chips.clear();
-            wrap.addView(expansionBlock(chips, mine,
-                    versionRow(p, "", updateActionFor(p)), addRow));
-            wrap.addView(installedActions(p, update));
-        } else if (unsignedSub != null
-                && loginExpanded.contains("psub:" + str(unsignedSub, "pid"))) {
-            wrap.addView(inlineBox(buildPluginSignInPanel(unsignedSub,
-                    "psub:" + str(unsignedSub, "pid"))));
-        }
-        return wrap;
     }
 
     // ------------------------------------------------------------------
@@ -5576,14 +6414,14 @@ public class AddProviderActivity extends Activity {
                     str(p, "note"))) continue;
             final String name = !(str(p, "short")).isEmpty() ? (str(p, "short")) : (str(p, "name"));
             final String fname = name;
-            provRows.add(listRow(iconTile(ProviderIcons.ofPreset(this, p), name),
+            provRows.add(listRow(iconTile(str(p, "icon"), name),
                     name, "供应商 · " + noteTextOf(p).replace("\n", " "),
                     chevron(), () -> jumpTo(0, "preset:" + str(p, "id"))));
         }
         for (String[] sub : SUBS) {
             if (!hit(q, sub[1], sub[0], sub[2])) continue;
             provRows.add(listRow(
-                    iconTile(ProviderIcons.of(this, sub[0], sub[0], sub[0]), sub[1]),
+                    iconTile(iconOfAgent(sub[0]), sub[1]),
                     sub[1], "订阅 · " + sub[2], chevron(),
                     () -> jumpTo(0, "sub:" + sub[0])));
         }
@@ -5612,8 +6450,7 @@ public class AddProviderActivity extends Activity {
                 JSONObject l = pluginHits.get(i);
                 if (i > 0) c.addView(SheetKit.divider(this, ui));
                 c.addView(listRow(
-                        iconTile(ProviderIcons.of(this, str(l, "icon"),
-                                str(l, "package"), ""), str(l, "name")),
+                        iconTile(iconOfListing(l), str(l, "name")),
                         str(l, "name"),
                         "插件 · " + kindLabel(kindOf(l)) + " · " + summaryOf(l),
                         chevron(), () -> jumpTo(1, "disc:" + str(l, "package"))));
@@ -5627,8 +6464,7 @@ public class AddProviderActivity extends Activity {
             final String name = !(str(p, "ownName")).isEmpty() ? (str(p, "ownName")) : (packageNameOf(str(p, "spec")));
             if (!hit(q, name, str(p, "spec"), str(p, "package"))) continue;
             instRows.add(listRow(
-                    iconTile(ProviderIcons.of(this, str(p, "icon"),
-                            str(p, "package"), ""), name),
+                    iconTile(iconOfInstalled(p), name),
                     nameWithTinyVersion(name, str(p, "version")),
                     "已安装插件 · " + str(p, "spec"), chevron(),
                     () -> jumpTo(2, "plugin:" + str(p, "spec"))));
@@ -5681,6 +6517,11 @@ public class AddProviderActivity extends Activity {
     }
 
     private void installPlugin(String spec, String key, List<String> providerIds) {
+        installPlugin(spec, key, providerIds, null);
+    }
+
+    private void installPlugin(String spec, String key, List<String> providerIds,
+                               final Runnable afterDone) {
         if (installing.contains(key)) return;
         installing.add(key);
         installNote.remove(key);
@@ -5695,14 +6536,18 @@ public class AddProviderActivity extends Activity {
                 if (r.ok()) {
                     installNote.put(key, "已安装");
                     toast("插件已安装");
+                    if (r.json() != null) pluginsState = r.json();
                     // 装完只刷新列表：右边的「安装」会自动变成「登录」按钮。
                     // 不做任何自动弹窗提醒登录——是否登录由用户自己点按钮决定。
                     loadPlugins();
                     loadCatalog();
+                    refreshPluginDetailIfShowing(key);
+                    if (afterDone != null) afterDone.run();
                 } else {
                     installNote.put(key, "安装失败：" + human(r) + "（可重试）");
                     toast("安装失败：" + human(r));
                     renderPlugins();
+                    refreshPluginDetailIfShowing(key);
                 }
             });
         });
@@ -5738,7 +6583,7 @@ public class AddProviderActivity extends Activity {
             ulp.rightMargin = ui.dp(8);
             row.addView(up, ulp);
         }
-        TextView readme = compactButton("说明", false, () ->
+        TextView readme = compactButton("详情", false, () ->
                 openPluginDetail(name, packageNameOf(spec), "", spec,
                         strings(arr(p, "providers"))));
         TextView remove = compactButton("卸载", false, () ->
@@ -5848,7 +6693,7 @@ public class AddProviderActivity extends Activity {
                     });
                 });
             });
-            c.addView(listRow(iconTile(ProviderIcons.of(this, str(b, "icon"), str(b, "id"), ""), str(b, "name"), str(b, "icon")), str(b, "name"),
+            c.addView(listRow(iconTile(str(b, "icon"), str(b, "name")), str(b, "name"),
                     str(b, "sub"), toggle, null));
         }
         list.addView(c);
@@ -5942,86 +6787,248 @@ public class AddProviderActivity extends Activity {
      * 版本/自动/上次检查 = /api/plugins entry；更新于+README = /api/plugins/page；
      * 已登录 = /api/providers plugins[]；源码 = npm.repository 或 gitWeb(spec)。
      */
+    /**
+     * 插件说明页：按 magpie 核心 Plugins › detail 的结构与样式。
+     * 头部(图标+名字+副标题+动作) → 简介 → 事实网格 → 链接 → replaces 提示 →
+     * 更新日志(可展开) → README → 底部警告 + 关闭。
+     */
     private void openPluginDetail(String name, String pkg, String desc,
                                   String spec, List<String> providerIds) {
-        LinearLayout content = ui.column();
         JSONObject entry = installedEntry(pkg, spec);
-
-        // ---- 顶部：名字 / subtitle / 已登录（overlay 标题已经是名字，这里放副标题行） ----
-        String subtitle = spec.startsWith("github:")
-                ? spec : ("magpie community · " + pkg);
-        boolean signed = false;
-        for (JSONObject sub : subsForPackage(pkg, providerIds)) {
-            if (sub.optBoolean("signedIn")) { signed = true; break; }
+        JSONObject l = new JSONObject();
+        for (JSONObject x : discoverAll()) {
+            if (pkg.equals(str(x, "package")) || spec.equals(str(x, "package"))) {
+                l = x;
+                break;
+            }
         }
+        JSONObject npm = l.optJSONObject("npm");
+        JSONObject gh = l.optJSONObject("github");
+
+        List<JSONObject> subs = subsForPackage(pkg, providerIds);
+        JSONObject signed = null;
+        JSONObject unsigned = null;
+        for (JSONObject sb : subs) {
+            if (sb.optBoolean("signedIn")) signed = sb;
+            else if (unsigned == null) unsigned = sb;
+        }
+
+        String version = entry == null ? "" : str(entry, "version");
+        if (version.isEmpty() && npm != null) version = str(npm, "version");
+        boolean hasUpdate = entry != null && npm != null
+                && !str(npm, "version").isEmpty()
+                && !str(npm, "version").equals(version);
+
+        LinearLayout content = ui.column();
+
+        // ---------- 头部：44dp 圆角图标 + 名字 + 副标题 + 动作按钮 ----------
         LinearLayout head = ui.row();
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView subTv = ui.text(subtitle, 12, M3.ON_SURFACE_VARIANT, false);
-        subTv.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(subTv);
-        if (signed) {
-            TextView sig = ui.text("✓ 已登录", 13, M3.TERTIARY, true);
-            head.addView(sig);
-        }
-        head.setLayoutParams(ui.matchWrap(6));
-        content.addView(head);
+        head.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12));
+        FrameLayout logoBox = new FrameLayout(this);
+        logoBox.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER), 12));
+        logoBox.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        View logoTile = KernelIcons.tile(this, ui, iconOfListing(l), name, 32);
+        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32));
+        llp.gravity = Gravity.CENTER;
+        logoBox.addView(logoTile, llp);
+        head.addView(logoBox);
+        LinearLayout who = ui.column();
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wlp.leftMargin = ui.dp(12);
+        who.setLayoutParams(wlp);
+        TextView nm = ui.text(name, 15, M3.ON_SURFACE, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        who.addView(nm);
+        String by = bylineOf(l);
+        if (by.isEmpty()) by = "magpie 社区";
+        TextView byTv = ui.text(by + " · " + pkg, 11.5f, M3.ON_SURFACE_VARIANT, false);
+        byTv.setSingleLine(true);
+        byTv.setEllipsize(TextUtils.TruncateAt.END);
+        byTv.setLayoutParams(ui.matchWrap(2));
+        who.addView(byTv);
+        head.addView(who);
+        head.addView(detailActionButton(entry, hasUpdate, signed, unsigned, pkg,
+                spec, providerIds));
+        // 头部不放进 content：走 pushOverlaySticky 钉在顶部
 
-        // ---- 2×2 信息网格：版本 / 更新于 / 自动更新 / 上次检查 ----
+        // ---------- 简介 ----------
+        String sum = desc.isEmpty() ? summaryOf(l) : desc;
+        if (!sum.isEmpty()) {
+            TextView dsum = ui.text(sum, 13, M3.ON_SURFACE, false);
+            dsum.setLineSpacing(ui.dp(2), 1f);
+            dsum.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+            content.addView(dsum);
+        }
+
+        // ---------- 事实网格（2 列） ----------
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 14,
+        grid.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 12,
                 ui.col(M3.OUTLINE_VARIANT), 1));
-        grid.setLayoutParams(ui.matchWrap(12));
-        LinearLayout g1 = ui.row();
-        String version = entry == null ? "" : str(entry, "version");
-        g1.addView(infoCell("版本", version.isEmpty() ? "—" : "v" + version));
-        g1.addView(infoCell("更新于", "读取中…"));
-        grid.addView(g1, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout g2 = ui.row();
-        g2.addView(infoCellAuto(entry));
-        g2.addView(infoCellCheck(entry));
-        grid.addView(g2, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        grid.setClipToOutline(true);
+        LinearLayout.LayoutParams glp = ui.matchWrap(12);
+        glp.leftMargin = ui.dp(4);
+        glp.rightMargin = ui.dp(4);
+        grid.setLayoutParams(glp);
+        int weekly = npm == null ? 0 : npm.optInt("weekly");
+        String dl = weekly > 0 ? fmtCount(weekly) + "/周" : "";
+        grid.addView(factRow(detailFactCell("版本", version.isEmpty() ? "—" : "v" + version, null),
+                detailFactCell("下载量", dl, null)));
+        grid.addView(gridLine());
+        String license = npm == null ? "" : str(npm, "license");
+        LinearLayout updatedCell = detailFactCell("更新于", "…", "updatedValue");
+        grid.addView(factRow(detailFactCell("许可证", license, null), updatedCell));
+        grid.addView(gridLine());
+        String signIn = detailProviderNames(subs, providerIds, l);
+        grid.addView(factRow(detailFactCell("登录", signIn, null), detailAutoFact(entry)));
+        grid.addView(gridLine());
+        grid.addView(factRow(detailCheckFact(entry), null));
         content.addView(grid);
-        final TextView updatedCell = (TextView) g1.getChildAt(1).findViewWithTag("cellValue");
 
-        // ---- 源码↗ ----
-        String sourceUrl = sourceUrlOf(entry, spec);
-        if (!sourceUrl.isEmpty()) {
-            TextView src = compactButton("源码 ↗", false, () -> openUrl(sourceUrl));
+        // ---------- 链接行：npm / 源码 / 点赞 ----------
+        LinearLayout links = ui.row();
+        LinearLayout.LayoutParams lkp = ui.matchWrap(12);
+        lkp.leftMargin = ui.dp(4);
+        lkp.rightMargin = ui.dp(4);
+        links.setLayoutParams(lkp);
+        boolean localPlugin = spec.startsWith("github:") || spec.startsWith("/")
+                || spec.startsWith(".");
+        if (!localPlugin && !pkg.isEmpty()) {
+            links.addView(detailLink("npm ↗", "https://www.npmjs.com/package/" + pkg));
+        }
+        String src = sourceUrlOf(entry, spec);
+        if (src.isEmpty() && npm != null) src = str(npm, "repository");
+        if (!src.isEmpty()) {
+            TextView srcLink = detailLink("源码 ↗", src);
             LinearLayout.LayoutParams slp = ui.wrap();
-            slp.topMargin = ui.dp(10);
-            src.setLayoutParams(slp);
-            content.addView(src);
+            if (links.getChildCount() > 0) slp.leftMargin = ui.dp(6);
+            links.addView(srcLink, slp);
+        }
+        if (!localPlugin && !pkg.isEmpty()) {
+            final TextView like = detailLikeButton(pkg);
+            LinearLayout.LayoutParams llp2 = ui.wrap();
+            if (links.getChildCount() > 0) llp2.leftMargin = ui.dp(6);
+            links.addView(like, llp2);
+        }
+        if (links.getChildCount() > 0) content.addView(links);
+
+        // ---------- replaces 提示 ----------
+        if (!str(l, "replaces").isEmpty() || l.optBoolean("replaces")) {
+            TextView rep = ui.text("magpie 内置的此订阅登录已弃用：由此插件接替，"
+                    + "内置里登录的账号会迁到插件。", 12, M3.ON_SURFACE_VARIANT, false);
+            rep.setLineSpacing(ui.dp(2), 1f);
+            LinearLayout.LayoutParams rlp = ui.matchWrap(12);
+            rlp.leftMargin = ui.dp(4);
+            rlp.rightMargin = ui.dp(4);
+            rep.setLayoutParams(rlp);
+            content.addView(rep);
         }
 
-        // ---- README（markdown 简化渲染） ----
-        TextView readme = note("正在读取说明…");
-        readme.setLayoutParams(ui.matchWrap(14));
-        content.addView(readme);
+        // ---------- 更新日志（可展开） ----------
+        LinearLayout histBox = ui.column();
+        LinearLayout.LayoutParams hbp = ui.matchWrap(4);
+        hbp.leftMargin = ui.dp(2);
+        hbp.rightMargin = ui.dp(4);
+        histBox.setLayoutParams(hbp);
+        TextView histToggle = ui.text("更新日志  ›", 12, M3.ON_SURFACE_VARIANT, false);
+        histToggle.setPadding(ui.dp(2), ui.dp(4), ui.dp(2), ui.dp(4));
+        histBox.addView(histToggle);
+        LinearLayout histList = ui.column();
+        histList.setVisibility(View.GONE);
+        histBox.addView(histList);
+        content.addView(histBox);
+        final boolean[] histLoaded = {false};
+        histToggle.setOnClickListener(v -> {
+            if (histList.getVisibility() == View.VISIBLE) {
+                histList.setVisibility(View.GONE);
+                histToggle.setText("更新日志  ›");
+                return;
+            }
+            histList.setVisibility(View.VISIBLE);
+            histToggle.setText("更新日志  ⌄");
+            if (histLoaded[0]) return;
+            histLoaded[0] = true;
+            bg(() -> {
+                MagpieApi.Result r = MagpieApi.get(this,
+                        "/api/plugins/changes?names=" + Uri.encode(pkg),
+                        MagpieApi.CONNECT_MS, MagpieApi.READ_MS);
+                onUi(() -> {
+                    JSONObject changes = r.ok() && r.json() != null
+                            ? r.json().optJSONObject("changes") : null;
+                    JSONArray arr = changes == null ? null : changes.optJSONArray(pkg);
+                    if (arr == null || arr.length() == 0) {
+                        histList.setVisibility(View.GONE);
+                        histToggle.setText("更新日志（暂无）");
+                        return;
+                    }
+                    histList.removeAllViews();
+                    for (int k = 0; k < arr.length(); k++) {
+                        JSONObject ch = arr.optJSONObject(k);
+                        if (ch == null) continue;
+                        String ver = str(ch, "version");
+                        String date = str(ch, "date");
+                        String txt = str(ch, "text");
+                        // 和核心一样把 #123 转成 issues 链接
+                        txt = txt.replaceAll("(^|[^\\w/\\[#&`])((?:plugins)?#(\\d+))\\b",
+                                "$1[$2](https://github.com/magpie-community/plugins/issues/$3)");
+                        LinearLayout item = ui.column();
+                        LinearLayout.LayoutParams itlp = ui.matchWrap(k == 0 ? 6 : 10);
+                        item.setLayoutParams(itlp);
+                        LinearLayout hrow = ui.row();
+                        hrow.addView(ui.text("v" + ver, 12, M3.ON_SURFACE, true));
+                        if (!date.isEmpty()) {
+                            TextView dateTv = ui.text(zhDate(date), 11,
+                                    M3.ON_SURFACE_VARIANT, false);
+                            LinearLayout.LayoutParams dlp = ui.wrap();
+                            dlp.leftMargin = ui.dp(8);
+                            hrow.addView(dateTv, dlp);
+                        }
+                        item.addView(hrow);
+                        item.addView(PluginMarkdown.renderView(this, ui, txt, 12f));
+                        histList.addView(item);
+                    }
+                });
+            });
+        });
 
-        // ---- 底部警告 + 关闭 ----
+        // ---------- README ----------
         content.addView(SheetKit.divider(this, ui));
-        content.addView(note("插件是他人的代码：由它登录并发出请求，或作为中间件看到请求。"));
+        LinearLayout readmeBox = ui.column();
+        LinearLayout.LayoutParams rbp = ui.matchWrap(14);
+        rbp.leftMargin = ui.dp(4);
+        rbp.rightMargin = ui.dp(4);
+        readmeBox.setLayoutParams(rbp);
+        content.addView(readmeBox);
+        readmeBox.addView(note("正在读取说明…"));
+
+        // ---------- 底部：警告 + 关闭 ----------
+        content.addView(SheetKit.divider(this, ui));
+        TextView warn = ui.text("插件是他人的代码：由它登录并发出请求，或作为中间件看到请求。",
+                12, M3.ON_SURFACE_VARIANT, false);
+        warn.setLineSpacing(ui.dp(2), 1f);
+        LinearLayout.LayoutParams wlp2 = ui.matchWrap(12);
+        wlp2.leftMargin = ui.dp(4);
+        wlp2.rightMargin = ui.dp(4);
+        warn.setLayoutParams(wlp2);
+        content.addView(warn);
         TextView close = ghostButton("关闭", this::popOverlay);
-        close.setLayoutParams(ui.matchWrap(12));
+        LinearLayout.LayoutParams clp = ui.matchWrap(12);
+        clp.leftMargin = ui.dp(4);
+        close.setLayoutParams(clp);
         content.addView(close);
 
-        // 未安装时给「获取并安装」
-        if (entry == null) {
-            TextView install = primaryButton("获取并安装", () -> {
-                popOverlay();
-                installPlugin(spec, pkg, providerIds);
-            });
-            install.setLayoutParams(ui.matchWrap(12));
-            content.addView(install, 0);
-        }
+        pushOverlaySticky(head, content);
+        // 记住这页的 pkg 与同页重建动作：安装状态变化时用来同步按钮
+        pluginDetailPkg = pkg;
+        final String rdName = name, rdDesc = desc, rdSpec = spec;
+        final List<String> rdPids = providerIds;
+        pluginDetailReload = () -> replayPluginDetail(
+                rdName, pkg, rdDesc, rdSpec, rdPids);
 
-        pushOverlay(name, content);
-
-        // ---- 异步取 page（readme + updated） ----
+        // ---------- 异步取 page（readme + updated） ----------
         bg(() -> {
             MagpieApi.Result r = MagpieApi.get(this,
                     "/api/plugins/page?name=" + Uri.encode(pkg) + "&lang=zh-CN",
@@ -6029,45 +7036,209 @@ public class AddProviderActivity extends Activity {
             onUi(() -> {
                 String body = "";
                 if (r.ok() && r.json() != null) {
-                    String md = str(r.json(), "readme");
                     String up = str(r.json(), "updated");
-                    if (!up.isEmpty() && updatedCell != null) {
-                        // 核心给 ISO 时间：只取日期
-                        if (up.length() >= 10) updatedCell.setText(up.substring(0, 10));
+                    if (!up.isEmpty() && !up.startsWith("0001") && up.length() >= 10) {
+                        String y = up.substring(0, 4);
+                        String mo = up.substring(5, 7);
+                        String d = up.substring(8, 10);
+                        View uv = updatedCell.findViewWithTag("updatedValue");
+                        if (uv instanceof TextView) {
+                            ((TextView) uv).setText(y + "年" + mo + "月" + d + "日");
+                        }
                     }
-                    body = md;
+                    body = str(r.json(), "readme");
                 }
+                readmeBox.removeAllViews();
                 if (body.isEmpty()) {
-                    readme.setText("这个插件没有提供说明，或说明读取失败："
-                            + (body.isEmpty() && !r.ok() ? human(r) : ""));
+                    readmeBox.addView(note("这个插件没有提供说明，或说明读取失败："
+                            + (!r.ok() ? human(r) : "")));
                 } else {
-                    if (body.length() > 8000) body = body.substring(0, 8000) + "\n…（说明过长已截断）";
-                    readme.setText(markdownText(body));
-                    readme.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+                    if (body.length() > 12000) {
+                        body = body.substring(0, 12000) + "\n…（说明过长已截断）";
+                    }
+                    readmeBox.addView(PluginMarkdown.renderView(this, ui, body));
                 }
             });
         });
     }
 
-    /** 2×2 网格的一格：标签 + 值。值带 tag 方便异步回填。 */
-    private View infoCell(String label, String value) {
+    /** 日期 "YYYY-MM-DD" → "YYYY年M月D日"。 */
+    private static String zhDate(String iso) {
+        if (iso == null) return "";
+        String s = iso.trim();
+        if (s.length() >= 10 && s.charAt(4) == '-' && s.charAt(7) == '-') {
+            try {
+                int y = Integer.parseInt(s.substring(0, 4));
+                int m = Integer.parseInt(s.substring(5, 7));
+                int d = Integer.parseInt(s.substring(8, 10));
+                return y + "年" + m + "月" + d + "日";
+            } catch (Throwable ignored) {
+            }
+        }
+        return s;
+    }
+
+    /** 点赞按钮：从 /api/plugins/counts 取真实点赞数，点击切换。 */
+    private TextView detailLikeButton(final String pkg) {
+        final TextView b = detailLink("♡", null);
+        b.setVisibility(View.GONE);
+        final boolean[] liked = {false};
+        final int[] likes = {0};
+        final Runnable paint = () -> {
+            b.setText((liked[0] ? "♥ " : "♡ ") + fmtCount(likes[0]));
+            b.setTextColor(ui.col(liked[0] ? M3.ON_SURFACE : M3.ON_SURFACE_VARIANT));
+            b.setVisibility(View.VISIBLE);
+        };
+        bg(() -> {
+            MagpieApi.Result r = MagpieApi.get(this, "/api/plugins/counts",
+                    MagpieApi.CONNECT_MS, MagpieApi.READ_MS);
+            onUi(() -> {
+                if (!r.ok() || r.json() == null) return;
+                JSONObject plugins = r.json().optJSONObject("plugins");
+                JSONObject c = plugins == null ? null : plugins.optJSONObject(pkg);
+                if (c != null) likes[0] = c.optInt("likes", 0);
+                JSONArray lk = r.json().optJSONArray("liked");
+                if (lk != null) {
+                    for (int i = 0; i < lk.length(); i++) {
+                        if (pkg.equals(lk.optString(i, ""))) liked[0] = true;
+                    }
+                }
+                paint.run();
+            });
+        });
+        b.setOnClickListener(v -> {
+            final boolean on = !liked[0];
+            bg(() -> {
+                JSONObject body = new JSONObject();
+                try { body.put("name", pkg); body.put("on", on); } catch (Exception ignored) { }
+                MagpieApi.Result r = MagpieApi.post(this, "/api/plugins/like",
+                        body.toString(), MagpieApi.READ_MS);
+                onUi(() -> {
+                    if (!r.ok() || r.json() == null) {
+                        toast("点赞失败：" + human(r));
+                        return;
+                    }
+                    liked[0] = r.json().optBoolean("liked", on);
+                    likes[0] = r.json().optInt("likes", likes[0]);
+                    paint.run();
+                });
+            });
+        });
+        return b;
+    }
+
+    /** 顶部动作按钮：按核心 actionFor 的样式（outline/primary/done）。 */
+    private View detailActionButton(JSONObject entry, boolean hasUpdate,
+                                    JSONObject signed, JSONObject unsigned,
+                                    String pkg, String spec, List<String> providerIds) {
+        String text;
+        int fg;
+        GradientDrawable bg;
+        Runnable action = null;
+        if (entry == null) {
+            text = "↓安装";
+            fg = ui.col(M3.ON_SURFACE);
+            bg = ui.roundStroke(0, 999, ui.col(M3.OUTLINE_VARIANT), 1);
+            action = null;   // 走下面「安装中」转圈逻辑，不关闭说明页
+        } else if (hasUpdate) {
+            text = "更新";
+            fg = 0xFF1B7A4B;
+            bg = ui.roundStroke(0, 999, 0xFF1B7A4B, 1);
+            action = null;   // 走下面的「更新中」转圈逻辑
+        } else if (unsigned != null && signed == null) {
+            text = "登录";
+            fg = ui.col(M3.ON_PRIMARY);
+            bg = ui.round(ui.col(M3.PRIMARY), 999);
+            // 说明页是 overlay：先关掉自己，跳转才看得见
+            action = () -> {
+                popOverlay();
+                jumpToSupplier(supplierKeyForSub(unsigned, null, pkg));
+            };
+        } else if (signed != null) {
+            text = "✓已登录";
+            fg = 0xFF1B7A4B;
+            bg = null;
+            action = () -> {
+                popOverlay();
+                jumpToSupplier(supplierKeyForSub(signed,
+                        providerForPluginSub(signed), pkg));
+            };
+        } else {
+            text = "✓已安装";
+            fg = 0xFF1B7A4B;
+            bg = null;
+        }
+        // 更新中：直接给转圈（大小跟原来的「更新」按钮一样）
+        if (entry != null && hasUpdate && updating.contains(str(entry, "spec"))) {
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(72), ui.dp(31)));
+            return pb;
+        }
+        if (entry == null && installing.contains(pkg)) {
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(72), ui.dp(31)));
+            return pb;
+        }
+        TextView b = ui.textColor(text, 12.5f, fg, true);
+        b.setGravity(Gravity.CENTER);
+        b.setMinWidth(ui.dp(72));
+        b.setPadding(ui.dp(16), ui.dp(7), ui.dp(16), ui.dp(7));
+        if (bg != null) b.setBackground(bg);
+        if (entry != null && hasUpdate) {
+            // 更新按钮：点击后在本位显示同大小的转圈，完成后关闭说明页
+            final FrameLayout holder = new FrameLayout(this);
+            holder.addView(b);
+            b.setOnClickListener(v -> {
+                final String sp = str(entry, "spec");
+                if (updating.contains(sp)) return;
+                ProgressBar pb = new ProgressBar(this);
+                holder.removeAllViews();
+                holder.addView(pb, new FrameLayout.LayoutParams(
+                        ui.dp(72), ui.dp(31)));
+                startUpgrade(entry, this::popOverlay);
+            });
+            return holder;
+        }
+        if (entry == null) {
+            // 安装：不关说明页；点后同位转圈，装完刷新本说明页（新状态）
+            final FrameLayout holder = new FrameLayout(this);
+            holder.addView(b);
+            b.setOnClickListener(v -> {
+                if (installing.contains(pkg)) return;
+                ProgressBar pb = new ProgressBar(this);
+                holder.removeAllViews();
+                holder.addView(pb, new FrameLayout.LayoutParams(
+                        ui.dp(72), ui.dp(31)));
+                installPlugin(spec, pkg, providerIds);
+                // 安装成功/失败后 installPlugin 里会调 refreshPluginDetailIfShowing(pkg)
+                // → replayPluginDetail 同页重建（无进场动画、保滚动）。
+            });
+            return holder;
+        }
+        final Runnable act = action;
+        if (act != null) b.setOnClickListener(v -> act.run());
+        return b;
+    }
+
+    /** 事实格：小标签 + 值。 */
+    private LinearLayout detailFactCell(String k, String v, String tag) {
         LinearLayout cell = ui.column();
-        cell.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        cell.addView(ui.text(label, 12, M3.ON_SURFACE_VARIANT, false));
-        TextView v = ui.text(value, 14, M3.ON_SURFACE, true);
-        v.setTag("cellValue");
-        v.setLayoutParams(ui.matchWrap(4));
-        cell.addView(v);
+        cell.setPadding(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
+        cell.addView(ui.text(k, 10.5f, M3.ON_SURFACE_VARIANT, true));
+        TextView val = ui.text(v.isEmpty() ? "—" : v, 12.5f, M3.ON_SURFACE, false);
+        if (tag != null) val.setTag(tag);
+        val.setLayoutParams(ui.matchWrap(2));
+        cell.addView(val);
         return cell;
     }
 
-    /** 「自动更新」格：核心 entry.auto，pinned/路径包不显示（这里显示—）。 */
-    private View infoCellAuto(JSONObject entry) {
+    /** 「自动更新」格。 */
+    private LinearLayout detailAutoFact(JSONObject entry) {
         LinearLayout cell = ui.column();
-        cell.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        cell.addView(ui.text("自动更新", 12, M3.ON_SURFACE_VARIANT, false));
+        cell.setPadding(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
+        cell.addView(ui.text("自动更新", 10.5f, M3.ON_SURFACE_VARIANT, true));
         if (entry == null || entry.optBoolean("pinned")) {
-            cell.addView(ui.text("—", 14, M3.ON_SURFACE, true));
+            cell.addView(ui.text("—", 12.5f, M3.ON_SURFACE, false));
             return cell;
         }
         ToggleSwitch t = new ToggleSwitch(this, ui, entry.optBoolean("auto"));
@@ -6079,41 +7250,136 @@ public class AddProviderActivity extends Activity {
             bg(() -> {
                 MagpieApi.Result r = MagpieApi.post(this, "/api/plugins/autoupdate",
                         body.toString(), MagpieApi.READ_MS);
-                onUi(() -> toast(r.ok() ? (on ? "已开启自动更新" : "已关闭自动更新")
-                        : "设置失败：" + human(r)));
+                onUi(() -> {
+                    toast(r.ok() ? (on ? "已开启自动更新" : "已关闭自动更新")
+                            : "设置失败：" + human(r));
+                    if (r.ok()) {
+                        if (r.json() != null) pluginsState = r.json();
+                        loadPlugins();
+                        loadCatalog();
+                    } else {
+                        // 失败：把开关拨回去
+                        btn.setChecked(!on);
+                    }
+                });
             });
         });
         cell.addView(t);
         return cell;
     }
 
-    /** 「上次检查」格：核心 entry.looked.at（当天只显示 HH:MM）+ 检查按钮。 */
-    private View infoCellCheck(JSONObject entry) {
+    /** 「上次检查」格：HH:MM + 文字检查按钮。 */
+    private LinearLayout detailCheckFact(JSONObject entry) {
         LinearLayout cell = ui.column();
-        cell.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        cell.addView(ui.text("上次检查", 12, M3.ON_SURFACE_VARIANT, false));
+        cell.setPadding(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
+        cell.addView(ui.text("上次检查", 10.5f, M3.ON_SURFACE_VARIANT, true));
         String at = entry == null ? "" : str(entry.optJSONObject("looked"), "at");
         String when = at.length() >= 16 ? at.substring(11, 16) : "—";
         LinearLayout row = ui.row();
-        row.addView(ui.text(when, 14, M3.ON_SURFACE, true));
-        TextView check = compactButton("检查", false, () -> {
+        row.addView(ui.text(when, 12.5f, M3.ON_SURFACE, false));
+        TextView check = ui.text("检查", 12, M3.ON_SURFACE_VARIANT, false);
+        check.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2));
+        ui.clickable(check, ui.round(0, 8));
+        check.setOnClickListener(v -> {
             JSONObject body = new JSONObject();
             try { if (entry != null) body.put("spec", str(entry, "spec")); }
             catch (Exception ignored) { }
             bg(() -> {
                 MagpieApi.Result r = MagpieApi.post(this, "/api/plugins/check",
                         body.toString(), MagpieApi.READ_MS);
-                onUi(() -> {
-                    toast(r.ok() ? "检查完成" : "检查失败：" + human(r));
-                    loadPlugins();
-                });
+                onUi(() -> { toast(r.ok() ? "检查完成" : "检查失败：" + human(r));
+                    loadPlugins(); });
             });
         });
         LinearLayout.LayoutParams clp = ui.wrap();
-        clp.leftMargin = ui.dp(10);
+        clp.leftMargin = ui.dp(6);
         row.addView(check, clp);
         cell.addView(row);
         return cell;
+    }
+
+    /** 一行两格（各占 50%，中间 1px 分隔）；right 为 null 时显示灰底空单元格。 */
+    private View factRow(View left, View right) {
+        LinearLayout row = ui.row();
+        row.addView(left, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        View div = new View(this);
+        div.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        row.addView(div, new LinearLayout.LayoutParams(ui.dp(1),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        if (right == null) {
+            View empty = new View(this);
+            empty.setBackgroundColor(ui.col(M3.SURFACE_CONTAINER_LOW));
+            row.addView(empty, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            row.addView(right, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        return row;
+    }
+
+    private View gridLine() {
+        View v = new View(this);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1))));
+        return v;
+    }
+
+    private TextView detailLink(String label, String url) {
+        TextView t = ui.text(label, 11.5f, M3.ON_SURFACE_VARIANT, false);
+        t.setPadding(ui.dp(9), ui.dp(4), ui.dp(9), ui.dp(4));
+        t.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER), 7));
+        if (url != null && !url.isEmpty()) {
+            String fUrl = url;
+            t.setOnClickListener(v -> openUrl(fUrl));
+        }
+        return t;
+    }
+
+    /** 「登录」格的文字：优先用 listing 的 providers（核心同款），否则退回订阅名。 */
+    private String detailProviderNames(List<JSONObject> subs, List<String> ids,
+                                       JSONObject l) {
+        JSONArray provs = l == null ? null : l.optJSONArray("providers");
+        if (provs != null && provs.length() > 0) {
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < provs.length(); i++) {
+                String n = provs.optString(i, "");
+                if (!n.isEmpty() && !names.contains(n)) names.add(n);
+            }
+            if (!names.isEmpty()) return String.join("、", names);
+        }
+        List<String> names = new ArrayList<>();
+        for (JSONObject sb : subs) {
+            String n = str(sb, "name");
+            if (!n.isEmpty() && !names.contains(n)) names.add(n);
+        }
+        if (names.isEmpty()) {
+            for (JSONObject sb : pluginSubs()) {
+                for (String id : ids) {
+                    if (id.equals(str(sb, "pid")) || id.equals(str(sb, "id"))) {
+                        String n = str(sb, "name");
+                        if (!n.isEmpty() && !names.contains(n)) names.add(n);
+                    }
+                }
+            }
+        }
+        return String.join("、", names);
+    }
+
+    private static String fmtCount(int n) {
+        if (n >= 1_000_000) {
+            double v = n / 1_000_000.0;
+            return (n >= 10_000_000 ? String.format(Locale.US, "%.0f", v)
+                    : String.format(Locale.US, "%.1f", v)) + "M";
+        }
+        if (n >= 1000) {
+            double v = n / 1000.0;
+            return (n >= 10000 ? String.format(Locale.US, "%.0f", v)
+                    : String.format(Locale.US, "%.1f", v)) + "k";
+        }
+        return String.valueOf(n);
     }
 
     /** 源码按钮 URL：npm repository 或 git spec 推导。 */

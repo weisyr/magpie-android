@@ -111,20 +111,11 @@ final class AddProviderSheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         box.setLayoutParams(lp);
 
-        // 厂商 logo（没有就首字母）
-        int res = ProviderIcons.ofPreset(act, preset);
-        if (res != 0) {
-            ImageView iv = new ImageView(act);
-            iv.setImageResource(res);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            box.addView(iv, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
-        } else {
-            TextView t = ui.text(ProviderIcons.initial(name), 15,
-                    M3.ON_PRIMARY_CONTAINER, true);
-            t.setGravity(Gravity.CENTER);
-            t.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), 10));
-            box.addView(t, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
-        }
+        // 厂商 logo：内核 icon 字段（KernelIcons），加载期间首字母垫底
+        String iconName = NativeData.str(preset, "icon", "");
+        if (iconName.isEmpty()) iconName = KernelIcons.agentFallbackIcon(NativeData.str(preset, "id", ""));
+        box.addView(KernelIcons.tile(act, ui, iconName, name, 36),
+                new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
 
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(

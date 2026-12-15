@@ -48,6 +48,10 @@ final class NativePageAccounts extends NativePage {
     private static final int INDENT_L2 = 30;
 
     private final Map<String, String> offProviders = new LinkedHashMap<>();
+    /** 最近一份 /api/providers 的 provider 对象（accountRests / logins / keyList 要用）。 */
+    private final Map<String, JSONObject> providersById = new LinkedHashMap<>();
+    /** 最近一次渲染用的额度卡数组（设置首选后要立即按新顺序重画）。 */
+    private JSONArray lastQuotas;
 
     /** 签到的 /api/state 快照（开关+今日状态），签到动作后刷新。 */
     private volatile org.json.JSONObject checkinState;
@@ -105,7 +109,8 @@ final class NativePageAccounts extends NativePage {
 
     /** 从 providers(?last=1) 结果解析出「关掉的供应商」和账号/Key 开关状态。 */
     private void parseProvidersInto(MagpieApi.Result prov, Map<String, String> off,
-                                    Map<String, Boolean> state) {
+                                    Map<String, Boolean> state,
+                                    Map<String, JSONObject> into) {
         if (prov == null || !prov.ok()) {
             return;
         }
@@ -117,6 +122,9 @@ final class NativePageAccounts extends NativePage {
                 continue;
             }
             String id = NativeData.str(p, "id", "");
+            if (into != null) {
+                into.put(id, p);
+            }
             if (NativeData.flag(p, "off")) {
                 off.put(id, NativeData.str(p, "name", ""));
             }
@@ -190,8 +198,10 @@ final class NativePageAccounts extends NativePage {
 
         // 缓存：只要 PageCache 有额度缓存就算「有缓存」（用于快超时/失败提示），
         // 但只在首绘(!painted)才铺缓存画面，避免每次刷新重画跳动。
-        // 用户回前台/切页强刷(forcedVisible)时完全绕过：不能拿磁盘缓存的旧账号冒充最新。
-        final boolean useCache = !forcedVisible;
+        // 注意：即使是回前台/切页强刷(forcedVisible)也先用磁盘缓存铺出首屏，
+        // 再以核心最新数据替换——否则一进账号页就是空页「正在读取 magpie…」，
+        // 要等网络全回来才出内容（真机反馈明显变慢）。
+        final boolean useCache = true;
         boolean acctHasCache = false;
         MagpieApi.Result cq = null;
         try {
@@ -204,9 +214,10 @@ final class NativePageAccounts extends NativePage {
                 final JSONArray cqArr = QuotaCache.merge(cq.array());
                 final Map<String, String> coff = new LinkedHashMap<>();
                 final Map<String, Boolean> cstate = new LinkedHashMap<>();
+                final Map<String, JSONObject> cprov = new LinkedHashMap<>();
                 MagpieApi.Result cp = MagpieApi.cached(host, "/api/providers?last=1");
                 if (cp != null) {
-                    parseProvidersInto(cp, coff, cstate);
+                    parseProvidersInto(cp, coff, cstate, cprov);
                 }
                 MagpieApi.Result ccs = MagpieApi.cached(host, "/api/state?last=1");
                 final JSONObject cCheck = (ccs != null) ? ccs.json() : null;
@@ -218,6 +229,8 @@ final class NativePageAccounts extends NativePage {
                     onState.putAll(cstate);
                     offProviders.clear();
                     offProviders.putAll(coff);
+                    providersById.clear();
+                    providersById.putAll(cprov);
                     if (cCheck != null) {
                         checkinState = cCheck;
                     }
@@ -237,10 +250,15 @@ final class NativePageAccounts extends NativePage {
         final MagpieApi.Result[] stateRef = new MagpieApi.Result[1];
         Thread psThread = new Thread(() -> {
             try {
-                // 用户强刷时拉真数据：?last=1 是内核缓存，增删账号后是旧的。
-                provRef[0] = forcedVisible
-                        ? MagpieApi.providersFull(host)
-                        : MagpieApi.providersLast(host, psTimeout);
+                // 先用 ?last=1（内核内存快照，秒回）：账号卡片由 asked=1 的额度接口
+                // 刷新，providers 只用来标开关状态。以前强刷时改走 providersFull
+                // （全量模型表，可能十几秒），导致整页要等它，明显变慢。
+                MagpieApi.Result pr = MagpieApi.providersLast(host, psTimeout);
+                if ((pr == null || !pr.ok()) && forcedVisible) {
+                    // 没有 last 快照（从没打开过网页供应商页）才退回全量
+                    pr = MagpieApi.providersFull(host);
+                }
+                provRef[0] = pr;
                 stateRef[0] = MagpieApi.stateLast(host, psTimeout);
             } catch (Throwable ignored) {
             }
@@ -252,7 +270,8 @@ final class NativePageAccounts extends NativePage {
         askQuotaNext = false;
         MagpieApi.Result quota = MagpieApi.quotas(host, qTimeout, asked);
         try {
-            psThread.join(psTimeout + 2500);
+            // 不再干等全量；?last=1 本来秒回，最多等 6 秒
+            psThread.join(Math.min(psTimeout + 2500, 6000));
         } catch (InterruptedException ignored) {
         }
 
@@ -286,6 +305,7 @@ final class NativePageAccounts extends NativePage {
         // 供应商列表只是用来标「关掉的」，读不到不影响这一页
         MagpieApi.Result prov = provRef[0] != null ? provRef[0] : new MagpieApi.Result();
         Map<String, String> off = new LinkedHashMap<>();
+        Map<String, JSONObject> provMap = new LinkedHashMap<>();
         if (prov.ok()) {
             JSONObject o = prov.json();
             JSONArray arr = NativeData.arr(o, "providers");
@@ -294,6 +314,7 @@ final class NativePageAccounts extends NativePage {
                 if (p == null) {
                     continue;
                 }
+                provMap.put(NativeData.str(p, "id", ""), p);
                 if (NativeData.flag(p, "off")) {
                     off.put(NativeData.str(p, "id", ""),
                             NativeData.str(p, "name", ""));
@@ -380,6 +401,8 @@ final class NativePageAccounts extends NativePage {
             onState.putAll(state);
             offProviders.clear();
             offProviders.putAll(off);
+            providersById.clear();
+            providersById.putAll(provMap);
             if (reading) {
                 Log.i("MagpieNative", "额度还在读，稍后再问");
             }
@@ -434,6 +457,7 @@ final class NativePageAccounts extends NativePage {
     }
 
     private void render(JSONArray quotas) {
+        lastQuotas = quotas;
         // 签到记录只落盘不进程内缓存，每轮渲染读一次即可
         diskCheckinRecs = Checkins.diskRecords(host);
         rebuildKeepingScroll(() -> {
@@ -475,7 +499,13 @@ final class NativePageAccounts extends NativePage {
             }
 
             // 按用户长按拖动保存的顺序重排（没保存过的按接口原序排在后面）
-            final Map<String, List<JSONObject>> ordered = applyProviderOrder(byProvider);
+            Map<String, List<JSONObject>> providerOrdered = applyProviderOrder(byProvider);
+            // 供应商内账号按 providers 快照的账号顺序（与供应商管理页一致）
+            final Map<String, List<JSONObject>> ordered = new LinkedHashMap<>();
+            for (Map.Entry<String, List<JSONObject>> en : providerOrdered.entrySet()) {
+                ordered.put(en.getKey(),
+                        sortAccountsByProviderOrder(en.getKey(), en.getValue()));
+            }
             quotaByProvider = ordered;
             // 长按卡片可拖动换位置
             content.setOnDragListener(new CardDragListener());
@@ -1885,42 +1915,29 @@ final class NativePageAccounts extends NativePage {
     }
 
     /**
-     * 一个供应商的 logo：优先用打包的 PNG，没有就画首字母圆底。
-     *
-     * <p>图标名来自 providers 的 {@code icon} 字段（{@code workbuddy-color} 这种），
-     * 映射表和 PNG 都在 {@link ProviderIcons} 里。
+     * 一个供应商的 logo：与供应商管理页/订阅一致，走内核 icon 字段（KernelIcons），
+     * 加载期间用首字母圆底垫底。
      */
     private View providerIcon(String providerId, List<JSONObject> list, int sizeDp) {
         String icon = "";
-        String preset = "";
-        for (JSONObject q : list) {
-            String i = NativeData.str(q, "icon", "");
-            if (!i.isEmpty()) {
-                icon = i;
-                break;
-            }
-        }
-        // 额度卡里没有 preset，靠 provider id 命中映射表就够
-        int res = ProviderIcons.of(host, icon, providerId, preset);
-        if (res != 0) {
-            ImageView iv = new ImageView(host);
-            iv.setImageResource(res);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            return iv;
-        }
         String name = NativeData.pretty(providerId);
         for (JSONObject q : list) {
+            String i = NativeData.str(q, "icon", "");
+            if (!i.isEmpty() && icon.isEmpty()) icon = i;
             String n = NativeData.str(q, "name", "");
-            if (!n.isEmpty()) {
-                name = n;
-                break;
-            }
+            if (!n.isEmpty()) name = n;
         }
-        TextView t = ui.text(ProviderIcons.initial(name), sizeDp * 0.42f,
-                M3.ON_PRIMARY_CONTAINER, true);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(ui.round(ui.col(M3.PRIMARY_CONTAINER), sizeDp / 2f));
-        return t;
+        // providers 快照里的 icon / name（和供应商管理页同一份数据）
+        JSONObject p = providersById.get(providerId);
+        if (p != null) {
+            if (icon.isEmpty()) icon = NativeData.str(p, "icon", "");
+            String n = NativeData.str(p, "name", "");
+            if (!n.isEmpty()) name = n;
+        }
+        if (icon.isEmpty()) {
+            icon = KernelIcons.agentFallbackIcon(providerId);
+        }
+        return KernelIcons.tile(host, ui, icon, name, sizeDp);
     }
 
     // ------------------------------------------------------------------
@@ -1961,6 +1978,22 @@ final class NativePageAccounts extends NativePage {
                 : !seat.isEmpty() ? seat : NativeData.pretty(providerId);
         boolean providerOff = offProviders.containsKey(providerId);
 
+        // provider 快照里的账号对象（accountRests / active / on 都在这里）
+        JSONObject providerObj = providersById.get(providerId);
+        JSONObject accountEntry = null;
+        boolean entryIsKey = false;
+        if (providerObj != null) {
+            accountEntry = findLoginEntry(providerObj, user);
+            if (accountEntry == null) {
+                accountEntry = findKeyEntry(providerObj, user);
+                entryIsKey = accountEntry != null;
+            }
+        }
+        // 只有一个账号时不显示「首选」（它必然是首选，标出来没意义）
+        int acctCount = providerAccountCount(providerObj);
+        boolean multiAccount = acctCount > 1;
+        boolean preferred = multiAccount && preferredAccount(providerObj, accountEntry);
+
         // 关闭的账号整体置灰：卡片降不透明度，名字用次要色
         if (providerOff || !accountIsOn(q)) {
             card.setAlpha(0.45f);
@@ -1984,7 +2017,21 @@ final class NativePageAccounts extends NativePage {
         name.setSingleLine(true);
         // END 比 MIDDLE 好读：中间省略后只剩首尾几个字，认不出是谁
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleBox.addView(name);
+        LinearLayout nameRow = ui.row();
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        // 名字占剩余宽度：过长先省略，不把「首选」标签挤出去
+        nameRow.addView(name, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (preferred) {
+            TextView pref = ui.pill("首选", M3.TERTIARY_CONTAINER,
+                    M3.ON_TERTIARY_CONTAINER);
+            pref.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(10.5f));
+            pref.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
+            LinearLayout.LayoutParams plp = ui.wrap();
+            plp.leftMargin = ui.dp(6);
+            nameRow.addView(pref, plp);
+        }
+        titleBox.addView(nameRow);
 
         TextView teaser = ui.text(cardTeaser(q), 12, M3.ON_SURFACE_VARIANT, false);
         teaser.setSingleLine(true);
@@ -2018,9 +2065,27 @@ final class NativePageAccounts extends NativePage {
         }
         card.addView(head);
 
-        // ---- 展开的明细：顶部先放 kind 标签 + 刷新额度 ----
+        // 账号/模型限额警报（同核心网页端 accountRests 的 restLineOf）：
+        // 一行自适应文本，缩起和展开都显示（放在 detail 外面）。
+        if (providerObj != null) {
+            for (JSONObject rest : RestAlert.shown(providerObj, user)) {
+                card.addView(RestAlert.chip(host, ui, rest),
+                        RestAlert.lp(ui, 22, 4));
+            }
+        }
+
+        // ---- 展开的明细：顶部先放 kind 标签 + 设为首选 + 刷新额度 ----
         LinearLayout detail = ui.column();
-        detail.addView(detailActionBar(providerId, user, q, kind, !hideToggle));
+        TextView firstBtn = null;
+        if (accountEntry != null && !preferred && accountIsOn(q) && multiAccount) {
+            final JSONObject fe = accountEntry;
+            final boolean fKey = entryIsKey;
+            firstBtn = ui.pill("设为首选", M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
+            firstBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
+            firstBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            firstBtn.setOnClickListener(v -> makeAccountFirst(providerId, user, fKey, fe));
+        }
+        detail.addView(detailActionBar(providerId, user, q, kind, !hideToggle, firstBtn));
         buildDetail(q, detail);
 
         Collapse.wire(host, head, new Collapse.Unit(arrow, detail, teaser, expanded), key);
@@ -2035,7 +2100,7 @@ final class NativePageAccounts extends NativePage {
      * 就多一次视觉干扰；而刷新是深度操作，用户展开了才想刷。
      */
     private View detailActionBar(String providerId, String user, JSONObject q, String kind,
-                                 boolean withRefresh) {
+                                 boolean withRefresh, View firstBtn) {
         LinearLayout bar = ui.row();
         bar.setPadding(0, ui.dp(10), 0, ui.dp(2));
 
@@ -2048,6 +2113,10 @@ final class NativePageAccounts extends NativePage {
 
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
+        // 「设为首选」和「刷新额度」同行，在刷新额度左边，间隔 5dp
+        if (firstBtn != null) {
+            bar.addView(firstBtn, ui.wrap());
+        }
         if (!withRefresh) {
             // 刷新已经提到收起态的头部了，这里留白即可
             return bar;
@@ -2058,7 +2127,9 @@ final class NativePageAccounts extends NativePage {
         refresh.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
         refresh.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
         refresh.setOnClickListener(v -> refreshOne(providerId, user, refresh));
-        bar.addView(refresh);
+        LinearLayout.LayoutParams rlp = ui.wrap();
+        if (firstBtn != null) rlp.leftMargin = ui.dp(5);
+        bar.addView(refresh, rlp);
         return bar;
     }
 
@@ -2372,6 +2443,285 @@ final class NativePageAccounts extends NativePage {
             return "magpie 里没有这个账号的登录记录，去网页控制后台看看";
         }
         return d;
+    }
+
+    /** 该供应商的账号总数（订阅登录 + Key）。 */
+    private static int providerAccountCount(JSONObject p) {
+        if (p == null) {
+            return 0;
+        }
+        int n = 0;
+        JSONObject acct = NativeData.obj(p, "account");
+        n += NativeData.arr(acct, "logins").length();
+        n += NativeData.arr(p, "keyList").length();
+        if (n == 0 && acct != null) {
+            n = 1;
+        }
+        return n;
+    }
+
+    /** provider 快照里按 user 找订阅账号对象（account.logins[]）。 */
+    private static JSONObject findLoginEntry(JSONObject p, String user) {
+        JSONObject acct = NativeData.obj(p, "account");
+        JSONArray logins = NativeData.arr(acct, "logins");
+        for (int i = 0; i < logins.length(); i++) {
+            JSONObject l = NativeData.at(logins, i);
+            if (l != null && user.equals(NativeData.str(l, "user", ""))) {
+                return l;
+            }
+        }
+        return null;
+    }
+
+    /** provider 快照里按 user 找 key 项（与 resolveRef 同一套匹配规则）。 */
+    private static JSONObject findKeyEntry(JSONObject p, String user) {
+        JSONArray keys = NativeData.arr(p, "keyList");
+        for (int i = 0; i < keys.length(); i++) {
+            JSONObject k = NativeData.at(keys, i);
+            if (k == null) {
+                continue;
+            }
+            String masked = NativeData.str(k, "masked", "");
+            String name = NativeData.str(k, "name", "");
+            String id = NativeData.str(k, "id", "");
+            if (user.equals(masked) || user.equals(name) || user.equals(id)) {
+                return k;
+            }
+        }
+        if (user.length() >= 4) {
+            String tail = user.substring(user.length() - 4);
+            for (int i = 0; i < keys.length(); i++) {
+                JSONObject k = NativeData.at(keys, i);
+                if (k == null) {
+                    continue;
+                }
+                String masked = NativeData.str(k, "masked", "");
+                if (masked.length() >= 4 && masked.endsWith(tail)) {
+                    return k;
+                }
+            }
+        }
+        if (keys.length() == 1) {
+            return NativeData.at(keys, 0);
+        }
+        return null;
+    }
+
+    /** 是否首选：与供应商管理页 accountCard 的 preferred 口径一致。 */
+    private boolean preferredAccount(JSONObject p, JSONObject entry) {
+        if (p == null || entry == null) {
+            return false;
+        }
+        List<JSONObject> all = new ArrayList<>();
+        JSONObject acct = NativeData.obj(p, "account");
+        JSONArray logins = NativeData.arr(acct, "logins");
+        for (int i = 0; i < logins.length(); i++) {
+            JSONObject l = NativeData.at(logins, i);
+            if (l != null) {
+                all.add(l);
+            }
+        }
+        JSONArray keys = NativeData.arr(p, "keyList");
+        for (int i = 0; i < keys.length(); i++) {
+            JSONObject k = NativeData.at(keys, i);
+            if (k != null) {
+                all.add(k);
+            }
+        }
+        boolean hasActive = false;
+        for (JSONObject e : all) {
+            if (e.optBoolean("active")) {
+                hasActive = true;
+                break;
+            }
+        }
+        if (hasActive) {
+            return entry.optBoolean("active");
+        }
+        boolean firstOn = false;
+        for (JSONObject e : all) {
+            if (e == entry) {
+                return entry.optBoolean("on") && !firstOn;
+            }
+            if (e.optBoolean("on")) {
+                firstOn = true;
+            }
+        }
+        return false;
+    }
+
+    /** 设为首选：登录账号走 provider/arrange，Key 走 keys/use（同管理页）。 */
+    private void makeAccountFirst(final String provider, final String user,
+                                  final boolean isKey, final JSONObject entry) {
+        JSONObject providerObj = providersById.get(provider);
+        JSONObject body = new JSONObject();
+        String path;
+        try {
+            if (isKey) {
+                path = "/api/keys/use";
+                body.put("id", provider);
+                String ref = NativeData.str(entry, "id", "");
+                if (ref.isEmpty()) {
+                    ref = NativeData.str(entry, "masked", "");
+                }
+                body.put("ref", ref);
+            } else {
+                path = "/api/provider/arrange";
+                body.put("id", provider);
+                JSONArray order = new JSONArray();
+                order.put(user);
+                JSONObject acct = providerObj == null ? null
+                        : NativeData.obj(providerObj, "account");
+                JSONArray logins = NativeData.arr(acct, "logins");
+                for (int i = 0; i < logins.length(); i++) {
+                    JSONObject l = NativeData.at(logins, i);
+                    if (l != null) {
+                        String u = NativeData.str(l, "user", "");
+                        if (!u.isEmpty() && !u.equals(user)) {
+                            order.put(u);
+                        }
+                    }
+                }
+                body.put("accountOrder", order);
+            }
+        } catch (Throwable t) {
+            return;
+        }
+        final String fpath = path;
+        final String fbody = body.toString();
+        host.bg(() -> {
+            MagpieApi.Result r = MagpieApi.post(host, fpath, fbody, 30_000);
+            host.post(() -> {
+                if (!r.ok()) {
+                    toast("设置首选失败：" + r.detail());
+                    return;
+                }
+                toast("已设为首选");
+                // ?last=1 快照在 arrange 之后还是旧顺序，拉一份完整 providers
+                // 立刻重画当前额度卡，账号顺序马上跟供应商管理页一致；
+                // 之后再静默刷新额度数字。
+                host.bg(() -> {
+                    MagpieApi.Result full = MagpieApi.providersFull(host);
+                    host.post(() -> {
+                        if (full.ok() && full.json() != null) {
+                            applyProvidersSnapshot(full.json());
+                        }
+                        if (lastQuotas != null) {
+                            render(lastQuotas);
+                        }
+                        QuotaCache.reset();
+                        refresh(true);
+                    });
+                });
+            });
+        });
+    }
+
+    /** 用一份完整的 /api/providers 响应更新本地快照（顺序/开关/停用）。 */
+    private void applyProvidersSnapshot(JSONObject o) {
+        if (o == null) return;
+        Map<String, JSONObject> pm = new LinkedHashMap<>();
+        Map<String, Boolean> st = new LinkedHashMap<>();
+        Map<String, String> off = new LinkedHashMap<>();
+        JSONArray arr = NativeData.arr(o, "providers");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject p = NativeData.at(arr, i);
+            if (p == null) continue;
+            String id = NativeData.str(p, "id", "");
+            pm.put(id, p);
+            if (NativeData.flag(p, "off")) {
+                off.put(id, NativeData.str(p, "name", ""));
+            }
+            JSONObject acct = NativeData.obj(p, "account");
+            if (acct != null) {
+                JSONArray logins = NativeData.arr(acct, "logins");
+                for (int j = 0; j < logins.length(); j++) {
+                    JSONObject l = NativeData.at(logins, j);
+                    if (l != null) {
+                        st.put(id + "|" + NativeData.str(l, "user", ""),
+                                NativeData.flag(l, "on"));
+                    }
+                }
+            }
+            JSONArray keys = NativeData.arr(p, "keyList");
+            for (int j = 0; j < keys.length(); j++) {
+                JSONObject k = NativeData.at(keys, j);
+                if (k == null) continue;
+                boolean on = NativeData.flag(k, "on");
+                String masked = NativeData.str(k, "masked", "");
+                String keyName = NativeData.str(k, "name", "");
+                if (!masked.isEmpty()) st.put(id + "|key|" + masked, on);
+                if (!keyName.isEmpty() && !keyName.equals(masked)) {
+                    st.put(id + "|key|" + keyName, on);
+                }
+            }
+        }
+        providersById.clear();
+        providersById.putAll(pm);
+        onState.clear();
+        onState.putAll(st);
+        offProviders.clear();
+        offProviders.putAll(off);
+    }
+
+    /**
+     * 按 providers 快照里的账号顺序（account.logins / keyList）重排该供应商的
+     * 额度卡：核心的额度接口顺序不一定跟账号顺序一致（缓存/读取顺序），
+     * 以 providers 的账号顺序为准，和供应商管理页保持一致。
+     */
+    private List<JSONObject> sortAccountsByProviderOrder(String providerId,
+                                                         List<JSONObject> list) {
+        if (list == null || list.size() <= 1) return list;
+        JSONObject p = providersById.get(providerId);
+        if (p == null) return list;
+        Map<String, Integer> index = new LinkedHashMap<>();
+        JSONObject acct = NativeData.obj(p, "account");
+        JSONArray logins = NativeData.arr(acct, "logins");
+        for (int i = 0; i < logins.length(); i++) {
+            JSONObject l = NativeData.at(logins, i);
+            if (l == null) continue;
+            String u = NativeData.str(l, "user", "");
+            if (!u.isEmpty() && !index.containsKey("u:" + u.toLowerCase(java.util.Locale.US))) {
+                index.put("u:" + u.toLowerCase(java.util.Locale.US), index.size());
+            }
+        }
+        JSONArray keys = NativeData.arr(p, "keyList");
+        for (int i = 0; i < keys.length(); i++) {
+            JSONObject k = NativeData.at(keys, i);
+            if (k == null) continue;
+            String id = NativeData.str(k, "id", "");
+            String masked = NativeData.str(k, "masked", "");
+            String name = NativeData.str(k, "name", "");
+            for (String key : new String[]{"k:" + id, "k:" + masked, "k:" + name}) {
+                if (key.length() > 2 && !index.containsKey(key)) {
+                    index.put(key, index.size());
+                }
+            }
+        }
+        if (index.isEmpty()) return list;
+        final Map<String, Integer> idx = index;
+        List<JSONObject> out = new ArrayList<>(list);
+        out.sort((a, b) -> Integer.compare(orderIndexOf(idx, a), orderIndexOf(idx, b)));
+        return out;
+    }
+
+    private static int orderIndexOf(Map<String, Integer> idx, JSONObject q) {
+        String user = NativeData.str(q, "user", "");
+        String alias = NativeData.str(q, "alias", "");
+        String seat = NativeData.str(q, "seat", "");
+        for (String key : new String[]{
+                "u:" + user.toLowerCase(java.util.Locale.US),
+                "k:" + user,
+                "u:" + alias.toLowerCase(java.util.Locale.US),
+                "k:" + alias,
+                "u:" + seat.toLowerCase(java.util.Locale.US),
+                "k:" + seat}) {
+            if (key.length() > 2) {
+                Integer v = idx.get(key);
+                if (v != null) return v;
+            }
+        }
+        return Integer.MAX_VALUE;
     }
 
     private void toggleAccount(final String provider, final String user,

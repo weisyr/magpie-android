@@ -617,17 +617,13 @@ final class LivePanel {
         }
         head.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
 
-        int icon = ProviderIcons.of(host, NativeData.str(w0, "icon", ""),
-                NativeData.str(w0, "provider", ""), NativeData.str(w0, "preset", ""));
-        if (icon == 0) {
-            // 兜底：用 provider id 再查一次（icon/preset 缺失时）
-            icon = ProviderIcons.of(host, "", provKey, "");
-        }
-        if (icon != 0) {
-            android.widget.ImageView iv = new android.widget.ImageView(host);
-            iv.setImageResource(icon);
-            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            head.addView(iv, new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
+        String iconName = NativeData.str(w0, "icon", "");
+        if (iconName.isEmpty()) iconName = KernelIcons.agentFallbackIcon(provKey);
+        if (iconName.isEmpty()) iconName = KernelIcons.agentFallbackIcon(
+                NativeData.str(w0, "provider", ""));
+        if (!iconName.isEmpty()) {
+            head.addView(KernelIcons.tile(host, ui, iconName, label, 18),
+                    new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
         } else {
             head.addView(dot(M3.ON_SURFACE_VARIANT, 8));
         }
@@ -842,15 +838,14 @@ final class LivePanel {
         clp.gravity = Gravity.CENTER_VERTICAL;
         row.addView(circle, clp);
 
-        int icon = ProviderIcons.of(host, NativeData.str(w, "icon", ""),
-                NativeData.str(w, "provider", ""), NativeData.str(w, "preset", ""));
-        if (icon != 0) {
-            android.widget.ImageView iv = new android.widget.ImageView(host);
-            iv.setImageResource(icon);
-            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        String iconName = NativeData.str(w, "icon", "");
+        if (iconName.isEmpty()) iconName = KernelIcons.agentFallbackIcon(
+                NativeData.str(w, "provider", ""));
+        if (!iconName.isEmpty()) {
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ui.dp(15), ui.dp(15));
             ilp.leftMargin = ui.dp(5);
-            row.addView(iv, ilp);
+            row.addView(KernelIcons.tile(host, ui, iconName,
+                    NativeData.str(w, "who", NativeData.str(w, "name", "?")), 15), ilp);
         }
 
         String who = NativeData.str(w, "who", NativeData.str(w, "name", "?"));
@@ -1401,15 +1396,14 @@ final class LivePanel {
         clp.gravity = Gravity.CENTER_VERTICAL;
         row.addView(circle, clp);
 
-        int icon = ProviderIcons.of(host, NativeData.str(w, "icon", ""),
-                NativeData.str(w, "provider", ""), NativeData.str(w, "preset", ""));
-        if (icon != 0) {
-            android.widget.ImageView iv = new android.widget.ImageView(host);
-            iv.setImageResource(icon);
-            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        String iconName = NativeData.str(w, "icon", "");
+        if (iconName.isEmpty()) iconName = KernelIcons.agentFallbackIcon(
+                NativeData.str(w, "provider", ""));
+        if (!iconName.isEmpty()) {
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
             ilp.leftMargin = ui.dp(6);
-            row.addView(iv, ilp);
+            row.addView(KernelIcons.tile(host, ui, iconName,
+                    NativeData.str(w, "who", NativeData.str(w, "name", "?")), 16), ilp);
         }
 
         String who = NativeData.str(w, "who", NativeData.str(w, "name", "?"));

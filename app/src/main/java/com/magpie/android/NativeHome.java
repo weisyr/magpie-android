@@ -2335,7 +2335,7 @@ public class NativeHome extends Activity {
         // v3：走 SheetPanel（标题 21sp + 抓手 + 导航栏留白）；日志区仍是 420dp
         // 固定高 ScrollView（面板自带滚动只负责外层），底部四个动作改成等宽白底幽灵按钮。
         final String logText = log;
-        SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", (list, dlg) -> {
+        android.app.Dialog logDlg = SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", (list, dlg) -> {
             LinearLayout scWrap = ui.column();
             scWrap.addView(sc, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));
@@ -2376,6 +2376,8 @@ public class NativeHome extends Activity {
             }
             list.addView(actions);
         });
+        // 日志抽屉：禁掉内容区的下滑跟手（只保留顶部抓手那一行的跟手关闭）
+        SheetPanel.disableScrollSwipe(logDlg);
     }
 
     // ==================================================================
