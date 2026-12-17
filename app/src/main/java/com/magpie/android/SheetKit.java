@@ -63,6 +63,17 @@ final class SheetKit {
      */
     static LinearLayout iconRow(Activity act, Ui ui, int iconRes, int hue,
                                 String title, String sub, View trailing) {
+        return iconRow(act, ui, Pastel.iconBox(act, ui, iconRes, hue, 30, 15),
+                title, sub, trailing);
+    }
+
+    /**
+     * 一行（现成图标 View 版）：几何同上，图标位仍是 30dp。
+     * 给供应商行用——图标是内核 icon 异步加载的 tile（KernelIcons），
+     * 不是本地 drawable，塞不进上面那个重载。
+     */
+    static LinearLayout iconRow(Activity act, Ui ui, View iconView,
+                                String title, String sub, View trailing) {
         LinearLayout row = ui.row();
         ui.clickable(row, ui.round(0x00000000, 12));
         row.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
@@ -70,8 +81,7 @@ final class SheetKit {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         row.setLayoutParams(rlp);
 
-        View iconBox = Pastel.iconBox(act, ui, iconRes, hue, 30, 15);
-        row.addView(iconBox, new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
+        row.addView(iconView, new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
 
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
