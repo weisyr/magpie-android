@@ -700,7 +700,7 @@ final class NativePageAccounts extends NativePage {
                         swv.setTag(offN);
                         live.put(vendor, swv);
                         LinearLayout row = SheetKit.iconRow(host, ui,
-                                R.drawable.ic_circle_user_round, Pastel.hueFor(name),
+                                checkinIcon(vendor, name),
                                 name, null, swv);
                         row.setOnClickListener(v -> swv.setChecked(!swv.isChecked()));
                         swv.setOnCheckedChangeListener((b, checked) -> {
@@ -779,6 +779,52 @@ final class NativePageAccounts extends NativePage {
             return quotaByProvider.get(vendorKey.substring("plugin:".length()));
         }
         return null;
+    }
+
+    /**
+     * 签到弹层一行的供应商图标：和主页账号卡/供应商管理页同一套
+     * （{@link #providerIcon} 走内核 icon 字段），不再是通用人像占位。
+     *
+     * <p>vendor key 不是 provider id：内置四家是 vendor 名，要试它的
+     * 变体 id（与 {@link Checkins#vendorOf} 的映射反过来）；插件型剥掉
+     * {@code plugin:} 前缀就是 provider id。优先选 providers 快照/额度
+     * 条目里真有数据的那个 id；都没有就用显示名首字母兜底。
+     * 行是逐行新建、无复用，图标异步加载不会串到别的行。
+     */
+    private View checkinIcon(String vendor, String name) {
+        String[] candidates;
+        if (vendor.startsWith("plugin:")) {
+            candidates = new String[]{vendor.substring("plugin:".length())};
+        } else {
+            switch (vendor) {
+                case "workbuddy":
+                    candidates = new String[]{"workbuddy", "workbuddy-ai"};
+                    break;
+                case "trae":
+                    candidates = new String[]{"trae-cn", "trae"};
+                    break;
+                case "minimax":
+                    candidates = new String[]{"minimax-code", "minimax-code-global", "minimax"};
+                    break;
+                case "qoder":
+                    candidates = new String[]{"qoder", "qoder-cn"};
+                    break;
+                default:
+                    candidates = new String[]{vendor};
+                    break;
+            }
+        }
+        for (String id : candidates) {
+            List<JSONObject> list = quotaByProvider.get(id);
+            if (providersById.containsKey(id) || (list != null && !list.isEmpty())) {
+                return providerIcon(id, list == null
+                        ? java.util.Collections.emptyList() : list, 30);
+            }
+        }
+        // 快照里没有这家（比如还没登录的内置家）：内核兜底图标名有就用，
+        // 没有就首字母圆底，名字用行标题保证首字母对。
+        return KernelIcons.tile(host, ui,
+                KernelIcons.agentFallbackIcon(candidates[0]), name, 30);
     }
 
     /**
