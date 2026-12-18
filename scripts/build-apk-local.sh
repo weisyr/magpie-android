@@ -150,47 +150,6 @@ if [ "${BUNDLE_BUN:-0}" = "1" ]; then
     echo "→ BUNDLE_BUN=1：内置 bun（$BUN_BIN），产物名加 -bun 后缀"
 fi
 
-# BUNDLE_PYTHON=1：打「内置 python」版——把 aarch64 的 python3 解释器以 STORED
-# 塞进 lib/arm64-v8a/libmagpiepython.so，让依赖 python 的插件（如 magpie-duckai：
-# duck.ai 必须用 curl_cffi 的 Chrome 指纹发请求）能在 Bun 里 spawn 起来。
-#
-# 为什么必须走 lib/：Android 10+ 的 W^X 禁止 exec App 私有目录里的文件，只有
-# nativeLibraryDir 可 exec。标准库（lib/python3.x/site-packages）不需要 exec，
-# 放 assets/python/python-arm64.tar.gz，首次启动解到 files/magpie/python，
-# 由 PYTHONHOME 指过去。
-#
-# 依赖：
-#   PYTHON_BIN        —— aarch64 Android 可执行的 python3（ET_DYN/ET_EXEC 均可），
-#                         默认 /tmp/python3-android
-#   PYTHON_STDLIB_TAR —— 解释器+标准库 tar.gz（解出 bin/python3、lib/...），
-#                         默认 /tmp/python-stdlib-arm64.tar.gz，没有就只内置解释器
-PYTHON_BIN="${PYTHON_BIN:-/tmp/python3-android}"
-PYTHON_STDLIB_TAR="${PYTHON_STDLIB_TAR:-/tmp/python-stdlib-arm64.tar.gz}"
-if [ "${BUNDLE_PYTHON:-0}" = "1" ]; then
-    # 两种打包方式都支持：
-    #   只给 PYTHON_STDLIB_TAR（内含 bin/python3 + lib/）—— 推荐，targetSdk 28 允许在
-    #     App 私有目录 exec，首启解到 files/magpie/python 就能直接用；
-    #   给 PYTHON_BIN（单独的解释器）—— 走 nativeLibraryDir，附带给
-    #     lib/arm64-v8a/libmagpiepython.so。
-    if [ ! -f "$PYTHON_BIN" ] && [ ! -f "$PYTHON_STDLIB_TAR" ]; then
-        die "BUNDLE_PYTHON=1 但既没有 PYTHON_BIN 也没有 PYTHON_STDLIB_TAR。
-先跑 scripts/fetch-python-android.sh 生成 /tmp/python-stdlib-arm64.tar.gz"
-    fi
-    export PYTHON_BIN
-    if [ -f "$PYTHON_BIN" ]; then
-        export PYTHON_BIN
-    fi
-    if [ -f "$PYTHON_STDLIB_TAR" ]; then
-        export PYTHON_STDLIB_TAR
-        echo "→ BUNDLE_PYTHON=1：内置 python（$PYTHON_BIN）+ 标准库（$PYTHON_STDLIB_TAR）"
-    else
-        echo "→ BUNDLE_PYTHON=1：内置 python（$PYTHON_BIN），没有标准库包（需要系统/自备 stdlib）"
-        PYTHON_STDLIB_TAR=""
-        export PYTHON_STDLIB_TAR
-    fi
-    OUT_SUFFIX="${OUT_SUFFIX}-py"
-fi
-
 # --- 资源 -----------------------------------------------------------
 
 BUILD="$ROOT/build-local"
@@ -323,30 +282,6 @@ with zipfile.ZipFile(base) as zin, zipfile.ZipFile(out, 'w') as zout:
         with open(bun, 'rb') as f, zout.open(zi, 'w') as dst:
             shutil.copyfileobj(f, dst, 1 << 20)
         print('    lib/arm64-v8a/libmagpiebun.so', os.path.getsize(bun), 'bytes (bundled)')
-    # 内置 python 变体：解释器以 STORED 放进 lib/arm64-v8a/libmagpiepython.so
-    # （Android 10+ 只有 nativeLibraryDir 可 exec，App 私有目录不行）
-    if os.environ.get('BUNDLE_PYTHON', '0') == '1':
-        py = os.environ.get('PYTHON_BIN', '')
-        if py and os.path.exists(py):
-            zi = zipfile.ZipInfo('lib/arm64-v8a/libmagpiepython.so', date_time=(2026, 1, 1, 0, 0, 0))
-            zi.compress_type = zipfile.ZIP_STORED
-            zi.external_attr = 0o644 << 16
-            zi.file_size = os.path.getsize(py)
-            with open(py, 'rb') as f, zout.open(zi, 'w') as dst:
-                shutil.copyfileobj(f, dst, 1 << 20)
-            print('    lib/arm64-v8a/libmagpiepython.so', os.path.getsize(py), 'bytes (bundled)')
-        # 标准库：不需要 exec，放 assets，首启解到 files/magpie/python
-        stdlib = os.environ.get('PYTHON_STDLIB_TAR', '')
-        if stdlib and os.path.exists(stdlib):
-            zai = zipfile.ZipInfo('assets/python/python-arm64.tar.gz', date_time=(2026, 1, 1, 0, 0, 0))
-            zai.compress_type = zipfile.ZIP_STORED
-            zai.external_attr = 0o644 << 16
-            zai.file_size = os.path.getsize(stdlib)
-            with open(stdlib, 'rb') as f, zout.open(zai, 'w') as dst:
-                shutil.copyfileobj(f, dst, 1 << 20)
-            print('    assets/python/python-arm64.tar.gz', os.path.getsize(stdlib), 'bytes (bundled)')
-        else:
-            print('    （没有 PYTHON_STDLIB_TAR：只内置解释器，需要系统/自备标准库）')
 print('   ', out, os.path.getsize(out), 'bytes')
 PY
 

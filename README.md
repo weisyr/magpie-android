@@ -103,7 +103,6 @@ magpie
 - **数字单位可切换**：K / M / B ↔ 万 / 亿。
 - **后台零唤醒**：切到后台后停止所有长轮询与定时器，返回时自动恢复。
 - **Android DNS 适配**：为静态 Go 内核提供本地 HTTP CONNECT 代理，避免 Android 环境中 `/etc/resolv.conf` 缺失造成的域名解析问题。
-- **内置 Python 运行时（可选）**：给 magpie 的 `PATH` 里放一个可用的 `python3`，让依赖 python 子进程的插件能跑（典型是 `magpie-duckai`：duck.ai 校验 TLS/H2 指纹，必须用 `curl_cffi` 的 Chrome 指纹发请求）。`BUNDLE_PYTHON=1` 构建时把 Android(bionic) 版 python 打进 APK，首启解到 `files/magpie/python`，并把 `PATH` / `MAGPIE_PYTHON` / `PYTHONHOME` / `LD_LIBRARY_PATH` 一并给到 magpie 进程。
 
 ## 界面预览
 
@@ -154,35 +153,6 @@ sh scripts/build-apk-local.sh
 ```
 
 产物在 `dist/`。发布者必须安全保管自己的签名密钥，**绝不要把 keystore 提交到公开仓库**。
-
-### 内置 Python 变体
-
-依赖 python 的插件（`magpie-duckai` 这类把 HTTP 传输交给 `curl_cffi` 子进程的）需要
-magpie 的 `PATH` 里有 `python3`。壳子默认的 `PATH` 只有 `files/magpie` 和
-`/system/bin`，所以默认找不到；`BUNDLE_PYTHON=1` 会把一个 Android 能跑的 python 打进去：
-
-```sh
-# 1) 组装 python（从 Termux 的 bionic 包取，patchelf 改成相对 RPATH）
-sh scripts/fetch-python-android.sh     # 产物：/tmp/python-stdlib-arm64.tar.gz
-
-# 2) 打成内置 python 的壳子包
-SKIP_KERNEL=1 BUNDLE_PYTHON=1 VERSION_NAME=x.y.z \
-  sh scripts/build-apk-local.sh        # 产物：dist/...-shell-py.apk
-```
-
-首启会把 `bin/python3` 与 `lib/`（含 `libpython3.x.so`、标准库、依赖 `.so`）
-解到 `files/magpie/python`，然后：
-
-- `PATH` 前置解释器目录（插件按 `python3 → python → py -3` 探测，第一个就命中）
-- `MAGPIE_PYTHON` = 解释器绝对路径
-- `PYTHONHOME` = `files/magpie/python`，`LD_LIBRARY_PATH` = 其 `lib/`
-
-不想内置也可以在手机里放一个 Termux 的 python 并把它的 `bin` 加进壳子的 PATH；
-`PythonRuntime` 会在 `nativeLibraryDir/libmagpiepython.so`、`files/magpie/python/bin/python3`
-和系统 PATH 三处依次找解释器。
-
-> 注意：`curl_cffi` 是带编译扩展的包，Termux 仓库没有现成轮子，Android(bionic) 上要自己编。
-> 只装上 python 不会自动让 duckai 可用；这一步需要另外编译 `curl_cffi`（或改用能装它的环境）。
 
 ## 来源、许可证与反馈
 
