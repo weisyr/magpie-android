@@ -38,6 +38,8 @@ public final class Prefs {
     public static final String WEB_RELEASE_MIGRATED = "web_release_migrated_v2";
     /** 后台运行检查卡被用户主动关闭过，别每次进设置都强提醒。 */
     public static final String BACKGROUND_GUIDE_DISMISSED = "background_guide_dismissed";
+    /** 费用换算：1 美元值多少人民币。magpie 核心的 cost 字段是美元，展示时 ×此值转人民币。 */
+    public static final String CNY_PER_USD = "cny_per_usd";
     /** 首次后台保活引导是否已经完成或被用户选择不再提示。 */
     public static final String BACKGROUND_GUIDE_SEEN = "background_guide_seen";
     /** 壳自己装过的版本，用它判断“是不是比本机的更新”，不用每次都跑二进制。 */
@@ -143,6 +145,15 @@ public final class Prefs {
 
     public static void setProviderOrder(Context ctx, String order) {
         sp(ctx).edit().putString("providerOrder", order == null ? "" : order).apply();
+    }
+
+    /** 1 美元 = 多少人民币（默认 7.2；CNY 原生计费的用户可设 1.0）。 */
+    public static double cnyPerUsd(Context ctx) {
+        return sp(ctx).getFloat(CNY_PER_USD, 7.2f);
+    }
+
+    public static void setCnyPerUsd(Context ctx, double v) {
+        sp(ctx).edit().putFloat(CNY_PER_USD, (float) Math.max(0.0, v)).apply();
     }
 
     public static String host(Context ctx) {

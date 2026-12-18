@@ -174,6 +174,17 @@ final class NativePageUsage extends NativePage {
         }
 
         // 2) 网络拉最新
+        // 顺手取核心实时汇率（fx.rate），供费用换算；概览页一般已取过，这里兜底直开用量页的情况。
+        try {
+            MagpieApi.Result st = MagpieApi.stateLast(host, hasCache ? 9000 : MagpieApi.READ_MS);
+            if (st.ok() && st.json() != null) {
+                JSONObject fx = st.json().optJSONObject("fx");
+                if (fx != null && fx.optDouble("rate", 0) > 0) {
+                    NativeData.setCnyRate(fx.optDouble("rate", 0));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         MagpieApi.Result base = MagpieApi.usage(host, p, hasCache ? 9000 : MagpieApi.READ_MS);
         if (!base.ok()) {
             final String why = base.why();
@@ -321,7 +332,7 @@ final class NativePageUsage extends NativePage {
         LinearLayout row2 = ui.row();
         row2.setLayoutParams(ui.matchWrap(14));
         row2.addView(ui.stat(NativeData.count(calls), "请求", M3.ON_SURFACE, 1f));
-        row2.addView(ui.stat(NativeData.cost(cost), "费用", M3.ON_SURFACE, 1f));
+        row2.addView(ui.stat(NativeData.cost(cost, NativeData.cnyRate(host)), "费用", M3.ON_SURFACE, 1f));
         row2.addView(ui.stat(NativeData.percent(hit), "缓存命中", M3.ON_SURFACE, 1f));
         card.addView(row2);
 
@@ -434,7 +445,7 @@ final class NativePageUsage extends NativePage {
 
         String sub = NativeData.count(calls) + " 次";
         if (cost > 0) {
-            sub += " · " + NativeData.cost(cost);
+            sub += " · " + NativeData.cost(cost, NativeData.cnyRate(host));
         }
         TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
         s.setLayoutParams(ui.matchWrap(3));
@@ -615,7 +626,7 @@ final class NativePageUsage extends NativePage {
             if (sub.length() > 0) {
                 sub.append(" · ");
             }
-            sub.append(NativeData.cost(cost));
+            sub.append(NativeData.cost(cost, NativeData.cnyRate(host)));
         }
         String err = NativeData.str(r, "err", "");
         if (!err.isEmpty()) {

@@ -82,6 +82,7 @@ public class AddProviderActivity extends Activity {
     // 已安装真实数量 <6 时在已安装页隐藏且不占位（主页筛选条同款动画）。
     private LinearLayout searchHost;
     private EditText searchBox;
+    private TextView searchClear;
     private ScrollView searchResultsScroll;
     private LinearLayout searchResults;
     private View tagPill;
@@ -137,6 +138,25 @@ public class AddProviderActivity extends Activity {
     private final Set<String> seenExpandKeys = new HashSet<>();
     private JSONArray npmHits;
     private String npmQuery = "";
+    /** /api/plugins/counts 的缓存：检索卡片的点赞数用，与网页 pmCounts 同口径。 */
+    private JSONObject pluginCounts = new JSONObject();
+
+    private JSONObject pluginCountsOf(String pkg) {
+        JSONObject plugins = pluginCounts == null ? null : pluginCounts.optJSONObject("plugins");
+        return plugins == null ? null : plugins.optJSONObject(pkg);
+    }
+    /** 输入时统一 post 的重活：切发现页 + 渲染结果 + npm 检索，debounce 防堆积闪退。 */
+    private final Runnable searchApplyRunnable = () -> {
+        try {
+            if (query().isEmpty()) return;
+            if (tab != 1) selectTab(1, true, 1);
+            renderSearchResults();
+            String nq = query();
+            if (nq.length() >= 2 && !nq.equals(npmQuery)) searchNpm(nq, true);
+        } catch (Throwable ignored) {
+            // 输入快时的瞬时异常不致命，吞掉即可
+        }
+    };
 
     private static final String[][] SUBS = {
             // agent, 名称, 套餐, 直登(1/0), 方式, 风险(1/0)
@@ -177,7 +197,13 @@ public class AddProviderActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 从浏览器登录回来：回读核心确认账号真的增加了才提示已登录成功
+        // 从浏览器登录回来：回读核心确认账号真的增加了才提示已登录成功。
+        // 关键：这里【绝不】调用 renderAll()/renderProviders()——那会 removeAllViews
+        // 重建整张卡，把正在进行的「添加账号」面板（登录方式、设备码、粘贴框、
+        // 状态文字）连同局部状态一起回收，表现为「唤起浏览器后屏幕一闪、
+        // 已弹出的选项被自动收起」。登录流程的界面更新全由 pollSignIn 就地改
+        // 那几个 View 完成，这里只更新数据；确认登录成功才走 onLoginConfirmed
+        // 里的 loadCatalog 重建。
         if (pendingLoginKey != null) {
             final String key = pendingLoginKey;
             final int before = pendingLoginAccounts;
@@ -189,10 +215,9 @@ public class AddProviderActivity extends Activity {
                         int now = totalAccounts();
                         if (before >= 0 && now > before) {
                             onLoginConfirmed(key);
-                            return;
                         }
+                        // 未成功：保留当前展开的登录面板，什么都不重画
                     }
-                    renderAll();
                 });
             });
         }
@@ -304,6 +329,11 @@ public class AddProviderActivity extends Activity {
                     eff = dx * 0.35f;
                 }
                 strip.setTranslationX(-tab * pageWidth + eff * 0.9f);
+                // 检索结果层（盖在 strip 上）也跟手平移，滑走时露出相邻页，手感一致
+                if (searchResultsScroll != null
+                        && searchResultsScroll.getVisibility() == View.VISIBLE) {
+                    searchResultsScroll.setTranslationX(eff * 0.9f);
+                }
                 moveTagPill(tab - eff / Math.max(1f, width));
                 int target = tab + (dx < 0 ? 1 : -1);
                 if (searchHost != null
@@ -359,7 +389,10 @@ public class AddProviderActivity extends Activity {
         searchResultsScroll.addView(searchResults, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        pagerHost.addView(searchResultsScroll, new FrameLayout.LayoutParams(
+        // 检索结果层挂在 SwipePager 里面（盖在 strip 之上）：这样左右滑手势先经过
+        // SwipePager.onInterceptTouchEvent，跟发现页/供应商页同一套跟手判定、速度甩动与回弹，
+        // 检索结果出来时也能整页左右滑动切 tag；纵向滚动与点击仍归 searchResultsScroll。
+        pager.addView(searchResultsScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         shell.addView(pagerHost, new LinearLayout.LayoutParams(
@@ -461,6 +494,9 @@ public class AddProviderActivity extends Activity {
      * key 用供应商页约定的前缀：psub:<pid>（插件订阅）/ acct:<id>（已登录账号）。
      */
     private void jumpToSupplier(String supplierKey) {
+        // 跳到供应商页对应账号的登录面板。检索结果不在这里销毁——
+        // 只有输入框 X 和关闭本页才回收；切 tab 由 selectTab 临时隐藏、切回发现页恢复。
+        // 本方法只做跳转，不清搜索词、不动检索结果层。
         selectTab(0, true);
         if (supplierKey != null && !supplierKey.isEmpty()) {
             setExpandedSingle(supplierKey);
@@ -557,6 +593,22 @@ public class AddProviderActivity extends Activity {
         // 搜索条显隐：与主页用量↔账号筛选条同一套——横滑进出 +
         // 高度 240ms 同步收放，布局连续变化不跳。
         updateSearchVisibility(animate, slideDir);
+        // 检索结果只在「发现」页显示；切到供应商/已安装临时隐藏，便于在那两页操作，
+        // 但数据不销毁（searchResults 视图一直在），切回发现仍是检索结果；仅 X 清空。
+        if (searchResultsScroll != null && !query().isEmpty()) {
+            searchResultsScroll.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        }
+        // 检索结果层跟手拖动后的归位：留在发现页就滑回 0（跟 strip 同步 240ms）；
+        // 离开发现页直接归零，避免下次显示时带着上次的偏移。
+        if (searchResultsScroll != null) {
+            searchResultsScroll.animate().cancel();
+            if (tab == 1 && animate) {
+                searchResultsScroll.animate().translationX(0f).setDuration(240)
+                        .setInterpolator(Motion.fastOutSlowIn()).start();
+            } else {
+                searchResultsScroll.setTranslationX(0f);
+            }
+        }
     }
 
     /** 已安装真实数量：只算已安装插件（插件页安装 + 手动/本地安装）。 */
@@ -571,7 +623,8 @@ public class AddProviderActivity extends Activity {
 
     private void updateSearchVisibility(boolean animate, int slideDir) {
         if (searchHost == null) return;
-        boolean show = tabHasSearch(tab);
+        // 检索进行中：顶部 tag 切换不影响检索结果——搜索条保持可见，X 一直能点
+        boolean show = !query().isEmpty() || tabHasSearch(tab);
         boolean visible = searchHost.getVisibility() == View.VISIBLE
                 && searchHost.getHeight() > 0;
         if (show == visible && searchHost.getTranslationX() == 0f) {
@@ -675,7 +728,7 @@ public class AddProviderActivity extends Activity {
         searchBox.setHintTextColor(ui.col(M3.ON_SURFACE_VARIANT));
         searchBox.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 999,
                 ui.col(M3.OUTLINE_VARIANT), 1));
-        searchBox.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8));
+        searchBox.setPadding(ui.dp(14), ui.dp(8), ui.dp(46), ui.dp(8));
         searchBox.setMinHeight(ui.dp(40));
         searchBox.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -686,22 +739,56 @@ public class AddProviderActivity extends Activity {
             @Override
             public void afterTextChanged(Editable s) {
                 String text = s.toString();
+                // X 只在有字时出现（轻量，同步）
+                if (searchClear != null) {
+                    searchClear.setVisibility(text.length() > 0 ? View.VISIBLE : View.GONE);
+                }
+                // 粘贴地址+key：直接开表单（沿用原逻辑，避免与检索渲染叠加）
                 if (text.length() > 24) {
-                    PasteParse.Draft d = PasteParse.parse(text);
-                    if (d != null && (!d.baseUrl.isEmpty() || !d.key.isEmpty())) {
-                        searchBox.setText("");
-                        openProviderForm(null, d, null);
-                        return;
-                    }
+                    try {
+                        PasteParse.Draft d = PasteParse.parse(text);
+                        if (d != null && (!d.baseUrl.isEmpty() || !d.key.isEmpty())) {
+                            searchBox.setText("");
+                            openProviderForm(null, d, null);
+                            return;
+                        }
+                    } catch (Throwable ignored) { }
                 }
                 boolean searching = !text.trim().isEmpty();
                 searchResultsScroll.setVisibility(
                         searching ? View.VISIBLE : View.GONE);
-                if (searching) renderSearchResults();
+                // 重活（切 tab + 渲染几十张卡 + npm 请求）全部 post 到文字变更回调之后，
+                // 并且 debounce：输入快时只处理最后一次，绝不在回调中途重排父布局/堆积渲染。
+                // 这是「输入即闪退」的根因修复。
+                searchBox.removeCallbacks(searchApplyRunnable);
+                if (searching) searchBox.post(searchApplyRunnable);
             }
         });
-        searchHost.addView(searchBox, new LinearLayout.LayoutParams(
+        // 输入框 + 右侧 X：FrameLayout 叠放，X 不占用文字宽度、可点
+        android.widget.FrameLayout field = new android.widget.FrameLayout(this);
+        field.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(40)));
+        field.addView(searchBox, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(40)));
+        searchClear = ui.text("×", 19, M3.ON_SURFACE_VARIANT, false);
+        searchClear.setGravity(Gravity.CENTER);
+        searchClear.setContentDescription("清除搜索");
+        searchClear.setVisibility(View.GONE);
+        int clearW = ui.dp(38);
+        android.widget.FrameLayout.LayoutParams clp =
+                new android.widget.FrameLayout.LayoutParams(clearW, ui.dp(40),
+                        Gravity.CENTER_VERTICAL | Gravity.END);
+        searchClear.setLayoutParams(clp);
+        searchClear.setOnClickListener(v -> {
+            // X 是唯一销毁检索结果的地方：清词、清 npm 结果、隐藏检索层、重绘发现页原始数据
+            npmHits = null;
+            npmQuery = "";
+            searchBox.setText("");
+            searchResultsScroll.setVisibility(View.GONE);
+            renderPlugins();
+        });
+        field.addView(searchClear);
+        searchHost.addView(field);
         return searchHost;
     }
 
@@ -1373,8 +1460,8 @@ public class AddProviderActivity extends Activity {
                 .setPositiveButton(ok, (d, w) -> onOk.run())
                 .setNegativeButton("取消", null)
                 .create();
-        Ui.style(this, dlg);
-        dlg.show();
+        // 用项目的防跳方法：先清焦点/收键盘、定宽再 show，避免弹窗出现时画面抖动
+        showDialogNoJump(dlg);
     }
 
     /**
@@ -1550,6 +1637,35 @@ public class AddProviderActivity extends Activity {
         b.setContentDescription(s);
         b.setOnClickListener(v -> onClick.run());
         return b;
+    }
+
+    /** 登录方式选项按钮：默认浅灰底、常规字；选中才蓝底白字（当前主色）。
+     *  只管外观，点击行为由调用方 setOnClickListener 决定。 */
+    private TextView optionButton(String label) {
+        TextView b = ui.text(label, 13, M3.ON_SURFACE, true);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(ui.dp(36));
+        b.setMinWidth(ui.dp(52));
+        b.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7));
+        styleOption(b, false);
+        b.setContentDescription(label);
+        return b;
+    }
+
+    /** 选中态蓝底白字；未选中浅灰底常规字。 */
+    private void styleOption(TextView b, boolean selected) {
+        if (selected) {
+            b.setTextColor(ui.col(M3.ON_PRIMARY));
+            ui.clickable(b, ui.round(ui.col(M3.PRIMARY), 999));
+        } else {
+            b.setTextColor(ui.col(M3.ON_SURFACE));
+            ui.clickable(b, ui.round(ui.col(M3.SURFACE_CONTAINER_HIGH), 999));
+        }
+    }
+
+    /** 一组互斥选项：只有 picked 变蓝，其余回灰。 */
+    private void pickOption(List<TextView> group, TextView picked) {
+        for (TextView t : group) styleOption(t, t == picked);
     }
 
     private EditText compactField(String hint, boolean password) {
@@ -2272,6 +2388,13 @@ public class AddProviderActivity extends Activity {
             LinearLayout bar = ui.row();
             bar.setGravity(Gravity.CENTER_VERTICAL);
             bar.setPadding(0, ui.dp(6), 0, ui.dp(2));
+            // 「移除」在左，与右侧「刷新额度」同一行左右对齐（magpie 核心同款）
+            TextView remove = ui.pill("移除", M3.SURFACE_CONTAINER_HIGH, M3.ERROR);
+            remove.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
+            remove.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            remove.setContentDescription("移除账号");
+            remove.setOnClickListener(v -> removeAccount(p, l, isKey));
+            bar.addView(remove, ui.wrap());
             bar.addView(new View(this), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
             // 「设为首选」和「刷新额度」同行，在刷新额度左边，间隔 5dp
             if (showFirst) {
@@ -2568,6 +2691,46 @@ public class AddProviderActivity extends Activity {
         });
     }
 
+    /** 移除账号：跟 magpie 核心一致——登录走 /api/login/forget {agent,user}，
+     *  Key 走 /api/keys/remove {id,ref}。成功后重载目录。 */
+    private void removeAccount(JSONObject p, JSONObject l, boolean isKey) {
+        String who = str(l, "alias");
+        if (who.isEmpty()) who = str(l, "user");
+        if (who.isEmpty()) who = str(l, "seat");
+        if (who.isEmpty()) who = str(l, "name");
+        if (who.isEmpty()) who = "这个账号";
+        confirm("移除 " + who + "？",
+                "核心会忘掉这个登录账号，之后要用得重新登录。",
+                "移除", () -> {
+            JSONObject body = new JSONObject();
+            String path;
+            try {
+                if (isKey) {
+                    path = "/api/keys/remove";
+                    body.put("id", str(p, "id"));
+                    String ref = str(l, "id");
+                    if (ref.isEmpty()) ref = str(l, "name");
+                    if (ref.isEmpty()) ref = str(l, "masked");
+                    body.put("ref", ref);
+                } else {
+                    path = "/api/login/forget";
+                    JSONObject account = p.optJSONObject("account");
+                    body.put("agent", account == null ? "" : str(account, "agent"));
+                    body.put("user", str(l, "user"));
+                }
+            } catch (Exception ignored) { return; }
+            final String fpath = path;
+            bg(() -> {
+                MagpieApi.Result r = MagpieApi.post(this, fpath,
+                        body.toString(), MagpieApi.WRITE_MS);
+                onUi(() -> {
+                    toast(r.ok() ? "已移除账号" : "移除失败：" + human(r));
+                    if (r.ok()) loadCatalog();
+                });
+            });
+        });
+    }
+
     private void setAccountOff(JSONObject p, JSONObject l, boolean isKey,
                                boolean off, int hours, Runnable onRevert) {
         try { l.put("on", !off); } catch (Exception ignored) { }
@@ -2634,20 +2797,25 @@ public class AddProviderActivity extends Activity {
             menu.addView(chipRow(chips));
             box.addView(menu);
         }
-        if (providers != null) {
-            View accounts = accountsBlock(providers);
-            accounts.setLayoutParams(ui.matchWrap(10));
-            box.addView(accounts);
-        }
-        if (addAccountRow != null) {
+        // 顺序：版本 → tags 菜单行 → 添加账号面板 → 账号列表。
+        // 添加账号整体放在账号列表上方、tags 行下方；空面板不加，避免多出一段空白间距。
+        boolean hasAdd = addAccountRow != null
+                && (!(addAccountRow instanceof ViewGroup)
+                || ((ViewGroup) addAccountRow).getChildCount() > 0);
+        if (hasAdd) {
             LinearLayout add = ui.column();
             add.setContentDescription("添加账号行");
-            add.setLayoutParams(ui.matchWrap(16));
+            add.setLayoutParams(ui.matchWrap(10));
             if (addAccountRow.getParent() instanceof ViewGroup) {
                 ((ViewGroup) addAccountRow.getParent()).removeView(addAccountRow);
             }
             add.addView(addAccountRow);
             box.addView(add);
+        }
+        if (providers != null) {
+            View accounts = accountsBlock(providers);
+            accounts.setLayoutParams(ui.matchWrap(10));
+            box.addView(accounts);
         }
         expansionRef = box;
         return box;
@@ -2929,8 +3097,18 @@ public class AddProviderActivity extends Activity {
                 renderProviders();
                 renderPlugins(); // 插件订阅与 catalog 同源
                 renderInstalledPage(); // 已安装插件的登录态与 catalog 同源
+                refreshSearchIfVisible(); // 登录态变了，检索卡按钮跟着变（同发现页）
             });
         });
+    }
+
+    /** 检索结果层开着时刷新它：安装/更新/登录后按钮状态即时更新，跟发现页一致。 */
+    private void refreshSearchIfVisible() {
+        if (searchResultsScroll != null
+                && searchResultsScroll.getVisibility() == View.VISIBLE
+                && !query().isEmpty()) {
+            renderSearchResults();
+        }
     }
 
     private List<JSONObject> presets() {
@@ -2975,7 +3153,8 @@ public class AddProviderActivity extends Activity {
         int scrollY = pageScroll[0].getScrollY();
         LinearLayout list = pageList[0];
         list.removeAllViews();
-        String q = query(0);
+        // 搜索只作用于发现页/检索层，不筛选供应商页列表
+        String q = "";
 
         if (catalog == null) {
             list.addView(catalogLoading
@@ -3132,7 +3311,6 @@ public class AddProviderActivity extends Activity {
                     addRow = addAccountHint("这个订阅由插件登录，在插件页安装后登录。",
                             null, null);
                 }
-                if (loginExpanded.contains(key) && !logged) chips.clear();
                 wrap.addView(expansionBlock(chips, mine,
                         versionRow(entry, "", updateActionFor(entry)), addRow));
             } else if (loginExpanded.contains(key) && direct && !logged) {
@@ -3320,7 +3498,6 @@ public class AddProviderActivity extends Activity {
                 View addRow = loginExpanded.contains(key)
                         ? buildPluginSignInPanel(p, key)
                         : addAccountHint("", null, null);
-                if (loginExpanded.contains(key) && !signedIn) chips.clear();
                 wrap.addView(expansionBlock(chips, mine,
                         versionRow(entry, "", updateActionFor(entry)), addRow));
                 for (JSONObject opt : objects(arr(p, "options"))) {
@@ -3404,7 +3581,6 @@ public class AddProviderActivity extends Activity {
                 View addRow = loginExpanded.contains(key)
                         ? buildPluginSignInPanel(p, key)
                         : addAccountHint("", null, null);
-                if (loginExpanded.contains(key) && !signedIn) chips.clear();
                 wrap.addView(expansionBlock(chips, mine,
                         versionRow(entry, "", updateActionFor(entry)), addRow));
                 for (JSONObject opt : objects(arr(p, "options"))) {
@@ -3618,8 +3794,7 @@ public class AddProviderActivity extends Activity {
                     View addRow = loginExpanded.contains(key)
                             ? buildPresetKeyPanel(p, fname, key)
                             : addAccountHint("", null, null);
-                    if (loginExpanded.contains(key) && !logged) chips.clear();
-                    wrap.addView(expansionBlock(chips, mine,
+                        wrap.addView(expansionBlock(chips, mine,
                             versionRow(entry, "", updateActionFor(entry)), addRow));
                 } else if (loginExpanded.contains(key) && !logged) {
                     wrap.addView(inlineBox(buildPresetKeyPanel(p, fname, key)));
@@ -4878,8 +5053,14 @@ public class AddProviderActivity extends Activity {
         if ("codex".equals(agent)) {
             content.addView(section("登录方式"));
             LinearLayout row = ui.row();
-            TextView device = compactButton("设备码（推荐）", false, () -> codexWay[0] = 0);
-            TextView oauth = compactButton("浏览器 OAuth", false, () -> codexWay[0] = 1);
+            final List<TextView> opts = new ArrayList<>();
+            TextView device = optionButton("设备码（推荐）");
+            device.setOnClickListener(v -> { codexWay[0] = 0; pickOption(opts, device); });
+            TextView oauth = optionButton("浏览器 OAuth");
+            oauth.setOnClickListener(v -> { codexWay[0] = 1; pickOption(opts, oauth); });
+            opts.add(device);
+            opts.add(oauth);
+            // 默认全灰，不预先选中；用户点了哪个哪个变蓝
             LinearLayout.LayoutParams olp = ui.wrap();
             olp.leftMargin = ui.dp(8);
             row.addView(device);
@@ -5097,6 +5278,7 @@ public class AddProviderActivity extends Activity {
                 }
                 renderPlugins();
                 renderInstalledPage();
+                refreshSearchIfVisible();
                 updateSearchVisibility(false, 0);
             });
         });
@@ -5115,7 +5297,19 @@ public class AddProviderActivity extends Activity {
                 renderPlugins();
                 // listings 到了要重画已安装页：不然名字还是包名（要等点筛选才刷新）
                 renderInstalledPage();
+                refreshSearchIfVisible();
             });
+        });
+        // 点赞数：检索卡片的 meta 行要用（网页 pmCounts 同口径）
+        bg(() -> {
+            MagpieApi.Result c = MagpieApi.get(this, "/api/plugins/counts",
+                    MagpieApi.CONNECT_MS, MagpieApi.READ_MS);
+            if (c.ok() && c.json() != null) {
+                pluginCounts = c.json();
+                onUi(() -> {
+                    if (!query().isEmpty()) renderSearchResults();
+                });
+            }
         });
         bg(() -> {
             MagpieApi.Result bi = MagpieApi.get(this, "/api/plugins/builtin",
@@ -5129,6 +5323,7 @@ public class AddProviderActivity extends Activity {
                     waitingUpdates = arr(up.json(), "waiting");
                 }
                 renderInstalledPage();
+                refreshSearchIfVisible();
             });
         });
     }
@@ -5573,6 +5768,163 @@ public class AddProviderActivity extends Activity {
         return box;
     }
 
+    /**
+     * magpie 原版市场卡片（检索结果同款）：图标 + 名 + 作者行(未审核徽章) +
+     * 简介两行 + meta 行(kind/stars/周下载/点赞/版本) + 右上动作按钮。
+     * 卡片信息完全按网页 plugins.js 的 card() 呈现；按钮沿用发现页同一套逻辑。
+     */
+    private View marketCard(JSONObject l) {
+        String pkg = str(l, "package");
+        final String name = str(l, "name").isEmpty() ? pkg : str(l, "name");
+        JSONObject entry = installedEntry(pkg, pkg);
+        List<String> providerIds = strings(arr(l, "providers"));
+
+        LinearLayout card = ui.column();
+        card.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_LOWEST), 12));
+        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        LinearLayout.LayoutParams cclp = ui.matchWrap(6);
+        card.setLayoutParams(cclp);
+
+        // 顶部：图标 + 名字/作者 + 动作按钮
+        LinearLayout top = ui.row();
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.FrameLayout logoBox = new android.widget.FrameLayout(this);
+        logoBox.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER), 12));
+        logoBox.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        View logoTile = KernelIcons.tile(this, ui, iconOfListing(l), name, 30);
+        android.widget.FrameLayout.LayoutParams ilp =
+                new android.widget.FrameLayout.LayoutParams(ui.dp(30), ui.dp(30), Gravity.CENTER);
+        logoBox.addView(logoTile, ilp);
+        top.addView(logoBox);
+
+        LinearLayout who = ui.column();
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wlp.leftMargin = ui.dp(10);
+        who.setLayoutParams(wlp);
+        TextView nm = ui.text(name, 14.5f, M3.ON_SURFACE, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        who.addView(nm);
+        // 作者行：作者名 + （github 未审核时）橙点「未审核」徽章
+        LinearLayout by = ui.row();
+        by.setGravity(Gravity.CENTER_VERTICAL);
+        String author = str(l.optJSONObject("npm"), "publisher");
+        if (author.isEmpty()) author = str(l.optJSONObject("github"), "owner");
+        if (author.isEmpty()) author = l.optBoolean("community") ? "magpie 社区" : pkg;
+        TextView byTv = ui.text(author, 11.5f, M3.ON_SURFACE_VARIANT, false);
+        byTv.setSingleLine(true);
+        byTv.setEllipsize(TextUtils.TruncateAt.END);
+        // 作者名占满剩余宽度、过长省略；未审核徽章固定跟在后面，两者不会互相压住
+        by.addView(byTv, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        JSONObject gh = l.optJSONObject("github");
+        if (gh != null && !str(gh, "owner").isEmpty()) {
+            TextView unrev = ui.textColor("● 未审核", 10.5f, 0xFFB26A00, false);
+            unrev.setSingleLine(true);
+            LinearLayout.LayoutParams ulp = ui.wrap();
+            ulp.leftMargin = ui.dp(6);
+            by.addView(unrev, ulp);
+        }
+        by.setClipChildren(true);
+        who.addView(by, ui.matchWrap(2));
+        top.addView(who);
+
+        // 右上动作按钮：复用发现页同一套判定
+        List<JSONObject> subs = subsForPackage(pkg, providerIds);
+        JSONObject signedSub = null, unsignedSub = null;
+        for (JSONObject s : subs) {
+            if (s.optBoolean("signedIn")) signedSub = s;
+            else if (unsignedSub == null) unsignedSub = s;
+        }
+        JSONObject provider = signedSub == null ? null : providerForPluginSub(signedSub);
+        boolean signed = signedSub != null;
+        String supplierKey = supplierKeyForSub(signed ? signedSub : unsignedSub, provider, pkg);
+        String installedVer = entry == null ? "" : str(entry, "version");
+        String latestVer = entry == null ? "" : str(entry, "latest");
+        boolean hasUpdate = entry != null && !latestVer.isEmpty()
+                && !latestVer.equals(installedVer) && !entry.optBoolean("pinned");
+        boolean loginCapable = !subs.isEmpty();
+        View action;
+        if (installing.contains(pkg)) {
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
+            action = pb;
+        } else if (entry != null && updating.contains(str(entry, "spec"))) {
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(60), ui.dp(31)));
+            action = pb;
+        } else if (entry == null) {
+            action = pluginActionButton(0, () -> installPlugin(pkg, pkg, providerIds));
+        } else if (hasUpdate) {
+            action = pluginActionButton(1, updateActionFor(entry));
+        } else if (!loginCapable) {
+            action = pluginActionButton(4, null);
+        } else if (signed) {
+            action = pluginActionButton(2, () -> jumpToSupplier(supplierKey));
+        } else {
+            action = pluginActionButton(3, () -> jumpToSupplier(supplierKey));
+        }
+        // 保留按钮自己的尺寸（pluginActionButton 的 60×31 / 转圈的 60×31），
+        // 别用新的 WRAP_CONTENT 覆盖——否则跟发现页的按钮长得不一样（同 listRow 的处理）。
+        LinearLayout.LayoutParams alp =
+                action.getLayoutParams() instanceof LinearLayout.LayoutParams
+                        ? (LinearLayout.LayoutParams) action.getLayoutParams()
+                        : ui.wrap();
+        alp.leftMargin = ui.dp(8);
+        top.addView(action, alp);
+        card.addView(top);
+
+        // 简介两行
+        String desc = summaryOf(l);
+        if (!desc.isEmpty()) {
+            TextView d = ui.text(desc, 12.5f, M3.ON_SURFACE_VARIANT, false);
+            d.setMaxLines(2);
+            d.setEllipsize(TextUtils.TruncateAt.END);
+            d.setLayoutParams(ui.matchWrap(10));
+            card.addView(d);
+        }
+
+        // meta 行：kind chip + stars + 周下载 + 点赞 + 版本
+        LinearLayout meta = ui.row();
+        meta.setGravity(Gravity.CENTER_VERTICAL);
+        meta.setLayoutParams(ui.matchWrap(10));
+        TextView kind = ui.text("🔧 " + kindLabel(kindOf(l)), 11, M3.PRIMARY, false);
+        meta.addView(kind, ui.wrap());
+        if (gh != null && gh.optInt("stars", 0) > 0) {
+            TextView st = ui.text("☆ " + fmtCount(gh.optInt("stars")), 11,
+                    M3.ON_SURFACE_VARIANT, false);
+            st.setPadding(ui.dp(10), 0, 0, 0);
+            meta.addView(st, ui.wrap());
+        }
+        JSONObject npm = l.optJSONObject("npm");
+        int weekly = npm == null ? 0 : npm.optInt("weekly", 0);
+        if (weekly > 0) {
+            TextView dl = ui.text("↓ " + fmtCount(weekly) + "/周", 11,
+                    M3.ON_SURFACE_VARIANT, false);
+            dl.setPadding(ui.dp(10), 0, 0, 0);
+            meta.addView(dl, ui.wrap());
+        }
+        JSONObject cnt = pluginCountsOf(pkg);
+        if (cnt != null && cnt.optInt("likes", 0) > 0) {
+            TextView lk = ui.text("♡ " + fmtCount(cnt.optInt("likes")), 11,
+                    M3.ON_SURFACE_VARIANT, false);
+            lk.setPadding(ui.dp(10), 0, 0, 0);
+            meta.addView(lk, ui.wrap());
+        }
+        String ver = npm == null ? "" : str(npm, "version");
+        if (!ver.isEmpty()) {
+            TextView v = ui.text("v" + (entry == null || str(entry, "version").isEmpty()
+                    ? ver : str(entry, "version")), 11, M3.ON_SURFACE_VARIANT, false);
+            v.setPadding(ui.dp(10), 0, 0, 0);
+            meta.addView(v, ui.wrap());
+        }
+        card.addView(meta);
+
+        card.setOnClickListener(v -> openPluginDetail(name, pkg, desc, pkg, providerIds));
+        return card;
+    }
+
     /** 发现卡一行：名+作者行、简介、meta chips，右侧动作同网页 actionFor。 */
     private View discoverRow(JSONObject l) {
         String pkg = str(l, "package");
@@ -5783,7 +6135,8 @@ public class AddProviderActivity extends Activity {
         LinearLayout list = pageList[2];
         list.removeAllViews();
         seenExpandKeys.clear();
-        String q = query();
+        // 搜索只作用于发现页/检索层，不筛选已安装页列表
+        String q = "";
 
         if (pluginsState == null) {
             list.addView(pluginError == null
@@ -6401,41 +6754,31 @@ public class AddProviderActivity extends Activity {
     // 聚合搜索结果：三类分组，点结果跳到对应 tag 并展开该项
     // ------------------------------------------------------------------
 
+    /**
+     * 检索结果：跟 magpie 核心网页一样，只搜市场的「插件」和「npm」两类，
+     * 不搜已安装/供应商；卡片用原版同款 marketCard；输入满 2 字自动搜 npm。
+     */
+    /** 检索结果卡片间的分割线：左右边距相等（区别于 SheetKit.divider 的左图标缩进）。 */
+    private View searchDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(ui.col(M3.OUTLINE_VARIANT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+        int m = ui.dp(12);
+        lp.leftMargin = m;
+        lp.rightMargin = m;
+        v.setLayoutParams(lp);
+        return v;
+    }
+
     private void renderSearchResults() {
         if (searchResults == null) return;
         searchResults.removeAllViews();
         String q = query();
         if (q.isEmpty()) return;
         int total = 0;
-        // 供应商：预设 + 订阅 + 已添加
-        List<View> provRows = new ArrayList<>();
-        for (JSONObject p : presets()) {
-            if (!hit(q, str(p, "name"), str(p, "short"), str(p, "id"),
-                    str(p, "note"))) continue;
-            final String name = !(str(p, "short")).isEmpty() ? (str(p, "short")) : (str(p, "name"));
-            final String fname = name;
-            provRows.add(listRow(iconTile(str(p, "icon"), name),
-                    name, "供应商 · " + noteTextOf(p).replace("\n", " "),
-                    chevron(), () -> jumpTo(0, "preset:" + str(p, "id"))));
-        }
-        for (String[] sub : SUBS) {
-            if (!hit(q, sub[1], sub[0], sub[2])) continue;
-            provRows.add(listRow(
-                    iconTile(iconOfAgent(sub[0]), sub[1]),
-                    sub[1], "订阅 · " + sub[2], chevron(),
-                    () -> jumpTo(0, "sub:" + sub[0])));
-        }
-        if (!provRows.isEmpty()) {
-            searchResults.addView(section("供应商（" + provRows.size() + "）"));
-            LinearLayout c = card();
-            for (int i = 0; i < provRows.size(); i++) {
-                if (i > 0) c.addView(SheetKit.divider(this, ui));
-                c.addView(provRows.get(i));
-            }
-            searchResults.addView(c);
-            total += provRows.size();
-        }
-        // 插件：发现全集
+
+        // ── 插件：市场 listings（与核心 everything() 同口径），按热度排序 ──
         List<JSONObject> pluginHits = new ArrayList<>();
         for (JSONObject l : discoverAll()) {
             if (hit(q, str(l, "name"), str(l, "package"), summaryOf(l),
@@ -6448,38 +6791,68 @@ public class AddProviderActivity extends Activity {
             int n = Math.min(pluginHits.size(), 30);
             for (int i = 0; i < n; i++) {
                 JSONObject l = pluginHits.get(i);
-                if (i > 0) c.addView(SheetKit.divider(this, ui));
-                c.addView(listRow(
-                        iconTile(iconOfListing(l), str(l, "name")),
-                        str(l, "name"),
-                        "插件 · " + kindLabel(kindOf(l)) + " · " + summaryOf(l),
-                        chevron(), () -> jumpTo(1, "disc:" + str(l, "package"))));
+                if (i > 0) c.addView(searchDivider());
+                c.addView(marketCard(l));
             }
             searchResults.addView(c);
             total += pluginHits.size();
         }
-        // 已安装：只算已安装插件
-        List<View> instRows = new ArrayList<>();
-        for (JSONObject p : installedPlugins()) {
-            final String name = !(str(p, "ownName")).isEmpty() ? (str(p, "ownName")) : (packageNameOf(str(p, "spec")));
-            if (!hit(q, name, str(p, "spec"), str(p, "package"))) continue;
-            instRows.add(listRow(
-                    iconTile(iconOfInstalled(p), name),
-                    nameWithTinyVersion(name, str(p, "version")),
-                    "已安装插件 · " + str(p, "spec"), chevron(),
-                    () -> jumpTo(2, "plugin:" + str(p, "spec"))));
+
+        // ── npm 上的插件：标题与说明照核心；满 2 字自动搜，去掉市场已列出的包 ──
+        LinearLayout npmHead = ui.column();
+        npmHead.setLayoutParams(ui.matchWrap(16));
+        TextView npmTitle = ui.text("npm 上的插件", 13, M3.ON_SURFACE_VARIANT, true);
+        npmHead.addView(npmTitle);
+        TextView npmDesc = ui.text("任何人都可发布的 OpenCode 插件和 pi 包，安装前请先了解它做什么",
+                12, M3.ON_SURFACE_VARIANT, false);
+        npmDesc.setLayoutParams(ui.matchWrap(4));
+        npmHead.addView(npmDesc);
+        searchResults.addView(npmHead);
+
+        boolean npmSame = npmHits != null && !npmQuery.isEmpty()
+                && npmQuery.equals(q.trim());
+        List<JSONObject> npmList = new ArrayList<>();
+        if (npmSame) {
+            Set<String> known = new HashSet<>();
+            for (JSONObject l : discoverAll()) known.add(str(l, "package"));
+            for (JSONObject h : objects(npmHits)) {
+                String pkg = str(h, "package");
+                if (known.contains(pkg)) continue;
+                if (!hit(q, pkg, str(h, "description"), str(h, "publisher"))) continue;
+                npmList.add(h);
+            }
         }
-        if (!instRows.isEmpty()) {
-            searchResults.addView(section("已安装（" + instRows.size() + "）"));
+        if (npmList.isEmpty()) {
+            String hint = q.trim().length() < 2 ? "输入两个字母或更多搜索 npm"
+                    : npmSame ? "npm 上没有别的匹配插件" : "正在搜索 npm…";
+            LinearLayout note = card();
+            note.addView(listRow(null, hint, null, null, null));
+            searchResults.addView(note);
+        } else {
             LinearLayout c = card();
-            for (int i = 0; i < instRows.size(); i++) {
-                if (i > 0) c.addView(SheetKit.divider(this, ui));
-                c.addView(instRows.get(i));
+            for (int i = 0; i < npmList.size(); i++) {
+                JSONObject h = npmList.get(i);
+                if (i > 0) c.addView(searchDivider());
+                JSONObject l = new JSONObject();
+                try {
+                    String pkg = str(h, "package");
+                    l.put("package", pkg);
+                    l.put("name", str(h, "name").isEmpty() ? pkg : str(h, "name"));
+                    l.put("icon", str(h, "icon"));
+                    JSONObject npm = new JSONObject();
+                    npm.put("publisher", str(h, "publisher"));
+                    npm.put("weekly", h.optInt("weekly", 0));
+                    npm.put("version", str(h, "version"));
+                    l.put("npm", npm);
+                    l.put("summary", new JSONObject().put("en", str(h, "description")));
+                } catch (Exception ignored) { }
+                c.addView(marketCard(l));
             }
             searchResults.addView(c);
-            total += instRows.size();
+            total += npmList.size();
         }
-        if (total == 0) {
+
+        if (total == 0 && q.trim().length() >= 2 && npmSame) {
             searchResults.addView(stateCard("没找到「" + q + "」",
                     "换个关键词，或粘贴地址 + Key 直接添加。", null, null));
         }
@@ -6494,12 +6867,17 @@ public class AddProviderActivity extends Activity {
     }
 
     private void searchNpm(String q) {
+        searchNpm(q, true);
+    }
+
+    /** 自动检索时静默（不弹 toast），手动 npm 搜索才提示。 */
+    private void searchNpm(String q, boolean silent) {
         if (q.isEmpty()) {
-            toast("先在上方输入关键词，再点 npm 搜索");
+            if (!silent) toast("先在上方输入关键词，再点 npm 搜索");
             return;
         }
         npmQuery = q;
-        toast("正在 npm 搜索…");
+        if (!silent) toast("正在 npm 搜索…");
         bg(() -> {
             MagpieApi.Result r = MagpieApi.get(this,
                     "/api/plugins/search?q=" + Uri.encode(q),
@@ -6509,9 +6887,16 @@ public class AddProviderActivity extends Activity {
                     npmHits = arr(r.json(), "hits");
                 } else {
                     npmHits = new JSONArray();
-                    toast("npm 搜索失败：" + human(r));
+                    if (!silent) toast("npm 搜索失败：" + human(r));
                 }
-                renderInstalledPage();
+                // 检索层开着就重画检索结果（含 npm 分组），否则重画已安装页
+                if (searchResultsScroll != null
+                        && searchResultsScroll.getVisibility() == View.VISIBLE
+                        && !query().isEmpty()) {
+                    renderSearchResults();
+                } else {
+                    renderInstalledPage();
+                }
             });
         });
     }
@@ -6526,6 +6911,7 @@ public class AddProviderActivity extends Activity {
         installing.add(key);
         installNote.remove(key);
         renderPlugins();
+        refreshSearchIfVisible(); // 检索结果卡也要显示「安装中」转圈（同发现页）
         bg(() -> {
             JSONObject body = new JSONObject();
             try { body.put("spec", spec); } catch (Exception ignored) { }
@@ -6537,20 +6923,50 @@ public class AddProviderActivity extends Activity {
                     installNote.put(key, "已安装");
                     toast("插件已安装");
                     if (r.json() != null) pluginsState = r.json();
-                    // 装完只刷新列表：右边的「安装」会自动变成「登录」按钮。
-                    // 不做任何自动弹窗提醒登录——是否登录由用户自己点按钮决定。
+                    // 立刻用返回的 pluginsState 重绘发现页/已安装页/检索层：
+                    // 按钮当场从转圈变成「登录」或「已安装」，不等异步刷新。
+                    renderPlugins();
+                    renderInstalledPage();
+                    refreshSearchIfVisible();
+                    // 再拉一次目录：核心的插件登录方式（/api/providers 的 plugins）
+                    // 可能在后台才刷新出来，稍后再补拉几次，按钮随即变「登录」。
                     loadPlugins();
                     loadCatalog();
+                    scheduleLoginCapabilityRefresh(key, providerIds);
                     refreshPluginDetailIfShowing(key);
                     if (afterDone != null) afterDone.run();
                 } else {
                     installNote.put(key, "安装失败：" + human(r) + "（可重试）");
                     toast("安装失败：" + human(r));
                     renderPlugins();
+                    refreshSearchIfVisible();
                     refreshPluginDetailIfShowing(key);
                 }
             });
         });
+    }
+
+    /**
+     * 安装完成后补拉目录：核心对刚装插件的「登录方式」可能还在后台生成，
+     * 若此刻 /api/providers 的 plugins 里还没有它的订阅，隔一会再拉，
+     * 直到拿到（或重试上限），按钮就会从「已安装」变成「登录」。
+     */
+    private void scheduleLoginCapabilityRefresh(final String pkg,
+                                                final List<String> providerIds) {
+        if (pkg == null || pkg.isEmpty()) return;
+        final int[] tries = {0};
+        final Runnable check = new Runnable() {
+            @Override public void run() {
+                if (destroyed) return;
+                if (installedEntry(pkg, pkg) == null) return;   // 没装上
+                if (!subsForPackage(pkg, providerIds).isEmpty()) return; // 已识别登录方式
+                loadCatalog();
+                if (++tries[0] < 4) {
+                    pageScroll[0].postDelayed(this, 1200);
+                }
+            }
+        };
+        pageScroll[0].postDelayed(check, 1000);
     }
 
     private void pluginOp(String op, JSONObject body, String okText) {
@@ -6815,9 +7231,11 @@ public class AddProviderActivity extends Activity {
 
         String version = entry == null ? "" : str(entry, "version");
         if (version.isEmpty() && npm != null) version = str(npm, "version");
-        boolean hasUpdate = entry != null && npm != null
-                && !str(npm, "version").isEmpty()
-                && !str(npm, "version").equals(version);
+        // 更新判定跟发现页卡片同一口径：核心 latest 与已装 version 不同、非 pinned
+        String latestVer = entry == null ? "" : str(entry, "latest");
+        boolean hasUpdate = entry != null && !latestVer.isEmpty()
+                && !latestVer.equals(str(entry, "version"))
+                && !entry.optBoolean("pinned");
 
         LinearLayout content = ui.column();
 
@@ -7439,6 +7857,7 @@ public class AddProviderActivity extends Activity {
             return content;
         }
         LinearLayout row = ui.row();
+        final List<TextView> opts = new ArrayList<>();
         for (int i = 0; i < methods.size(); i++) {
             JSONObject m = methods.get(i);
             String label = str(m.optJSONObject("labels"), "zh");
@@ -7447,8 +7866,12 @@ public class AddProviderActivity extends Activity {
                 label = "api".equals(str(m, "type")) ? "API Key 登录" : "浏览器登录";
             }
             final int idx = i;
-            TextView b = compactButton(label, i == 0,
-                    () -> startPluginSignInFlow(sub, idx, expandKey, flowBox));
+            TextView b = optionButton(label);
+            b.setOnClickListener(v -> {
+                pickOption(opts, b);
+                startPluginSignInFlow(sub, idx, expandKey, flowBox);
+            });
+            opts.add(b);
             LinearLayout.LayoutParams lp = ui.wrap();
             if (i > 0) lp.leftMargin = ui.dp(8);
             row.addView(b, lp);

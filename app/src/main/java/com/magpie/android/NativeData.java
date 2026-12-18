@@ -140,23 +140,48 @@ final class NativeData {
         return s;
     }
 
-    /** 费用：美元。小于一分也标出来，别显示成 $0。 */
-    static String cost(double usd) {
-        if (usd <= 0) {
-            return "$0";
+    /** 核心展示人民币时的 USD→CNY 汇率：优先用 core /api/state 的 fx.rate（实时汇率，
+     *  12h 缓存，和 magpie 自己的「用量→请求」页一致）；拿不到才回退到设置里的值。 */
+    private static volatile double sCnyRate = 0;
+
+    /** 由概览/用量页从 /api/state 的 fx.rate 填入。rate<=0 视为无效，保持回退。 */
+    static void setCnyRate(double rate) {
+        if (rate > 0) {
+            sCnyRate = rate;
         }
-        // 全局约定：金额最多两位小数。不足一分不再写一串 0（$0.0001x 会把卡片撑爆），
-        // 直接标「<$0.01」，既简短又不失真。
-        if (usd < 0.01) {
-            return "<$0.01";
+    }
+
+    /** 当前汇率：core 给的实时值优先，否则设置值（默认 7.2）。 */
+    static double cnyRate(android.content.Context ctx) {
+        return sCnyRate > 0 ? sCnyRate : Prefs.cnyPerUsd(ctx);
+    }
+
+    /** 费用：核心 /api/usage 的 cost 字段恒为**美元**；人民币是展示层换算，规则照抄
+     *  上游 usage.FormatCost：usd×rate，≥100 整数、≥1 两位、<1 三位，符号 ¥。
+     *  测试基准：FormatCost(1.23,"cny",7.2)="¥8.86"、0.019→"¥0.137"、123→"¥886"。 */
+    static String cost(double usd, double rate) {
+        if (rate <= 0) {
+            // 无有效汇率：跟上游一致退回美元，别假装人民币
+            return costUsd(usd);
         }
-        if (usd < 10) {
+        double cny = usd * rate;
+        if (cny >= 100) {
+            return String.format(Locale.US, "¥%.0f", cny);
+        }
+        if (cny >= 1) {
+            return String.format(Locale.US, "¥%.2f", cny);
+        }
+        return String.format(Locale.US, "¥%.3f", cny);
+    }
+
+    private static String costUsd(double usd) {
+        if (usd >= 100) {
+            return String.format(Locale.US, "$%.0f", usd);
+        }
+        if (usd >= 1) {
             return String.format(Locale.US, "$%.2f", usd);
         }
-        if (usd < 1000) {
-            return String.format(Locale.US, "$%.1f", usd);
-        }
-        return String.format(Locale.US, "$%.0f", usd);
+        return String.format(Locale.US, "$%.3f", usd);
     }
 
     /** 百分比：0 到 100 的数，一位小数。 */

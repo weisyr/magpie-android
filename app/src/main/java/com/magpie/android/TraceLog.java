@@ -453,7 +453,7 @@ final class TraceLog {
                 sb.append(" · ");
             }
             costStart = sb.length();
-            sb.append(NativeData.cost(cost));
+            sb.append(NativeData.cost(cost, NativeData.cnyRate(host)));
             costEnd = sb.length();
         }
         if (sb.length() > 0) {

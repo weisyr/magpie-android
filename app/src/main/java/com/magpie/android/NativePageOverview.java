@@ -120,8 +120,23 @@ final class NativePageOverview extends NativePage {
             } catch (Throwable ignored) {
             }
         }, "ov-series");
+        // t3) 从 /api/state?last=1 读核心的实时汇率 fx.rate，跟 magpie 自己的「用量→请求」页
+        // 显示的人民币一致（核心每 12h 从 open.er-api.com 拉一次；App 这边只是把值拿来用）。
+        Thread t3 = new Thread(() -> {
+            try {
+                MagpieApi.Result st = MagpieApi.stateLast(host, tmo);
+                if (st.ok() && st.json() != null) {
+                    JSONObject fx = st.json().optJSONObject("fx");
+                    if (fx != null && fx.optDouble("rate", 0) > 0) {
+                        NativeData.setCnyRate(fx.optDouble("rate", 0));
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }, "ov-fx");
         t1.start();
         t2.start();
+        t3.start();
         try {
             t1.join();
         } catch (InterruptedException ie) {
@@ -129,6 +144,11 @@ final class NativePageOverview extends NativePage {
         }
         try {
             t2.join();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            t3.join();
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
@@ -468,7 +488,7 @@ final class NativePageOverview extends NativePage {
      * │                 │ ↑438 MB · ↓66 MB│
      * ├─────────────────┼─────────────────┤
      * │ 费用            │ 缓存命中率       │
-     * │ ≈ $0.078+       │ 87.1%           │
+     * │ ¥0.08           │ 87.1%           │
      * │ 565 次未计价     │ 1 个未计入 ▬▬▬  │
      * ├─────────────────┴─────────────────┤
      * │ 输出速度                          │
@@ -567,10 +587,9 @@ final class NativePageOverview extends NativePage {
 
         // ---- 第二行：费用 | 缓存命中率 ----
         LinearLayout row2 = ui.row();
-        String costStr = NativeData.cost(cost);
-        // 「<$0.01」本身已经表示约等，不再叠 ≈；未计价次数在副文里说，数字后不加「+」
-        String costText = (unpriced > 0 && !costStr.startsWith("<") ? "≈ " : "") + costStr;
-        LinearLayout costCell = cell("费用", costText, null, null, null,
+        String costStr = NativeData.cost(cost, NativeData.cnyRate(host));
+        // 数值直接取 magpie 核心 /api/usage 的真实费用，去掉 ≈ 前缀；未计价次数只在副文里说
+        LinearLayout costCell = cell("费用", costStr, null, null, null,
                 M3.TERTIARY, 1f, true);
         if (unpriced > 0) {
             costCell.addView(note(unpriced + " 次调用未计价", M3.ON_SURFACE_VARIANT));
@@ -733,8 +752,7 @@ final class NativePageOverview extends NativePage {
 
         grid.addView(consoleReadoutRow(
                 ui.readout("Token 用量", NativeData.tokens(total)),
-                ui.readout("费用", (unpriced > 0 && !NativeData.cost(cost).startsWith("<") ? "≈ " : "")
-                        + NativeData.cost(cost))));
+                ui.readout("费用", NativeData.cost(cost, NativeData.cnyRate(host)))));
         grid.addView(ui.hairline());
         grid.addView(consoleReadoutRow(
                 ui.readout("输入", NativeData.tokens(in)),
@@ -806,10 +824,9 @@ final class NativePageOverview extends NativePage {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.bottomMargin = ui.dp(10);
         row2.setLayoutParams(r2lp);
-        String costStr = NativeData.cost(cost);
-        // 「<$0.01」本身已经表示约等，不再叠 ≈；未计价次数在副文里说，数字后不加「+」
-        String costText = (unpriced > 0 && !costStr.startsWith("<") ? "≈ " : "") + costStr;
-        row2.addView(designCell("费用", costText,
+        String costStr = NativeData.cost(cost, NativeData.cnyRate(host));
+        // 数值直接取 magpie 核心 /api/usage 的真实费用，去掉 ≈ 前缀；未计价次数只在副文里说
+        row2.addView(designCell("费用", costStr,
                 unpriced > 0 ? unpriced + " 次调用未计价" : "模型调用费用"), designCellLp());
 
         // 缓存卡：旧文案“节省 X 次请求”在 calls=64、hit=99.9% 时就是 64，

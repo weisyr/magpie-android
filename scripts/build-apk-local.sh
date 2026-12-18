@@ -33,7 +33,12 @@ SDK="${SDK%/}"
 BT_VER="${BUILD_TOOLS_VERSION:-}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 VERSION_NAME="${VERSION_NAME:-1.0}"
-APP_ID="com.magpie.android"
+# 发行包名（applicationId，装进手机的标识）与源码/R 包（namespace，代码里 import 的包）分离：
+#   - NAMESPACE  = com.magpie.android   （源码目录 + R.java 所在包，别改）
+#   - APP_ID     = com.magpie.android.mod（安装标识，可用环境变量覆盖）
+# 二者相同时走老路；不同时（如 .mod 变体）生成 R 后拷一份进 NAMESPACE 包再编译。
+NAMESPACE="${NAMESPACE:-com.magpie.android}"
+APP_ID="${APP_ID:-com.magpie.android.mod}"
 
 die() { echo "错误：$*" >&2; exit 1; }
 
@@ -158,6 +163,19 @@ mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$OUT_DIR"
 sed "s|<manifest |<manifest package=\"$APP_ID\" |" \
     app/src/main/AndroidManifest.xml > "$BUILD/AndroidManifest.xml"
 
+# .mod 变体：install id(APP_ID) ≠ 源码包(NAMESPACE)。aapt2 只会按 manifest 的
+# package(=APP_ID) 解析相对组件名，会把 .MainActivity 解成 com.magpie.android.mod.MainActivity，
+# 但 dex 里类在 com.magpie.android —— 启动直接崩。所以在构建副本里把相对组件名
+# (.Foo) 展开成 NAMESPACE.Foo；源 manifest 不动（AGP 发行版用 namespace 解析，天然正确）。
+if [ "$NAMESPACE" != "$APP_ID" ]; then
+    sed -E \
+        -e "s|android:name=\"\.([A-Za-z0-9_][A-Za-z0-9_.]*)\"|android:name=\"$NAMESPACE.\1\"|g" \
+        -e "s|android:name=\"\.\"|android:name=\"$NAMESPACE\"|g" \
+        "$BUILD/AndroidManifest.xml" > "$BUILD/AndroidManifest.xml.tmp" \
+        && mv "$BUILD/AndroidManifest.xml.tmp" "$BUILD/AndroidManifest.xml"
+    echo "→ 相对组件名已展开到 $NAMESPACE（install id 仍为 $APP_ID）"
+fi
+
 echo "→ aapt2 compile"
 "$AAPT2" compile --dir app/src/main/res -o "$BUILD/res.zip"
 
@@ -172,6 +190,17 @@ echo "→ aapt2 link"
     --version-code "$VERSION_CODE" \
     --version-name "$VERSION_NAME" \
     --auto-add-overlay
+
+# aapt2 按 manifest 的 package（=APP_ID）生成 R.java。若 NAMESPACE 与 APP_ID 不同
+# （.mod 变体），源码在 NAMESPACE 包里用无修饰的 R，需要一份 NAMESPACE.R：把生成的
+# R.java 拷过去、改写包名（资源 ID 值不变，仅包名不同，运行时查资源用 ID，安全）。
+if [ "$NAMESPACE" != "$APP_ID" ]; then
+    gen_pkg="$BUILD/gen/$(echo "$APP_ID" | tr '.' '/')"
+    ns_pkg="$BUILD/gen/$(echo "$NAMESPACE" | tr '.' '/')"
+    mkdir -p "$ns_pkg"
+    sed "s/^package $APP_ID;/package $NAMESPACE;/" "$gen_pkg/R.java" > "$ns_pkg/R.java"
+    echo "→ R.java 包：$APP_ID → $NAMESPACE（mod 变体，源码在 $NAMESPACE）"
+fi
 
 # --- Java -----------------------------------------------------------
 
@@ -190,8 +219,8 @@ javac -nowarn -Xlint:-options -source 8 -target 8 \
     -bootclasspath "$BOOTCP" \
     -classpath "${LIBS_CP#:}" \
     -d "$BUILD/classes" \
-    "$BUILD/gen/$(echo "$APP_ID" | tr '.' '/')/R.java" \
-    app/src/main/java/$(echo "$APP_ID" | tr '.' '/')/*.java
+    "$BUILD/gen/$(echo "$NAMESPACE" | tr '.' '/')/R.java" \
+    app/src/main/java/$(echo "$NAMESPACE" | tr '.' '/')/*.java
 
 echo "→ d8"
 # shellcheck disable=SC2046

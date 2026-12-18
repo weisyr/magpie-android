@@ -11,7 +11,7 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.magpie.android"
+        applicationId "com.magpie.android.mod"
         // Android 10+ refuses exec() on files inside an app's home directory
         // for apps that target SDK 29 or newer (W^X policy,
         // developer.android.com/about/versions/10/behavior-changes-all
