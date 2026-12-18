@@ -577,6 +577,22 @@ public class GatewayService extends Service {
             appendLog("bun 来自 nativeLibraryDir：" + bundledBun);
         }
 
+        // python：插件（如 magpie-duckai）会把 HTTP 传输交给 python 子进程，
+        // 按 python3 → python → py -3 探测。插件用的是 magpie 的 PATH，所以必须
+        // 在启动前把解释器目录放进去，否则插件报「找不到可用的 python 解释器」。
+        File python = PythonRuntime.ensure(ctx);
+        if (python != null) {
+            PythonRuntime.exposeTo(env, python);
+            appendLog("python 就绪：" + python);
+            // curl_cffi 检查可能有网络等待，放后台，别拖住首启
+            File py = python;
+            Thread pr = new Thread(() -> PythonRuntime.ensureCurlCffi(py), "magpie-python-deps");
+            pr.setDaemon(true);
+            pr.start();
+        } else {
+            appendLog("未找到 python3（依赖 python 的插件会不可用，其它不受影响）");
+        }
+
         Process p;
         try {
             p = pb.start();
@@ -1021,7 +1037,8 @@ public class GatewayService extends Service {
     }
 
 
-    private static boolean looksLikeElf(File f) {
+    /** 是否是合法 ELF；{@link PythonRuntime} 也用它认解释器。 */
+    static boolean looksLikeElf(File f) {
         if (f == null || !f.exists() || f.length() < 4) {
             return false;
         }
