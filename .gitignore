@@ -1,0 +1,32 @@
+# Build outputs and local signing secrets
+/build-local/
+/dist/
+/build/
+/.gradle/
+/app/build/
+*.apk
+*.apk.idsig
+*.aab
+*.keystore
+*.jks
+*.p12
+local.properties
+
+# Third-party payloads and downloaded tools (not licensed for blanket re-distribution)
+/app/src/main/assets/bin/
+# 内置 bun 变体用的 108M bun（构建时由本地文件生成，绝不进公开仓库）
+/app/src/main/jniLibs/
+/bin/
+/bin-bun/
+/scripts/tools/
+/META-INF/
+
+# Local notes and generated files
+/README.magisk.md.bak
+*.log
+
+# 内部交接文档（含 keystore 路径与口令说明）——只在私有仓库
+/HANDOFF.md
+
+# 发版素材：正文只进 GitHub Release，不在公开仓库留档
+/RELEASE-*.md

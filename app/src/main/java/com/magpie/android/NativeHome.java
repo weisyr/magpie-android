@@ -1,0 +1,2904 @@
+package com.magpie.android;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.ViewConfiguration;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 原生主界面：不再有 WebView，直接调 magpie 的 HTTP 接口画出来。
+ *
+ * <pre>
+ * ┌──────────────────────────────┐
+ * │ ○ Magpie            [地址] ⋮ │  顶栏：状态 + 网关地址 + 菜单
+ * ├──────────────────────────────┤
+ * │                              │
+ * │        页面内容（可滚动）      │  概览 / 用量 / 账号 / 路由
+ * │                              │
+ * ├──────────────────────────────┤
+ * │  概览    用量    账号    路由  │  底部切换
+ * └──────────────────────────────┘
+ * </pre>
+ *
+ * <p>WebView 那版整个留着（{@link MainActivity}），从 ⋮ 菜单进得去：
+ * 插件安装、隐私脱敏、同步备份这些深度功能网页才全。
+ */
+public class NativeHome extends Activity {
+
+    private static final String TAG = "MagpieNative";
+    /** 从网页「原生菜单」按钮进来时，直接弹菜单。 */
+    public static final String EXTRA_OPEN_MENU = "open_menu";
+    /** 从网页菜单委派过来时，用它带 group*1000+index 让本 Activity 执行某条菜单动作。 */
+    public static final String EXTRA_RUN_MENU_ACTION = "run_menu_action";
+    /** 当前存活的 NativeHome（weak），供网页宿主把菜单动作委派给活实例。 */
+    static java.lang.ref.WeakReference<NativeHome> CURRENT;
+
+    /**
+     * 壳侧后台升级 Bun 后要重启网关：把界面切回等待态并重新探测端口，
+     * 与菜单「重启网关」同一条路径，避免页面停留在旧进程数据上。
+     */
+    static void onGatewayRestarting() {
+        NativeHome h = CURRENT == null ? null : CURRENT.get();
+        if (h == null || h.isFinishing() || h.isDestroyed()) {
+            return;
+        }
+        h.runOnUiThread(() -> {
+            h.gatewayReady = false;
+            if (h.currentPage() != null) {
+                h.currentPage().showWaiting();
+            }
+            h.pollGateway();
+        });
+    }
+
+    static final int TAB_OVERVIEW = 0;
+    static final int TAB_USAGE = 1;
+    static final int TAB_ACCOUNTS = 2;
+    static final int TAB_MASKING = 3;
+    static final int TAB_ROUTES = 4;
+
+    /** 这个 tab 是否带顶部共享筛选条：只有概览和用量有。 */
+    private static boolean tabHasFilter(int which) {
+        return which == TAB_OVERVIEW || which == TAB_USAGE;
+    }
+
+    /** 前台可见时多久自己刷一次页面数据。 */
+    private static final long AUTO_REFRESH = 40_000L;
+
+    Ui ui;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    // 新手引导要拿这两个控件做高亮目标
+    View guideAvatar() {
+        return avatar;
+    }
+
+    View guideMenu() {
+        return menuBtn;
+    }
+
+    // 新手引导第 4 步：底部五个按钮那一行（可上滑唤出菜单）
+    View guideTabBar() {
+        return tabBar;
+    }
+
+    void uiHandlerPostDelayed(Runnable r, long ms) {
+        uiHandler.postDelayed(r, ms);
+    }
+
+    /** 新手引导第 3 步「去看看」直接打开保活策略实验室。 */
+    void openPowerLabGuide() {
+        PowerLab.show(this, ui);
+    }
+    private final ExecutorService pool = Executors.newFixedThreadPool(3);
+
+    private MagpieBird avatar;
+    private TextView menuBtn;
+    private TextView stateText;
+    private View stateDot;
+    private TextView gwPill;
+    private TextView lanPill;
+    /** 顶栏中间的「插件」胶囊：点一下直接进网页的插件页。 */
+    private TextView pluginPill;
+
+    private FrameLayout pageHost;
+    /** 顶部共享筛选条（周期胶囊 + 供应商/模型下拉）：概览与用量共用，固定不随页面滑动。 */
+    private LinearLayout filterHost;
+    private LinearLayout tabBar;
+
+    // ===== 底栏上滑隐藏 / 下滑出现 =====
+    /** 底部渐隐罩（和底栏一起藏/露，否则底栏下去后会留一条模糊带）。 */
+    private View fade;
+    /** 当前挂钩的页面滚动容器，切页时要解绑。 */
+    private ScrollView hideBoundScroll;
+    /** 累计滚动位移（px）：超过阈值才动一次，避免每个像素都触发动画。 */
+    private int hideAccum;
+    /** 底栏当前是不是藏起来的。 */
+    private boolean tabBarHidden;
+    /** 一次判定要累计滚多少像素（16dp）。 */
+    private int hideThresholdPx = 1;
+
+    private NativePage[] pages = new NativePage[5];
+    private int tab = TAB_OVERVIEW;
+
+    volatile boolean gatewayReady;
+    private volatile boolean polling;
+    /** pollGateway 的代际号：pause/destroy 递增使其失效，旧循环据此退出。 */
+    private volatile int pollGen;
+    /** 连续失败次数与下次允许重扫的时间（退避上限），防止网关起不来时每 2s 重扫。 */
+    private int pollFailCount;
+    private long pollRetryAt;
+    private boolean resumed;
+    /** 上次处理过的「从网页返回」时间戳，避免重复触发。 */
+    private long lastHandledWebReturn = 0;
+
+    private final List<TextView> tabViews = new ArrayList<>();
+    /** 底栏每个 tab 的图标字，选中时一起变色。 */
+    private final List<android.widget.ImageView> tabGlyphs = new ArrayList<>();
+    /** 底栏每个 tab 的整块视图，选中时给它挂胶囊底。 */
+    private final List<android.widget.LinearLayout> tabItems = new ArrayList<>();
+    /** 系统导航条高度：底栏要抬到它上面，内容则铺到它下面（真沉浸）。 */
+    private int navHeight;
+    /** 同一个值给 NativePage 用（页面算底部留白）。 */
+    private static int sNavHeight;
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            refreshHeader();
+            uiHandler.postDelayed(this, 2000);
+        }
+    };
+
+    private final Runnable autoRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (resumed && gatewayReady) {
+                currentPage().refresh(false);
+            }
+            uiHandler.postDelayed(this, AUTO_REFRESH);
+        }
+    };
+
+    /** 每秒看插件是否请求壳开网页登录（HOME/magpie-browser-login-request.json）；前台才跑。 */
+    private final Runnable loginRequestPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (resumed) {
+                String[] r = WebLoginActivity.takeLoginRequest(NativeHome.this);
+                if (r != null) {
+                    startActivity(new Intent(NativeHome.this, WebLoginActivity.class)
+                            .putExtra(WebLoginActivity.EXTRA_PROVIDER, r[0])
+                            .putExtra(WebLoginActivity.EXTRA_URL, r[1]));
+                }
+                uiHandler.postDelayed(this, 1000);
+            }
+        }
+    };
+
+    /**
+     * 启动后延迟执行的一次性任务（版本弹窗 / 保活引导 / 自动检查）。
+     * 存成字段是为了 onPause 能精确撤销；回调里再判 resumed/isFinishing/isDestroyed，
+     * 避免用户几秒内就退出后仍然弹框或拉起别的 Activity。
+     */
+    private final Runnable launchWhatsNew = () -> {
+        if (resumed && !isFinishing() && !isDestroyed()) WhatsNew.maybeShow(this);
+    };
+    private final Runnable launchBackgroundGuide = () -> {
+        if (resumed && !isFinishing() && !isDestroyed()) BackgroundGuide.maybeShowOnLaunch(this);
+    };
+    private final Runnable launchFreezeNudge = () -> {
+        if (resumed && !isFinishing() && !isDestroyed()) FreezeGuard.nudgeOnOpen(this);
+    };
+    private final Runnable launchAutoCheck = () -> {
+        if (resumed && !isFinishing() && !isDestroyed()) autoCheckUpdates();
+    };
+    private final Runnable launchShellCheck = () -> {
+        if (resumed && !isFinishing() && !isDestroyed())
+            ShellUpdateFlow.autoCheck(this, ShellUpdateFlow.m3(this, ui));
+    };
+
+    // ------------------------------------------------------------------
+    // 生命周期
+    // ------------------------------------------------------------------
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        DiagServer.currentActivity = this; // 供诊断端口 /views 抓视图树
+        ui = new Ui(this);
+        // 先把窗口底色铺成本主题的页面底色：主题切换重建的瞬间露出的是它，
+        // 不会闪白/闪黑（深色主题尤其明显）。
+        ThemeSwitch.paintWindow(this);
+        Prefs.webKey(this);
+        // 先量出导航条高度再建底栏：建底栏时要用真实 navHeight 算 margin。
+        // 原先先建底栏后 setupImmersive，此刻 navHeight 还是 0，底栏只离底
+        // 6dp、被系统导航/手势条盖住；之后才赋值也补不回 margin。
+        navHeight = barHeight("navigation_bar_height");
+        sNavHeight = navHeight;
+        buildShell();
+        setupImmersive();
+        // 按设置决定是否从系统「最近任务」隐藏（防手滑划掉）
+        applyHideFromRecents(this, Prefs.hideFromRecents(this));
+        startGateway();
+        pollGateway();
+        // WorkBuddy 登录保活：token 剩不到 20 天时主动续期。
+        // 放在 startGateway 之后：先让网关起来，保活走后台线程不挡启动。
+        WbKeepalive.maybeRun(this);
+        if (savedInstanceState != null) {
+            tab = savedInstanceState.getInt("tab", TAB_OVERVIEW);
+        } else {
+            // 允许外部指定一上来停在哪个 tab（调式与快捷方式用）
+            tab = getIntent() == null ? TAB_OVERVIEW
+                    : getIntent().getIntExtra("tab", TAB_OVERVIEW);
+        }
+        selectTab(tab, true);
+
+        // 版本更新弹窗 / 保活引导 / 两个自动检查：都排成固定字段，退后台时能撤销；
+        // 回调里再判 resumed && !isFinishing()，避免已离开还弹框、拉 Activity。
+        uiHandler.postDelayed(launchWhatsNew, 1200);
+        uiHandler.postDelayed(launchBackgroundGuide, 2500);
+        uiHandler.postDelayed(launchFreezeNudge, 3200);
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (resumed && !isFinishing() && !isDestroyed()) {
+                    FeatureGuide.maybeShowOnLaunch(NativeHome.this);
+                }
+            }
+        }, 4200);
+        // 签到站自动执行：启动后检查一遍，缺什么补什么（仅在「自动」模式）
+        try {
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    WbAuto.onLaunch(NativeHome.this);
+                }
+            }, 6000);
+        } catch (Throwable ignored) {
+        }
+        uiHandler.postDelayed(launchAutoCheck, 4000);
+        uiHandler.postDelayed(launchShellCheck, 6000);
+
+        // 若这次重建来自切主题：新内容从透明淡入，把重建卡顿藏成一次渐变
+        ThemeSwitch.fadeInIfPending(this);
+
+        // v3：抽屉里换主题/字号不再走「关抽屉 → 重建 → 350ms 后弹回来」
+        // 那条路，抽屉里直接原地生效、重建推迟到菜单关掉以后。所以这里
+        // 不管什么重建都只要清掉挂起的重建标志——新 Activity 本来就是
+        // 新主题，没必要再重建一次。
+        ThemeSwitch.takePendingRecreate();
+
+        // 从网页「原生菜单」按钮进来：等界面建好后弹菜单
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_MENU, false)) {
+            getIntent().removeExtra(EXTRA_OPEN_MENU);
+            uiHandler.postDelayed(this::showMenu, 350);
+        }
+        int runCode = getIntent() == null ? -1
+                : getIntent().getIntExtra(EXTRA_RUN_MENU_ACTION, -1);
+        if (runCode >= 0) {
+            getIntent().removeExtra(EXTRA_RUN_MENU_ACTION);
+            final int code = runCode;
+            uiHandler.postDelayed(() -> runMenuAction(code / 1000, code % 1000, ""), 400);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_OPEN_MENU, false)) {
+            intent.removeExtra(EXTRA_OPEN_MENU);
+            uiHandler.postDelayed(this::showMenu, 250);
+        }
+        int runCode = intent == null ? -1 : intent.getIntExtra(EXTRA_RUN_MENU_ACTION, -1);
+        if (runCode >= 0) {
+            intent.removeExtra(EXTRA_RUN_MENU_ACTION);
+            final int code = runCode;
+            uiHandler.postDelayed(() -> runMenuAction(code / 1000, code % 1000, ""), 400);
+        }
+    }
+
+    /**
+     * 静默查 magpie 内核更新：24 小时一次，看到新版就把版本号记下来提醒一句。
+     *
+     * <p>逻辑跟旧壳一致：不动网关、不自动装，只告诉你有新版，装在「检查更新」页。
+     */
+    private void autoCheckUpdates() {
+        long since = System.currentTimeMillis() - Prefs.lastCheck(this);
+        if (since < 24L * 60 * 60 * 1000) {
+            String known = Prefs.knownLatest(this);
+            if (known != null && known.length() > 0) {
+                if (Prefs.kernelUpdateTip(this)) {
+                    toast("magpie " + known + " 可以更新了");
+                }
+            }
+            return;
+        }
+        bg(() -> {
+            try {
+                Updater.Release rel = Updater.latest(this);
+                String local = Updater.localVersion(this);
+                if (local.length() == 0) {
+                    local = Prefs.installedVersion(this);
+                }
+                boolean newer = Updater.newer(rel.version, local);
+                Prefs.noteChecked(this, newer ? rel.version : "");
+                if (newer && !Updater.isRunning()) {
+                    final String v = rel.version;
+                    post(() -> {
+                        if (Prefs.kernelUpdateTip(this)) {
+                            toast("magpie " + v + " 可以更新了");
+                        }
+                    });
+                }
+            } catch (Exception e) {
+                Log.i(TAG, "静默检查更新没成功: " + e.getMessage());
+            }
+        });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", tab);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        CURRENT = new java.lang.ref.WeakReference<>(this);
+        DiagServer.currentActivity = this; // 回前台重新登记（覆盖可能残留的旧 Activity）
+        // 端口冲突：变了就重建 header 横幅；进程首次提示一次 Toast（只提示，不改端口）
+        int pcNow = GatewayService.portConflict;
+        if (pcNow != shownConflictPort) {
+            shownConflictPort = pcNow;
+            if (headerSlot != null) {
+                rebuildHeader();
+            }
+        }
+        if (pcNow != 0 && !Prefs.portConflictToastShown(this)) {
+            Prefs.setPortConflictToastShown(this, true);
+            toast("端口 " + pcNow + " 被其他程序占用，magpie 可能连不上");
+        }
+        // 启动/回前台兜底：AppTask 在 onCreate 时可能尚未登记，这里再补一次「排除最近任务」
+        uiHandler.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                applyHideFromRecents(this, Prefs.hideFromRecents(this));
+            }
+        }, 100);
+        // 从后台回来：如果刚才后台待得够久（小米 greeze 约 40 秒就冻），
+        // 补一条「为什么刚才卡」的提醒；时间戳为 0 时什么都不做。
+        FreezeGuard.checkAfterReturn(this, Prefs.freezeLeftAt(this));
+        // 前台才起这两条定时器：顶栏状态点每 2 秒、页面数据每 40 秒。
+        // 放在 onResume 里成对启停，后台就一次唤醒都没有。
+        uiHandler.removeCallbacks(ticker);
+        uiHandler.removeCallbacks(autoRefresh);
+        uiHandler.postDelayed(ticker, 400);
+        uiHandler.postDelayed(autoRefresh, AUTO_REFRESH);
+        uiHandler.removeCallbacks(loginRequestPoll);
+        uiHandler.postDelayed(loginRequestPoll, 500);
+        // 从设置页回来可能换了种子色/莫奈，令牌变了就整页重来
+        int[] now = M3.current(this);
+        if (now[M3.SURFACE] != ui.col(M3.SURFACE)) {
+            ThemeSwitch.recreate(this);
+            return;
+        }
+        refreshHeader(true);
+        NativePage p = currentPage();
+        // 回到前台 = 用户在看：把每一页的 TTL 都作废，保证「打开就是最新」。
+        // 后台时不刷（onPause 已停掉所有定时器），所以省电不受影响。
+        for (NativePage pg : pages) {
+            if (pg != null) {
+                pg.invalidate();
+                // 额度页必须预置 asked：在 magpie 网页里增删账号后，内核的
+                // 「上次缓存」还是旧的，只有 asked=1 才会真的重读。以前只给
+                // 当前页置位，若当前在用量/脱敏/路由页，标志落在不消费它的
+                // 页上被浪费，45 秒内切到概览/账号就拿旧数据。
+                if (pg instanceof NativePageOverview || pg instanceof NativePageAccounts) {
+                    pg.askQuotaNext = true;
+                }
+            }
+        }
+        // 关键：额度卡的进程内合并缓存是「只增不减」的（删掉的账号要等 30 分钟
+        // TTL 才掉），所以「在 magpie 里删了账号、回到主页还显示它」只有重启才恢复。
+        // 回到前台就把这份账本清空，让页面以服务端当前真实数据重画 —— 所见即所得。
+        QuotaCache.reset();
+        GatewayService.appendLog("[ui] onResume tab=" + tab + " ready=" + gatewayReady
+                + " webReturn=" + (MainActivity.webReturnAt > lastHandledWebReturn));
+        p.onAttach();
+        if (MainActivity.webReturnAt > lastHandledWebReturn) {
+            // 从 magpie 网页（WebView）退出/切走走回原生：强刷当前页，不等节流、不被 inFlight 挡
+            lastHandledWebReturn = MainActivity.webReturnAt;
+            refreshHeader(true);
+            if (!gatewayReady) {
+                pollGateway();
+            }
+            p.forceRefreshOnReturn();
+        } else if (gatewayReady) {
+            // 前台打开就要所见即所得：不走 30s TTL，强制拉一次
+            p.forceRefreshOnReturn();
+        }
+        // 自动模式：回前台补一次检查（30 分钟内不重复）
+        try {
+            WbAuto.onResume(this);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        NativeHome cur = CURRENT == null ? null : CURRENT.get();
+        if (cur == this) {
+            CURRENT = null;
+        }
+        // 后台不再唤醒 CPU：顶栏点不需要实时刷，页面数据等回到前台再说
+        uiHandler.removeCallbacks(ticker);
+        uiHandler.removeCallbacks(autoRefresh);
+        uiHandler.removeCallbacks(loginRequestPoll);
+        // 一次性启动任务也撤销：几秒内退到后台就不该再弹框 / 拉 Activity
+        uiHandler.removeCallbacks(launchWhatsNew);
+        uiHandler.removeCallbacks(launchBackgroundGuide);
+        uiHandler.removeCallbacks(launchFreezeNudge);
+        uiHandler.removeCallbacks(launchAutoCheck);
+        uiHandler.removeCallbacks(launchShellCheck);
+        // 停掉网关探测循环：退后台不再每 ~50s 唤醒探测
+        stopPolling();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // 记下退后台的时间。只在「真的离开 App」时记：
+        // 跳到本 App 里的设置页/网页页时 onStop 也会响，但进程仍在前台，
+        // 系统不会冻结，不该算成后台。此刻自己的 onActivityStopped 还没跑，
+        // 所以 startedActivities()==1 就是「只剩我这一扇窗口了」。
+        if (!isChangingConfigurations() && App.startedActivities() <= 1) {
+            FreezeGuard.markBackgrounded(this);
+        }
+        // 后台把页面上的常驻任务全停掉（路由页的长轮询、额度重试），
+        // 回到前台时 onResume 会把当前这个页重新挂上。
+        for (NativePage p : pages) {
+            if (p != null) {
+                p.onDetach();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        stopPolling();
+        uiHandler.removeCallbacksAndMessages(null);
+        pool.shutdownNow();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (BackupImport.onResult(this, requestCode, resultCode, data)) {
+            return;
+        }
+
+        super.onActivityResult(requestCode, resultCode, data);
+        FloatingBallSheet.onActivityResult(this, requestCode, resultCode, data);
+        if (requestCode == FileManager.REQ_IMPORT_FILE) {
+            if (resultCode == RESULT_OK && data != null) {
+                FileManager.onFilePicked(this, ui, data.getData());
+            }
+            return;
+        }
+        if (requestCode == PluginTools.REQ_PLUGIN_DIR) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                PluginTools.onFolderPicked(this, data.getData(), this::styleDialog);
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (tab != TAB_OVERVIEW) {
+            selectTab(TAB_OVERVIEW, true);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------
+    // 线程
+    // ------------------------------------------------------------------
+
+    void bg(Runnable r) {
+        try {
+            pool.execute(r);
+        } catch (Exception e) {
+            Log.w(TAG, "后台任务没排上: " + e);
+        }
+    }
+
+    void post(Runnable r) {
+        uiHandler.post(r);
+    }
+
+    void postDelayed(Runnable r, long ms) {
+        uiHandler.postDelayed(r, ms);
+    }
+
+    /** 撤掉一个挂起的任务（页面切走时要撤重试）。 */
+    void cancel(Runnable r) {
+        uiHandler.removeCallbacks(r);
+    }
+
+    // ------------------------------------------------------------------
+    // 骨架
+    // ------------------------------------------------------------------
+
+    private void buildShell() {
+        FrameLayout root = new FrameLayout(this);
+        // 根布局不铺实色：页面自己在 shell 里铺底色，底栏悬浮在外面，
+        // 它那圈空隙就透出系统壁纸（酷安那种观感）。
+        root.setBackgroundColor(ui.pageBg());
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        // 页面铺满整屏：胶囊是浮在它上面的半透明层，透出来的是下面滚动的
+        // 内容（酷安那种），不是壁纸 —— 所以这里不能留空。
+        shell.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 顶栏放进一个可替换的槽位：自定义顶栏切换后要能整块重建
+        // （胶囊的 add/remove 只在 buildHeader 里做一次，光改文字刷不出来）
+        headerSlot = new LinearLayout(this);
+        headerSlot.setOrientation(LinearLayout.VERTICAL);
+        headerSlot.addView(buildHeader(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View conflictBanner = buildConflictBanner();
+        if (conflictBanner != null) {
+            headerSlot.addView(conflictBanner);
+        }
+        shownConflictPort = GatewayService.portConflict;
+        shell.addView(headerSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 共享筛选条：放在 pageHost 之外（页面上方），所以左右滑切页时它不动。
+        filterHost = new LinearLayout(this);
+        filterHost.setOrientation(LinearLayout.VERTICAL);
+        filterHost.setVisibility(View.GONE);
+        shell.addView(filterHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        pageHost = new SwipePager(this, ui);
+        // 横向滑动切 tab：跟手拖动 + 松手吸附/回弹
+        ((SwipePager) pageHost).setOnSwipe(new SwipePager.OnSwipe() {
+            @Override
+            public void onDrag(float dx, float width) {
+                View cur = pageHost.getChildAt(0);
+                if (cur != null) {
+                    cur.setTranslationX(dx * 0.9f);
+                }
+                // 滑向/滑出一张没有筛选条的页时，顶上那两行也跟着手指走；
+                // 概览 ↔ 用量之间两行不动（两页共用它）。
+                int target = tab + (dx < 0 ? 1 : -1);
+                if (filterHost != null && filterHost.getVisibility() == View.VISIBLE) {
+                    if (Math.abs(dx) > 0 && !tabHasFilter(target)) {
+                        filterHost.setTranslationX(dx * 0.9f);
+                    } else if (tabHasFilter(target)) {
+                        filterHost.setTranslationX(0f);
+                    }
+                }
+            }
+
+            @Override
+            public void onRelease(boolean cut, int dir) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                View cur = pageHost.getChildAt(0);
+                int next = tab + dir;
+                boolean canMove = next >= TAB_OVERVIEW && next <= TAB_ROUTES;
+                if (cut && canMove && dir != 0) {
+                    selectTab(next, true, dir);
+                } else if (cur != null) {
+                    cur.animate().translationX(0f)
+                            .setDuration(180)
+                            .setInterpolator(Motion.fastOutSlowIn())
+                            .start();
+                    if (filterHost != null && filterHost.getTranslationX() != 0f) {
+                        filterHost.animate().translationX(0f)
+                                .setDuration(180)
+                                .setInterpolator(Motion.fastOutSlowIn())
+                                .start();
+                    }
+                }
+            }
+        });
+        shell.addView(pageHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        root.addView(shell);
+
+        // 底部渐隐罩：内容滚到底时从下往上「逐渐清晰」，不再把半截字硬切在
+        // 胶囊栏/导航条下面。放在 shell 之上、底栏之下；不可点、不拦触摸。
+        // 高度取 bottomInset + 约 20dp，让渐隐从更高处开始；底部为不透明的页面
+        // 底色，顶部同色 alpha=0。切主题会 recreate，按新 SURFACE 重新生成即可。
+        fade = new View(this);
+        int fadeSurface = ui.col(M3.SURFACE);
+        GradientDrawable fadeBg = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{fadeSurface, (fadeSurface & 0x00FFFFFF)});
+        fade.setBackground(fadeBg);
+        fade.setClickable(false);
+        fade.setFocusable(false);
+        // 渐隐罩只盖底栏那一块（原来是 bottomInset+20dp，约 110dp，
+        // 最后一张卡滚上来时标题先被它吃掉一半）。内容留白见 bottomInset()。
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, bottomInset(ui));
+        flp.gravity = Gravity.BOTTOM;
+        root.addView(fade, flp);
+
+        // 底栏是浮在内容上面的胶囊：不占布局高度，页面在它下面继续铺。
+        // 宽度铺满（左右各留 16dp），像酷安那样一条横贯的胶囊，而不是中间
+        // 一小块 —— 四个 tab 平分宽度，手指更好按。
+        View bar = buildTabBar();
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.BOTTOM;
+        // 照酷安那条的比例：左右只留一点点（8dp），离屏幕底边也近（10dp），
+        // 整条细长横贯；上下留白靠胶囊自己的 padding，不靠外边距。
+        blp.leftMargin = ui.dp(8);
+        blp.rightMargin = ui.dp(8);
+        blp.bottomMargin = ui.dp(6) + navHeight;
+        root.addView(bar, blp);
+
+        // 注意：这里**不**给 pageHost 留底部空白。内容要一直铺到屏幕底边，
+        // 这样滚动时卡片从半透明胶囊下面经过，才有「浮在上面」的观感。
+        // 最后一张卡会不会被挡住由页面自己的底部 padding 负责（见 NativePage）。
+        setContentView(root);
+    }
+
+    // ------------------------------------------------------------------
+    // 底栏上滑隐藏 / 下滑出现（方案 A：纯手势，不做「滚到底自动露出」）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把滚动监听挂到某个页面的 ScrollView 上（切页时先解绑上一个）。
+     *
+     * <p>为什么每次切页都重挂：5 个 tab 各有自己的 {@link NativePage#scroll}，
+     * {@code setOnScrollChangeListener} 只有一个槽位，换个页面就得换监听对象。
+     * 目前只有 PartSheet 的另一个滚动区用到这个 API，页面这边没人占。
+     */
+    private void bindTabBarAutoHide(NativePage p) {
+        if (hideBoundScroll != null) {
+            try {
+                hideBoundScroll.setOnScrollChangeListener(null);
+            } catch (Throwable ignored) {
+            }
+            hideBoundScroll = null;
+        }
+        hideAccum = 0;
+        // 切页面时底栏一律先露出来：新页面还没滚动，藏着的底栏会让人以为丢了
+        setTabBarHidden(false, true);
+
+        if (p == null || p.scroll == null) {
+            return;
+        }
+        hideBoundScroll = p.scroll;
+        hideThresholdPx = Math.max(1, ui.dp(16));
+        hideBoundScroll.setOnScrollChangeListener(
+                (v, scrollX, scrollY, oldScrollX, oldScrollY) -> onPageScrolled(scrollY, oldScrollY));
+    }
+
+    /**
+     * 滚动回调：往下读（手指上滑，scrollY 变大）藏底栏；往上回（scrollY 变小）露出。
+     *
+     * <p>三条硬规则：
+     * <ul>
+     *   <li>已经在顶部（scrollY<=0）一律露出——此时用户是想看头部的，藏了没道理，
+     *       而且这时候再上滑触发的是下拉刷新，不是继续读。</li>
+     *   <li>累计位移超过 16dp 才动一次。每个像素都 animate 会不停打断上一个动画，
+     *       表现就是底栏抽搐（onScrollChanged 是高频回调）。</li>
+     *   <li>下拉刷新只在 scrollY==0 处发生，被上面第一条覆盖，不用单独判。</li>
+     * </ul>
+     */
+    private void onPageScrolled(int scrollY, int oldScrollY) {
+        if (tabBar == null) {
+            return;
+        }
+        if (scrollY <= 0) {
+            hideAccum = 0;
+            setTabBarHidden(false, false);
+            return;
+        }
+        // 下拉刷新只发生在 scrollY==0 处，上面那条已经覆盖，这里不必再判刷新状态
+        hideAccum += scrollY - oldScrollY;
+        if (hideAccum >= hideThresholdPx) {
+            hideAccum = 0;
+            setTabBarHidden(true, false);
+        } else if (hideAccum <= -hideThresholdPx) {
+            hideAccum = 0;
+            setTabBarHidden(false, false);
+        }
+    }
+
+    /**
+     * 藏 / 露底栏（连底部渐隐罩一起动）。
+     *
+     * <p>只改 translationY，不动 LayoutParams、不动 pageHost 的布局，所以
+     * 内容区一点不跟着动，也不会有一次重新测量 —— 这是选这个做法的原因。
+     *
+     * @param instant true = 不做动画（切页面时用，避免新页面一进来底栏从下往上滑）
+     */
+    private void setTabBarHidden(boolean hidden, boolean instant) {
+        if (tabBar == null) {
+            return;
+        }
+        if (hidden == tabBarHidden && !instant) {
+            return;
+        }
+        tabBarHidden = hidden;
+        // 藏出屏幕：胶囊自身高度 + 它离屏幕底的外边距 + 导航条，再留 8dp 余量
+        float dyBar = tabBar.getHeight() > 0 ? tabBar.getHeight() : ui.dp(58);
+        float dy = dyBar + ui.dp(6) + sNavHeight + ui.dp(8);
+        float barTo = hidden ? dy : 0f;
+        float fadeTo = hidden ? (fade == null ? 0f
+                : (fade.getHeight() > 0 ? fade.getHeight() : bottomInset(ui))) : 0f;
+
+        if (instant) {
+            tabBar.animate().cancel();
+            tabBar.setTranslationY(barTo);
+            if (fade != null) {
+                fade.animate().cancel();
+                fade.setTranslationY(fadeTo);
+            }
+            return;
+        }
+        // 250ms + decelerate，不带弹跳。
+        tabBar.animate().translationY(barTo).setDuration(250)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        if (fade != null) {
+            fade.animate().translationY(fadeTo).setDuration(250)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+    }
+
+    /**
+     * 悬浮底栏的高度（含外边距），页面用它算底部留白。
+     *
+     * <p>页面内容铺到屏幕底边（这样胶囊下面才有东西透出来），但最后一屏
+     * 要能滚出胶囊，所以滚动内容自己再加这么多底部空白。
+     */
+    static int bottomInset(Ui ui) {
+        // 底栏实际约 54dp（比之前低），外面上下各 14dp，再算上导航条。
+        // 额外 +32dp 安全余量（原来 +20dp，截图里用量趋势的标题还是被底栏
+        // 吃掉一半）：K90 Pro Max 等高分辨率手势导航机上，
+        // navigation_bar_height 返回很小（手势条），最后一张卡的标题会从
+        // 胶囊栏下沿露出一条——用户（REDMI K90 Pro Max）实测反馈，宁可
+        // 空白多留一点也不能露内容。
+        // TODO(后续)：底栏建好后实测 tabBar.getHeight() 再算，别再硬编码 58dp。
+        // 那要改页面 padding 的更新时机（页面在底栏量好之前就建好了），
+        // 不在这一轮里动。
+        return ui.dp(58) + ui.dp(6) * 2 + sNavHeight + ui.dp(32);
+    }
+
+    private View buildHeader() {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        int padH = ui.dp(14), padV = ui.dp(6);
+        header.setPadding(padH, padV, ui.dp(6), padV);
+        header.setMinimumHeight(ui.dp(60));
+
+        // 顶栏这只喜鹊和核心网页左上角是同一份矢量，会扇翅/摆尾/点头：
+        // 启动就播一遍开场动画，网关没起来时翅膀一直扇（核心「加载时的喜鹊」）。
+        avatar = new MagpieBird(this, ui);
+        header.addView(avatar, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
+        // 进页面立刻动：网关没起来就一直扇（加载中），已经起来了就播一遍开场。
+        avatar.post(() -> {
+            if (gatewayReady) {
+                avatar.wag();
+            } else {
+                avatar.setFlapping(true);
+            }
+        });
+        // 长按喜鹊图标：自定义顶栏显示哪些胶囊
+        avatar.setClickable(true);
+        avatar.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                TopBarSheet.show(NativeHome.this, ui);
+                return true;
+            }
+        });
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        // 标题优先：WRAP 占位（不被压扁），但限制最大宽度防止极端情况溢出。
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = ui.dp(10);
+        tlp.rightMargin = ui.dp(6);
+        header.addView(titles, tlp);
+        // 弹性空隙：把右侧胶囊推到最右（标题不再吃 weight，靠它顶位）
+        header.addView(new View(this), new LinearLayout.LayoutParams(0,
+                ui.dp(1), 1f));
+
+        TextView title = ui.textFixed("Magpie", 18, M3.ON_SURFACE, true);
+        // 大字体/窄屏时宁可省略号，也不逐字换行
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        try {
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            title.setMaxWidth(Math.round(sw * 0.42f));
+        } catch (Throwable ignored) {
+        }
+        titles.addView(title);
+
+        LinearLayout stateRow = ui.row();
+        stateRow.setLayoutParams(ui.matchWrap(2));
+        stateDot = new View(this);
+        stateDot.setBackgroundResource(R.drawable.dot_off);
+        stateRow.addView(stateDot, new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8)));
+        stateText = ui.textFixed(getString(R.string.header_starting), 12,
+                M3.ON_SURFACE_VARIANT, false);
+        stateText.setSingleLine(true);
+        LinearLayout.LayoutParams slp = ui.wrap();
+        slp.leftMargin = ui.dp(6);
+        stateRow.addView(stateText, slp);
+        titles.addView(stateRow);
+
+        gwPill = ui.textFixed("", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        ui.pastelPill(gwPill, R.drawable.ic_gauge, Pastel.SKY);
+        gwPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        gwPill.setGravity(Gravity.CENTER);
+        gwPill.setSingleLine(true);
+        gwPill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        gwPill.setMaxWidth(ui.dp(150));
+        try {
+            gwPill.setAutoSizeTextTypeUniformWithConfiguration(
+                    Math.round(Ui.spPxFixedOf(this, 9f)),
+                    Math.round(Ui.spPxFixedOf(this, 11.5f)), 1,
+                    android.util.TypedValue.COMPLEX_UNIT_PX);
+        } catch (Throwable ignored) {
+        }
+        gwPill.setVisibility(android.view.View.VISIBLE);
+        gwPill.setOnClickListener(v -> showGatewayDialog());
+        gwPill.setOnLongClickListener(v -> {
+            openWebUi();
+            return true;
+        });
+        LinearLayout.LayoutParams glp = ui.wrap();
+        glp.rightMargin = ui.dp(4);
+        // 胶囊是否显示 = 「网关地址」或「精简网关」任一开着。
+        // 这两个位控制的是**同一个胶囊**：ADDR 决定文案用完整地址，COMPACT 决定
+        // 文案用「网关」两个字。只判 ADDR 的话，用户切成精简后整个胶囊会消失
+        // （用户实测「网关两个字都不显示了」）。
+        if (Prefs.topbarOn(this, Prefs.TOP_ADDR)
+                || Prefs.topbarOn(this, Prefs.TOP_COMPACT)) {
+            header.addView(gwPill, glp);
+        }
+
+        // 中间的「插件」胶囊：和「局域网」同一套样式，点一下直接开网页的
+        // 插件页（插件安装、登录、开关都在那里，原生做不完）。
+        // 与「网关」胶囊同款：SURFACE 底 + OUTLINE_VARIANT 描边，三个按钮颜色一致
+        pluginPill = ui.textFixed("插件", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        ui.pastelPill(pluginPill, R.drawable.ic_plug, Pastel.VIOLET);
+        pluginPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        pluginPill.setGravity(Gravity.CENTER);
+        pluginPill.setOnClickListener(v -> openWebView("plugins"));
+        LinearLayout.LayoutParams plp = ui.wrap();
+        plp.rightMargin = ui.dp(4);
+        if (Prefs.topbarOn(this, Prefs.TOP_PLUGIN)) {
+            header.addView(pluginPill, plp);
+        }
+
+        lanPill = ui.textFixed("", 11.5f, M3.ON_SURFACE_VARIANT, false);
+        ui.pastelPill(lanPill, R.drawable.ic_radio, Pastel.MINT);
+        lanPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+        lanPill.setGravity(Gravity.CENTER);
+        lanPill.setOnClickListener(v -> showLanDialog());
+        LinearLayout.LayoutParams llp = ui.wrap();
+        llp.rightMargin = ui.dp(2);
+        if (Prefs.topbarOn(this, Prefs.TOP_LAN)) {
+            header.addView(lanPill, llp);
+        }
+
+        // 「后台」胶囊（默认隐藏，用户可在长按图标里打开）
+        // 文案只用两个字：顶栏四个胶囊并排，四个字会把「局域网」挤出去。
+        // 配色和另外三个一致（pastelPill + 色相），不用旧的灰底灰字。
+        if (Prefs.topbarOn(this, Prefs.TOP_CONSOLE)) {
+            TextView consolePill = ui.textFixed("后台", 11.5f,
+                    M3.ON_SURFACE_VARIANT, false);
+            ui.pastelPill(consolePill, R.drawable.ic_monitor_cog, Pastel.SAND);
+            consolePill.setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
+            consolePill.setGravity(Gravity.CENTER);
+            consolePill.setOnClickListener(v -> openWebUi());
+            LinearLayout.LayoutParams clp = ui.wrap();
+            clp.rightMargin = ui.dp(2);
+            header.addView(consolePill, clp);
+        }
+
+        TextView menu = ui.textFixed("\u22EE", 20, M3.ON_SURFACE_VARIANT, true);
+        menuBtn = menu;
+        menu.setGravity(Gravity.CENTER);
+        menu.setBackgroundResource(selectableItemBackground());
+        menu.setOnClickListener(v -> showMenu());
+        header.addView(menu, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+        excludeFromGestures(menu);
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrap.addView(header);
+        return wrap;
+    }
+
+    private int selectableItemBackground() {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true);
+        return tv.resourceId;
+    }
+
+    /**
+     * 悬浮胶囊底栏。
+     *
+     * <p>观感照酷安那条：整条是一颗横贯屏幕的胶囊，四周留空隙、透出下面的
+     * 内容；四个 tab 平分宽度，选中的那颗带一块更亮的胶囊底。
+     * 胶囊本身是一层半透明的亮色玻璃（{@link M3#SURFACE_BRIGHT} + alpha）。
+     */
+    private View buildTabBar() {
+        tabBar = new TabBarSwipeView(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setGravity(Gravity.CENTER);
+
+        // ===== 液态玻璃（Liquid Glass）底栏 =====
+        //
+        // Android 没有「view 的背景模糊」API（RenderEffect 会把自身内容一起糊掉，
+        // 图标就成马赛克），WindowManager 的 blurBehind 只对整窗口生效。所以用
+        // 多层叠加模拟玻璃质感，四层：
+        //   ① 基础层：SURFACE_BRIGHT 高透明（约 82%），内容能从底下透出来
+        //   ② 渐变层：上亮下暗的垂直渐变，模拟玻璃的厚度与光折射
+        //   ③ 高光描边：顶部亮线 + 1dp 半透明外描边，玻璃边缘的折光
+        //   ④ 悬浮阴影：elevation，从内容上浮起
+        //
+        // 为什么用 SURFACE_BRIGHT：它随明暗主题自动切换（浅色近纯白/深色近黑），
+        // alpha 控制通透度，两套主题都成立，不用另写深色分支。
+        int bright = ui.col(M3.SURFACE_BRIGHT);
+        int rgb = bright & 0x00FFFFFF;
+
+        // ① 基础层：82% 不透明，页面内容从底下隐约透出
+        GradientDrawable base = ui.round(rgb | 0xD2000000, 999);
+        // ③ 外描边：极淡的亮边，玻璃边缘
+        base.setStroke(Math.max(1, ui.dp(1)), rgb | 0x70000000);
+
+        // ② 渐变层：顶部更亮（受光面）、底部略暗（背光面），做出玻璃厚度
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{rgb | 0x38000000, rgb | 0x08000000, 0x00000000});
+        sheen.setCornerRadius(ui.dp(999));
+
+        android.graphics.drawable.LayerDrawable layers =
+                new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{base, sheen});
+        // 内边距调整让高光贴在边缘（inset 0 表示不缩）
+        layers.setLayerInset(0, 0, 0, 0, 0);
+        layers.setLayerInset(1, 1, 1, 1, 1);
+
+        tabBar.setBackground(layers);
+        // ④ 悬浮阴影
+        tabBar.setElevation(ui.dp(12));
+        tabBar.setClipToOutline(false);
+        tabBar.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(android.view.View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), v.getHeight() / 2f);
+            }
+        });
+
+        int padH = ui.dp(8), padV = ui.dp(8);
+        tabBar.setPadding(padH, padV, padH, padV);
+
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabBar.setLayoutParams(blp);
+
+        String[] names = {"概览", "用量", "账号", "脱敏", "路由"};
+        // Lucide 矢量图标（替换原来的 ◉ ≡ ◑ ◇ ⇄ 字符符号）
+        int[] glyphs = {R.drawable.ic_layout_dashboard, R.drawable.ic_chart_column,
+                R.drawable.ic_circle_user_round, R.drawable.ic_shield_check,
+                R.drawable.ic_route};
+        tabViews.clear();
+        tabGlyphs.clear();
+        for (int i = 0; i < names.length; i++) {
+            final int index = i;
+
+            LinearLayout item = ui.column();
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, ui.dp(5), 0, ui.dp(5));
+
+            android.widget.ImageView glyph = ui.icon(glyphs[i], M3.ON_SURFACE_VARIANT, 22);
+            item.addView(glyph);
+
+            TextView t = ui.textFixed(names[i], 11.5f, M3.ON_SURFACE_VARIANT, true);
+            t.setGravity(Gravity.CENTER);
+            t.setIncludeFontPadding(false);
+            LinearLayout.LayoutParams tlp = ui.wrap();
+            tlp.topMargin = ui.dp(3);
+            item.addView(t, tlp);
+
+            Motion.press(item);
+            item.setOnClickListener(v -> {
+                // 已在这个 tab 上时再点：收起展开的卡片并回到顶部初始位置
+                if (index == tab) {
+                    currentPage().collapseAndScrollTop();
+                    return;
+                }
+                selectTab(index, true, index > tab ? 1 : -1);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(ui.dp(2), 0, ui.dp(2), 0);
+            tabBar.addView(item, lp);
+            tabViews.add(t);
+            tabGlyphs.add(glyph);
+            tabItems.add(item);
+        }
+        return tabBar;
+    }
+
+    /**
+     * 底栏上滑开菜单：五个 tab 按钮那一行往上滑，菜单抽屉跟手升起来。
+     *
+     * <p>只拦截「往上 + 纵向为主 + 超过触摸阈值」的拖动：点按钮、横向滑、
+     * 小幅抖动一律不拦截，tab 点击原样走。拦截成功后子按钮收到 ACTION_CANCEL，
+     * 按压缩放回弹（Motion.press 的 UP/CANCEL 分支）。菜单升起来以后手势
+     * 归菜单自己的下滑关闭管。
+     */
+    private final class TabBarSwipeView extends LinearLayout {
+        private final int touchSlop;
+        private float downX;
+        private float downY;
+        /** 按下那一刻手指的屏幕 Y：上滑跟手从 0 像素开始锚定（v3，
+         *  原来按阈值越过那一点锚定，前面一截白丢了）。 */
+        private float downRawY;
+        private int activeId = -1;
+        private float dragStartY;
+        private boolean dragging;
+        private VelocityTracker vt;
+        private MenuSheet.SwipeUpSession session;
+
+        TabBarSwipeView(android.content.Context ctx) {
+            super(ctx);
+            touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    downRawY = e.getRawY();
+                    activeId = e.getPointerId(e.getActionIndex());
+                    dragging = false;
+                    if (vt != null) {
+                        vt.recycle();
+                    }
+                    vt = VelocityTracker.obtain();
+                    vt.addMovement(e);
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    if (!dragging) {
+                        int idx = e.findPointerIndex(activeId);
+                        if (idx < 0) {
+                            return false;
+                        }
+                        float dx = e.getX(idx) - downX;
+                        float dy = e.getY(idx) - downY;
+                        // 只认往上的清晰拖动：纵向为主、4px 就认（原来等系统
+                        // touchSlop，前面一截手指动了菜单不动）。
+                        if (dy < -SheetPanel.SwipeDrag.MIN_DRAG_PX
+                                && Math.abs(dy) > Math.abs(dx)) {
+                            if (MenuSheet.isMenuShowing()) {
+                                return false;
+                            }
+                            session = MenuSheet.beginSwipeUp(NativeHome.this, ui,
+                                    NativeHome.this::runMenuAction);
+                            if (session == null) {
+                                return false;
+                            }
+                            dragging = true;
+                            dragStartY = downRawY;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    activeId = -1;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (dragging && session != null) {
+                if (vt != null) {
+                    vt.addMovement(e);
+                }
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        float pulled = dragStartY - rawY(e);
+                        session.onDrag(Math.max(0f, pulled));
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP: {
+                        // 正在拖的那根手指抬起：按当前带起来的距离结算；
+                        // 别的手指抬起不管，继续拖。
+                        int id = e.getPointerId(e.getActionIndex());
+                        if (id != activeId) {
+                            return true;
+                        }
+                        dragging = false;
+                        MenuSheet.SwipeUpSession s = session;
+                        session = null;
+                        if (vt != null) {
+                            vt.recycle();
+                            vt = null;
+                        }
+                        s.onEnd(0);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        dragging = false;
+                        activeId = -1;
+                        float vy = 0;
+                        if (vt != null) {
+                            try {
+                                vt.computeCurrentVelocity(1000);
+                                vy = vt.getYVelocity();
+                            } catch (Exception ignored) {
+                            }
+                            vt.recycle();
+                            vt = null;
+                        }
+                        MenuSheet.SwipeUpSession s = session;
+                        session = null;
+                        s.onEnd(e.getActionMasked() == MotionEvent.ACTION_CANCEL ? 0 : vy);
+                        return true;
+                    }
+                    default:
+                        return true;
+                }
+            }
+            return super.onTouchEvent(e);
+        }
+
+        /** 正在拖的那根手指的屏幕 Y（minSdk 24，没有 getRawY(int)，同 SwipeDrag）。 */
+        private float rawY(MotionEvent e) {
+            if (activeId < 0) {
+                return e.getRawY();
+            }
+            int idx = e.findPointerIndex(activeId);
+            if (idx < 0) {
+                return e.getRawY();
+            }
+            return e.getRawY() - e.getY() + e.getY(idx);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // tab
+    // ------------------------------------------------------------------
+
+    NativePage currentPage() {
+        if (pages[tab] == null) {
+            pages[tab] = createPage(tab);
+        }
+        return pages[tab];
+    }
+
+    private NativePage createPage(int which) {
+        switch (which) {
+            case TAB_USAGE:
+                return new NativePageUsage(this);
+            case TAB_ACCOUNTS:
+                return new NativePageAccounts(this);
+            case TAB_MASKING:
+                return new NativePageMasking(this);
+            case TAB_ROUTES:
+                return new NativePageRoutes(this);
+            default:
+                return new NativePageOverview(this);
+        }
+    }
+
+    void selectTab(int which, boolean refresh) {
+        selectTab(which, refresh, 0);
+    }
+
+    /**
+     * 切页。
+     *
+     * @param slideDir 0 = 直接切（首次进入）；+1 = 新页从右边进、旧页往左出；
+     *                 -1 = 新页从左边进、旧页往右出。
+     */
+    void selectTab(int which, boolean refresh, int slideDir) {
+        tab = Math.max(0, Math.min(4, which));
+        // 设计稿：选中态用青色文字 + 青色图标，无胶囊背景，更克制
+        // 每个 tab 一个固定色相（概览蓝 / 用量金 / 账号紫 / 脱敏绿 / 路由青）：
+        // 选中＝饱和色 + 淡色胶囊底，未选中＝灰。靠色相形成肌肉记忆。
+        for (int i = 0; i < tabViews.size(); i++) {
+            boolean on = i == tab;
+            int hue = Pastel.tabHue(i);
+            TextView t = tabViews.get(i);
+            t.setTextColor(on ? Pastel.fg(this, hue) : ui.col(M3.ON_SURFACE_VARIANT));
+            if (i < tabGlyphs.size()) {
+                tabGlyphs.get(i).setColorFilter(on
+                        ? Pastel.fg(this, hue) : ui.col(M3.ON_SURFACE_VARIANT));
+                tabGlyphs.get(i).setAlpha(on ? 1f : 0.72f);
+            }
+            if (i < tabItems.size()) {
+                // 选中：该 tab 色相的 18% 淡底胶囊；未选中：透明
+                tabItems.get(i).setBackground(on
+                        ? ui.round(Pastel.fill(this, hue, 0x4A), 999) : null);
+            }
+        }
+        // 选中态轻弹一下（scale 1 -> 1.08 -> 1，250ms 回弹），颜色和胶囊底不动。
+        if (tab >= 0 && tab < tabItems.size() && tabItems.get(tab) != null) {
+            View sel = tabItems.get(tab);
+            sel.animate().cancel();
+            sel.setScaleX(1f);
+            sel.setScaleY(1f);
+            sel.animate().scaleX(1.08f).scaleY(1.08f)
+                    .setDuration(120).setInterpolator(Motion.fastOutSlowIn())
+                    .withEndAction(() -> sel.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(Motion.DUR_SPRING)
+                            .setInterpolator(Motion.spring()).start())
+                    .start();
+        }
+        // 上一个页如果挂着常驻轮询，先收掉，别在后台空转；
+        // 当前这页在下面 currentPage() 之后**统一 attach 一次**即可，这里不要再
+        // 给当前页 onAttach（否则会调两次，非幂等页面会重复注册/重复轮询）。
+        for (int i = 0; i < pages.length; i++) {
+            if (pages[i] == null) {
+                continue;
+            }
+            if (i != tab) {
+                pages[i].onDetach();
+            }
+        }
+
+        NativePage p = currentPage();
+        // 切到「概览/账号」这类额度页 = 用户明确在看，一定让内核重读账号
+        // （asked=1）。取消原来的 45 秒节流：那个节流本意是省电，但后台本来
+        // 就不刷（onPause 停了定时器、ticker 走 refresh(false) 不带 asked），
+        // 前台切页是用户动作，不该被它挡住导致删掉的账号还显示。
+        if (gatewayReady && refresh
+                && (p instanceof NativePageOverview || p instanceof NativePageAccounts)) {
+            p.askQuotaNext = true;
+        }
+        p.onAttach();
+        bindTabBarAutoHide(p);
+        // 顶部共享条：
+        //  - 目标页也有（概览↔用量）：原地换值，视觉上不动
+        //  - 目标页没有（切去账号/脱敏/路由）：跟着页面一起滑出去，滑完再藏
+        //  - 从没有的页切回：直接重建并露出
+        boolean targetHasFilter = tabHasFilter(tab);
+        if (targetHasFilter) {
+            boolean wasHidden = filterHost == null
+                    || filterHost.getVisibility() != View.VISIBLE;
+            if (filterHost != null) {
+                filterHost.animate().cancel();
+            }
+            syncSharedFilter(p);   // 重建并显示
+            if (filterHost != null && slideDir != 0 && wasHidden) {
+                // 从没有筛选条的页滑回来：这两行跟着页面从同侧滑入，
+                // 同时把高度从 0 长回来，布局就不会「从上往下掉」。
+                filterHost.setTranslationX(slideDir * pageWidth());
+                filterHost.animate().translationX(0f)
+                        .setDuration(240)
+                        .setInterpolator(Motion.fastOutSlowIn())
+                        .start();
+                animateFilterHeight(true, null);
+            } else if (filterHost != null) {
+                filterHost.setTranslationX(0f);
+            }
+        } else if (slideDir != 0 && filterHost != null
+                && filterHost.getVisibility() == View.VISIBLE) {
+            final ViewGroup host = filterHost;
+            filterHost.animate().translationX(-slideDir * pageWidth())
+                    .setDuration(240)
+                    .setInterpolator(Motion.fastOutSlowIn())
+                    .withEndAction(() -> host.setTranslationX(0f))
+                    .start();
+            // 横向滑走的同时把高度收到 0，页面内容是连续上移而不是「顶」上来
+            animateFilterHeight(false, () -> host.removeAllViews());
+            p.setFilterRebuild(null);
+        } else {
+            syncSharedFilter(p);
+        }
+        showPageWithSlide(p.view(), slideDir);
+        // 不再重置滚动位置：每页记住自己上次停在哪，切回来还是那个位置。
+        // （之前这里会把 ScrollView 拉回顶部，切回来的那一帧内容整体上移，
+        //   看起来正是「卡片从下往上顶出来」；切走时同理往下掉。）
+        if (gatewayReady) {
+            if (refresh) {
+                if (slideDir != 0) {
+                    // 拉数据会重建页面内容，重建瞬间内容高度塌一下，ScrollView
+                    // 被顶回顶部 —— 和横向滑动同时发生就成了「边滑边从下往上顶」。
+                    // 有滑动时把这次刷新放到动画之后再跑。
+                    pageHost.postDelayed(() -> p.refreshVisible(), 260);
+                } else {
+                    // 前台切页当作用户在看：直接拉最新，不排队等 TTL
+                    p.refreshVisible();
+                }
+            }
+        } else {
+            // 只有真正在准备运行环境（装/升 Bun、解压内核）才立即显示进度页；
+            // 普通启动先按常规加载占位，4 秒内没就绪再切到「网关正在启动」。
+            if (GatewayService.isPreparingRuntime()) {
+                p.showWaiting();
+            } else {
+                p.showLoading();
+                final NativePage cur = p;
+                uiHandler.postDelayed(() -> {
+                    if (!gatewayReady && !isFinishing() && !isDestroyed()
+                            && currentPage() == cur) {
+                        cur.showWaiting();
+                    }
+                }, 4000);
+            }
+            if (!polling) {
+                pollGateway();
+            }
+        }
+    }
+
+    /**
+     * 把顶部共享筛选条刷成这一页自己的值。
+     *
+     * <p>概览和用量共用同一条（位置的、不随页面滑动的），但两页各自记着自己的
+     * 周期 / 供应商 / 模型；切页后这里重建一次，显示新页的选中值。
+     * 其他页（账号 / 脱敏 / 路由）没有这条，直接隐藏。
+     */
+    /**
+     * 顶部筛选条的高度动画。
+     *
+     * <p>为什么需要：它上面的「消失」如果用 setVisibility(GONE) 直接做，
+     * 布局会在一帧内把整个页面往上顶（账号页的卡片看起来像「从下往上顶出来」），
+     * 反过来又像「从上往下掉」。把高度在同样的时长里平滑收到 0 / 放到实际
+     * 高度，布局就是连续变化的，和横向滑动同步。
+     *
+     * @param show    true = 出现（从 0 长到实际高度）；false = 消失（收到 0）
+     * @param endRtn  动画结束后的收尾
+     */
+    private void animateFilterHeight(boolean show, Runnable endRtn) {
+        if (filterHost == null) {
+            return;
+        }
+        final ViewGroup.LayoutParams lp = filterHost.getLayoutParams();
+        int target;
+        if (show) {
+            // 先量出真实高度：临时设成 wrap，量完再压成 0
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            filterHost.setLayoutParams(lp);
+            filterHost.setVisibility(View.VISIBLE);
+            filterHost.measure(android.view.View.MeasureSpec.makeMeasureSpec(
+                            pageWidth(), android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(
+                            0, android.view.View.MeasureSpec.UNSPECIFIED));
+            target = filterHost.getMeasuredHeight();
+            lp.height = 0;
+            filterHost.setLayoutParams(lp);
+        } else {
+            target = 0;
+        }
+        final int from = Math.max(0, filterHost.getHeight());
+        final int to = target;
+        if (from == to) {
+            lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+            filterHost.setLayoutParams(lp);
+            if (!show) {
+                filterHost.setVisibility(View.GONE);
+            }
+            if (endRtn != null) {
+                endRtn.run();
+            }
+            return;
+        }
+        android.animation.ValueAnimator a =
+                android.animation.ValueAnimator.ofInt(from, to);
+        a.setDuration(240);
+        a.setInterpolator(Motion.fastOutSlowIn());
+        a.addUpdateListener(an -> {
+            lp.height = (Integer) an.getAnimatedValue();
+            filterHost.setLayoutParams(lp);
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator an) {
+                lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+                filterHost.setLayoutParams(lp);
+                if (!show) {
+                    filterHost.setVisibility(View.GONE);
+                }
+                if (endRtn != null) {
+                    endRtn.run();
+                }
+            }
+        });
+        a.start();
+    }
+
+    /** 当前滑动容器的宽度（含兜底）。 */
+    private int pageWidth() {
+        int w = pageHost.getWidth();
+        return w > 0 ? w : getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private void syncSharedFilter(NativePage page) {
+        if (filterHost == null || page == null) {
+            return;
+        }
+        if (!page.usesSharedFilter()) {
+            filterHost.removeAllViews();
+            filterHost.setVisibility(View.GONE);
+            page.setFilterRebuild(null);
+            return;
+        }
+        filterHost.removeAllViews();
+        filterHost.setVisibility(View.VISIBLE);
+        // 页面加载后下拉选项会变，让它回来重建这条
+        page.setFilterRebuild(() -> syncSharedFilter(page));
+        filterHost.addView(UsageFilterView.periodBar(this, ui, page.filterPeriod(),
+                v -> page.onFilterPeriod(v)));
+        filterHost.addView(UsageFilterView.dropdownRow(this, ui,
+                "全部供应商", page.filterProviderFilter(), page.filterProviderOptions(),
+                v -> page.onFilterProvider(v),
+                "全部模型", page.filterModelFilter(), page.filterModelOptions(),
+                v -> page.onFilterModel(v)));
+    }
+
+    /**
+     * 把一个页面挂进 pageHost，并按方向做「旧页滑出、新页滑入」的过渡。
+     *
+     * <p>同一时刻 pageHost 里会有两页（旧页正在滑出、新页正在滑入），
+     * 过渡结束把旧页移除、位移归零。快速连切时先把上一轮的残留清掉，
+     * 避免叠出第三页。
+     */
+    private void showPageWithSlide(View page, int slideDir) {
+        int w = pageHost.getWidth();
+        if (w <= 0) {
+            w = getResources().getDisplayMetrics().widthPixels;
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+
+        View old = null;
+        for (int i = pageHost.getChildCount() - 1; i >= 0; i--) {
+            View c = pageHost.getChildAt(i);
+            c.animate().cancel();
+            if (c == page) {
+                continue;
+            }
+            if (old == null) {
+                old = c;
+            } else {
+                pageHost.removeView(c);
+                c.setTranslationX(0f);
+            }
+        }
+
+        if (page.getParent() == pageHost) {
+            page.animate().cancel();
+            page.setTranslationX(0f);
+            if (old != null) {
+                pageHost.removeView(old);
+                old.setTranslationX(0f);
+            }
+            return;
+        }
+
+        if (slideDir == 0 || old == null || w <= 0) {
+            if (old != null) {
+                pageHost.removeView(old);
+                old.setTranslationX(0f);
+            }
+            page.setTranslationX(0f);
+            pageHost.addView(page, lp);
+            return;
+        }
+
+        int dur = 240;
+        page.setTranslationX(slideDir * w);
+        pageHost.addView(page, lp);
+        final View leaving = old;
+        leaving.animate().translationX(-slideDir * w).setDuration(dur)
+                .setInterpolator(Motion.fastOutSlowIn()).start();
+        page.animate().translationX(0f).setDuration(dur)
+                .setInterpolator(Motion.fastOutSlowIn())
+                .withEndAction(() -> {
+                    if (leaving.getParent() == pageHost) {
+                        pageHost.removeView(leaving);
+                    }
+                    leaving.setTranslationX(0f);
+                })
+                .start();
+    }
+
+    // ------------------------------------------------------------------
+    // 网关
+    // ------------------------------------------------------------------
+
+    private void startGateway() {
+        try {
+            Intent i = new Intent(this, GatewayService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "网关服务起不来", e);
+        }
+    }
+
+    /** 主动停掉网关探测循环：递增代际让在飞循环退出，并复位 polling。 */
+    private void stopPolling() {
+        pollGen++;
+        polling = false;
+    }
+
+    private void pollGateway() {
+        if (polling) {
+            return;
+        }
+        polling = true;
+        final int myGen = ++pollGen;
+        bg(() -> {
+            String host = Prefs.browserHost(this);
+            int port = GatewayService.webPort(this);
+            for (int i = 0; i < 200; i++) {
+                // 被 pause/destroy 取消、代际被新一次取代、或线程被中断 → 立即退出，
+                // 不再在后台空转（原先没这些检查，退后台仍每 ~50s 唤醒探测）。
+                if (myGen != pollGen || isDestroyed() || isFinishing()
+                        || Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                if (GatewayService.portOpen(host, port)) {
+                    post(() -> {
+                        if (myGen != pollGen) {
+                            return;   // 已失效：旧代回调不要改状态
+                        }
+                        polling = false;
+                        pollFailCount = 0;
+                        pollRetryAt = 0;
+                        gatewayReady = true;
+                        refreshHeader();
+                        // 网关就绪后把壳里的局域网开关推给 magpie（幂等）
+                        LanSync.pushIfNeeded(this);
+                        currentPage().refresh(false); // 网关就绪走 TTL（30s 内不重复拉）
+                    });
+                    return;
+                }
+                GatewayService.sleep(250);
+            }
+            post(() -> {
+                if (myGen != pollGen) {
+                    return;
+                }
+                polling = false;
+                gatewayReady = false;
+                // 失败退避：连续失败越多，下次允许重扫越晚，上限 60s。仅前台续扫。
+                pollFailCount++;
+                long backoff = Math.min(60_000L, 3_000L * pollFailCount);
+                pollRetryAt = System.currentTimeMillis() + backoff;
+                refreshHeader();
+                // 一直没等到端口：页面上给「启动中」而不是「读不到」，
+                // 因为这时候接口本来就还没起来，不是读失败。
+                currentPage().showWaiting();
+            });
+        });
+    }
+
+    /**
+     * 顶栏状态点、地址胶囊、局域网胶囊。
+     *
+     * <p>每 2 秒调一次，所以**值没变就别碰 View**：{@code setText} 会触发布局
+     * 测量和重绘，两年下来是白白几百次无用的 measure/layout。
+     *
+     * @param force 忽略缓存强制刷一遍（onResume、改设置后要用）
+     */
+    void refreshHeader() {
+        refreshHeader(false);
+    }
+
+    /**
+     * 整块重建顶栏。
+     *
+     * <p>{@link #refreshHeader()} 只更新已有胶囊的文字，**不能增删胶囊**——
+     * 「自定义顶栏」里勾选/取消的项，add/remove 只在 {@code buildHeader()} 里
+     * 执行一次。所以切换显示项后必须走这个方法重建，而不是只刷文字。
+     * 面板保持打开，用户点完就能看到顶栏实时变化。
+     */
+    /**
+     * 原地换肤：主题 / 字号改了之后，不 recreate Activity，直接把整页按新
+     * 令牌重建一遍（顶栏、共享筛选条、页面、底栏、渐隐罩全部重建）。
+     * 抽屉和菜单位于各自的 Dialog 窗口，setContentView 不会影响它们；
+     * 抽屉自己由 SheetPanel.rebuild() 重建，菜单在抽屉关掉时重建。
+     */
+    void applyThemeLive() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        for (NativePage p : pages) {
+            if (p != null) {
+                try {
+                    p.onDetach();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        pages = new NativePage[5];
+        ui.refresh();
+        ThemeSwitch.paintWindow(this);
+        navHeight = barHeight("navigation_bar_height");
+        sNavHeight = navHeight;
+        buildShell();
+        setupImmersive();
+        tabBarHidden = false;
+        hideAccum = 0;
+        selectTab(tab, true);
+    }
+
+    void rebuildHeader() {
+        if (headerSlot == null) {
+            return;
+        }
+        headerSlot.removeAllViews();
+        headerSlot.addView(buildHeader(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View conflictBanner = buildConflictBanner();
+        if (conflictBanner != null) {
+            headerSlot.addView(conflictBanner);
+        }
+        // 清掉缓存，让 refreshHeader 认为所有值都变了，强制刷一遍
+        headerGw = null;
+        headerLan = null;
+        headerState = -1;
+        refreshHeader(true);
+    }
+
+    /** 上次已反映到 header 的端口冲突值（0=无）：变了才重建 header 横幅。 */
+    private int shownConflictPort = -1;
+
+    private int headerState = -1;
+    private String headerGw, headerLan;
+
+    /**
+     * 端口冲突横幅（header 下方常驻，可关）：端口被别的程序占用时提示，点「知道了」按端口记忆。
+     * 无冲突 / 该端口已被「知道了」→ 返回 null。
+     */
+    private View buildConflictBanner() {
+        int port = GatewayService.portConflict;
+        if (port == 0 || port == Prefs.portConflictDismissedPort(this)) {
+            return null;
+        }
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ui.round(ui.col(M3.ERROR_CONTAINER), ui.dp(12)));
+        int pad = ui.dp(12);
+        card.setPadding(pad, ui.dp(9), pad, ui.dp(9));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(6));
+        card.setLayoutParams(clp);
+
+        String owner = GatewayService.portConflictOwner;
+        String titleText;
+        String bodyText;
+        if (owner == null || owner.isEmpty()) {
+            // 我们自己的残留（一般已被自动清理；到这里说明清理失败）或未知
+            titleText = "⚠ 端口 " + port + " 被占用";
+            bodyText = "上次运行的 magpie 进程还没退出。请点「重启网关」或重启手机。";
+        } else {
+            titleText = "⚠ 端口 " + port + " 被「" + owner + "」占用";
+            bodyText = "请先关闭「" + owner + "」，或在设置里换一个端口。";
+        }
+        TextView title = ui.text(titleText, 13, M3.ON_ERROR_CONTAINER, true);
+        card.addView(title);
+        TextView body = ui.text(bodyText, 11.5f, M3.ON_ERROR_CONTAINER, false);
+        body.setLineSpacing(ui.dp(2), 1f);
+        body.setLayoutParams(ui.matchWrap(4));
+        card.addView(body);
+
+        TextView ok = ui.pill("知道了", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE);
+        ok.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
+        ok.setOnClickListener(v -> {
+            Prefs.setPortConflictDismissedPort(NativeHome.this, port);
+            rebuildHeader();
+        });
+        LinearLayout.LayoutParams olp = ui.wrap();
+        olp.topMargin = ui.dp(6);
+        olp.gravity = Gravity.END;
+        card.addView(ok, olp);
+        return card;
+    }
+    /** 顶栏槽位：切换「自定义顶栏」后整块重建，让胶囊实时增删。 */
+    private LinearLayout headerSlot;
+
+    private void refreshHeader(boolean force) {
+        boolean alive = GatewayService.isAlive() || gatewayReady;
+        int state = gatewayReady ? 2 : alive ? 1 : 0;
+
+        if (force || state != headerState) {
+            headerState = state;
+            stateDot.setBackgroundResource(gatewayReady
+                    ? R.drawable.dot_ok : R.drawable.dot_off);
+            stateText.setText(state == 2 ? R.string.header_running
+                    : state == 1 ? R.string.header_starting
+                    : R.string.header_stopped);
+            // 网关还没起来：顶栏那只喜鹊一直扇翅（核心「加载时的喜鹊」的意思）；
+            // 一就绪就停，顺手扇一下，告诉人「好了」。
+            if (avatar != null) {
+                avatar.setFlapping(state < 2);
+                if (state == 2) {
+                    avatar.wag();
+                }
+            }
+        }
+        // 网关没起：只有前台、且过了失败退避时间才续扫，避免退后台还被每 2s 拉起来。
+        if (state == 0 && !polling && resumed
+                && System.currentTimeMillis() >= pollRetryAt) {
+            pollGateway();
+        }
+
+        String gw = Prefs.browserHost(this) + ":" + GatewayService.gatewayPort(this);
+        // 精简模式只显示「网关」两个字；否则显示完整地址（窄屏靠 autoSize 缩字号）
+        String gwShow = Prefs.topbarOn(this, Prefs.TOP_COMPACT) ? "网关" : gw;
+        if (force || !gwShow.equals(headerGw)) {
+            headerGw = gwShow;
+            gwPill.setText(gwShow);
+        }
+        String lan = Prefs.lan(this) ? "局域网" : "本机";
+        if (force || !lan.equals(headerLan)) {
+            headerLan = lan;
+            lanPill.setText(lan);
+        }
+
+        // syncNotification 内部已按状态翻转去重（lastNotifAlive），
+        // ticker 每 2 秒调它不会重发通知。
+        if (alive && gatewayReady) {
+            GatewayService.syncNotification(this, true);
+        }
+
+        // 端口冲突：ticker 每 2s 调一次，冲突值变了就重建 banner + 首次 Toast（只提示不改端口）
+        int pc = GatewayService.portConflict;
+        if (pc != shownConflictPort) {
+            shownConflictPort = pc;
+            if (headerSlot != null) {
+                rebuildHeader();
+            }
+        }
+        if (pc != 0 && !Prefs.portConflictToastShown(this)) {
+            Prefs.setPortConflictToastShown(this, true);
+            toast("端口 " + pc + " 被其他程序占用，magpie 可能连不上");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 菜单
+    // ------------------------------------------------------------------
+
+    /**
+     * 顶栏 ⋮：外壳能做的事全在这儿。
+     *
+     * <p>不用 AlertDialog 的纯文字列表（那样就是一排字，没有边界），改成
+     * 自己搭的底部面板：每个动作都是一张带圆角底、描边、涟漪的卡片，
+     * 左边一个图标底块，右边标题 + 一行说明。分组标题是浅色小字。
+     */
+    private void showMenu() {
+        MenuSheet.show(this, ui, this::runMenuAction);
+    }
+
+    /**
+     * 卡片底：浅色主题用「比页面更亮」的近白底、不描边，靠明度差分层；
+     * 深色主题反过来——页面已经很暗，卡片再亮就没有层次，所以保留一圈极淡描边。
+     */
+    /** 菜单动作表：和 {@link #showMenu()} 里的 titles 一一对应。 */
+    /** 打开网页界面并落到「供应商」页（账号页的「添加供应商」按钮用）。 */
+    void openProvidersPage() {
+        openWebView("providers");
+    }
+
+    /** 打开壳内 WebView 网页登录（E2Sci / ChatExcel）。 */
+    void openWebLogin(String url) {
+        String provider = url != null && url.contains("chatexcel") ? "chatexcel" : "e2sci";
+        startActivity(new Intent(this, WebLoginActivity.class)
+                .putExtra(WebLoginActivity.EXTRA_URL, url)
+                .putExtra(WebLoginActivity.EXTRA_PROVIDER, provider));
+    }
+
+    void chromeLoginMarvis() {
+        PluginTools.promptMarvisCallback(this, ui, this::styleDialog);
+    }
+
+    void chromeLoginE2Sci() {
+        openWebLogin(WebLoginActivity.URL_E2SCI);
+    }
+
+    void chromeLoginChatExcel() {
+        openWebLogin(WebLoginActivity.URL_CHATEXCEL);
+    }
+
+    /**
+     * 菜单动作分发。
+     *
+     * <p>返回值 = 这次动作是不是打开了一个页面：true 菜单留着不关，那页回来时
+     * 用户直接回到菜单（抽屉页盖在菜单上面，关了就露出菜单；独立 Activity
+     * 回来时菜单还在 NativeHome 里等着）。只有两个即时动作返回 false，
+     * 菜单按老样子关掉：重启网关（1, 0）、复制登录链接（4, 0）。
+     * 开关行（1, 6）也是 true——它是菜单里的控件，拨完开关菜单不该自己关。
+     */
+    boolean runMenuAction(int group, int index, String title) {
+        boolean keepMenu = true;
+        switch (group) {
+            case 0: // 控制台：控制后台 / 界面主题 / 错误诊断 / AI 排查端口 / 布局字号
+                switch (index) {
+                    case 0:
+                        openWebUi();
+                        break;
+                    case 1:
+                        ThemeSheet.show(this, ui);
+                        break;
+                    case 2:
+                        confirmAndDiagnose();
+                        break;
+                    case 3:
+                        showDiagPort();
+                        break;
+                    case 4:
+                        LayoutScaleSheet.show(this, ui);
+                        break;
+                    default:
+                        showDiagPort();
+                        break;
+                }
+                break;
+            case 1: // 网关：重启 / 悬浮球 / 保活实验室 / 日志 / Antigravity CLI / 固定K / 隐藏 / 顶栏
+                switch (index) {
+                    case 0:
+                        // 即时动作：重启完没有页面可回，菜单关掉。
+                        keepMenu = false;
+                        GatewayService.restart(this);
+                        gatewayReady = false;
+                        toast("正在重启网关…");
+                        pollGateway();
+                        break;
+                    case 1:
+                        FloatingBallSheet.show(this, ui);
+                        break;
+                    case 2:
+                        PowerLab.show(this, ui);
+                        break;
+                    case 3:
+                        showLog();
+                        break;
+                    case 4:
+                        installAntigravityCli();
+                        break;
+                    case 5:
+                        pinWebKey();
+                        break;
+                    case 6:
+                        toggleHideRecents();
+                        break;
+                    case 7:
+                        TopBarSheet.show(this, ui);
+                        break;
+                    default:
+                        PowerLab.show(this, ui);
+                        break;
+                }
+                break;
+            case 2: // 插件：导入 / Chrome 登录子面板 / 文件管理器 / 存储分析 / 导入备份
+                switch (index) {
+                    case 0:
+                        PluginTools.pickFolder(this);
+                        break;
+                    case 4:
+                        BackupImport.start(this, ui);
+                        break;
+                    case 5:
+                        BackupImport.startExport(this, ui);
+                        break;
+                    case 6:
+                        WbAccountExport.start(this);
+                        break;
+                    case 1:
+                        ChromeLoginSheet.show(this, ui);
+                        break;
+                    case 2:
+                        FileManager.open(this, ui, FileManager.root(this));
+                        break;
+                    case 3:
+                        CacheCleaner.show(this, ui);
+                        break;
+                    default:
+                        CacheCleaner.show(this, ui);
+                        break;
+                }
+                break;
+            case 3: // 更新：检查内核 / 检查App / 更新设置
+                switch (index) {
+                    case 0:
+                        startActivity(new Intent(this, UpdateActivity.class));
+                        break;
+                    case 1:
+                        ShellUpdateFlow.checkNow(this, this::styleDialog);
+                        break;
+                    default:
+                        startActivity(new Intent(this, UpdateSettingsActivity.class));
+                        break;
+                }
+                break;
+            default: // 其他：复制登录链接 / 浏览器 / 设置 / 关于
+                switch (index) {
+                    case 0:
+                        // 只复制 + toast，但按用户要求菜单不关。
+                        copyWebLoginLink();
+                        break;
+                    case 1:
+                        // 外部浏览器：菜单留着，切回 App 时直接回到菜单。
+                        openInBrowser();
+                        break;
+                    case 2:
+                        openSettings();
+                        break;
+                    case 3:
+                        showAbout();
+                        break;
+                    default:
+                        FeatureGuide.showManually(this);
+                        break;
+                }
+                break;
+        }
+        return keepMenu;
+    }
+
+    /** 菜单「安装 Antigravity CLI」：先确认（说明体积），再后台下载安装。 */
+    private void installAntigravityCli() {
+        Dlg.show(this, ui, "安装 Antigravity CLI",
+                "给 Antigravity 供应商装 CLI。将从官方源下载 android arm64 包：\n"
+                        + "下载约 65MB，约 200MB 磁盘占用。\n"
+                        + "装好后去供应商页点“重试”即可登录。\n\n现在开始？",
+                null, "开始安装", this::runAntigravityInstall,
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    private void runAntigravityInstall() {
+        final TextView msgView = ui.text("正在下载安装…（约 65MB，请保持前台）",
+                13, M3.ON_SURFACE_VARIANT, false);
+        final android.app.Dialog busy = Dlg.show(this, ui, "安装 Antigravity CLI", null,
+                body -> body.addView(msgView),
+                null, null, null, null);
+        busy.setCancelable(false);
+        AntigravityCli.install(this, new AntigravityCli.Progress() {
+            @Override
+            public void onProgress(int percent) {
+                if (percent >= 0 && busy.isShowing()) {
+                    msgView.setText("正在下载… " + percent + "%（约 65MB）");
+                }
+            }
+
+            @Override
+            public void onDone(String version, String path, long size) {
+                if (busy.isShowing()) {
+                    busy.dismiss();
+                }
+                toast("已安装 Antigravity CLI " + version + "，去供应商页点“重试”登录");
+            }
+
+            @Override
+            public void onError(String reason) {
+                if (busy.isShowing()) {
+                    busy.dismiss();
+                }
+                toast("安装失败：" + reason);
+            }
+        });
+    }
+
+    /**
+     * 复制带 key 的网页登录链接。
+     *
+     * <p>为什么要有这条：magpie 网页对没带 key 的请求会回一张「magpie web」
+     * 登录页，要你粘 MAGPIE_WEB_KEY。用户手上通常没有那串东西，就卡在登录页。
+     * 而壳自己就知道 key（{@link GatewayService#webUrl} 拼的就是它）。
+     *
+     * <p><b>只复制本机回环这一条</b>：用户是在自己手机上复制、粘到本机浏览器，
+     * 127.0.0.1 就够。绝不能把局域网地址用换行拼进去 —— 粘进地址栏后换行会
+     * 污染 ?k= 参数，magpie 就报「this link's key is not this magpie web's」。
+     */
+    private void copyWebLoginLink() {
+        String link = GatewayService.webUrl(this);
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("magpie", link));
+        }
+        toast(Prefs.lan(this)
+                ? "已复制本机登录链接，粘到浏览器即可"
+                : "已复制登录链接，粘到浏览器即可（带 key，不用再输）");
+    }
+
+    /** 复制「控制后台最后停留那页」的完整地址（含 k=）；没记录就提示先去逛一圈。 */
+    private void copyLastWebUrl() {
+        String url = Prefs.lastWebUrl(this);
+        if (url == null || url.isEmpty()) {
+            toast("还没有记录，先去控制后台逛一圈");
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
+        }
+        toast("已复制上次网页地址");
+    }
+
+    /** 菜单「固定网关当前访问密钥（K值）」：确认后锁定当前 k，重启网关生效。 */
+    private void pinWebKey() {
+        final String k = Prefs.webKey(this);
+        if (isWebKeyLockedSafe()) {
+            Dlg.show(this, ui, "固定访问密钥", "当前 K 值已固定为 " + k,
+                    null, "知道了", null, null, null);
+            return;
+        }
+        Dlg.show(this, ui, "固定访问密钥",
+                "将把当前 K 值固定为：\n" + k
+                        + "\n\n之后重启网关/App 都不会变（清除 App 数据才会重置）。确定？",
+                null, getString(android.R.string.ok), () -> {
+                    if (lockWebKeySafe()) {
+                        GatewayService.restart(this);
+                        toast("已固定，网关重启中…");
+                    } else {
+                        toast("固定失败：当前版本暂不支持");
+                    }
+                },
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    /** 反射调 Prefs.isWebKeyLocked(Context)（core 新增；未到位时按未锁定处理）。 */
+    private boolean isWebKeyLockedSafe() {
+        return Prefs.isWebKeyLocked(this);
+    }
+
+    /** 反射调 Prefs.lockWebKey(Context)（core 新增；成功返回 true）。 */
+    private boolean lockWebKeySafe() {
+        Prefs.lockWebKey(this);
+        return true;
+    }
+
+    /** 菜单「隐藏最近任务（防误删）」：AppTask.setExcludeFromRecents 立即生效，不重启不 finish。 */
+    private void toggleHideRecents() {
+        boolean newVal = !Prefs.hideFromRecents(this);
+        Prefs.setHideFromRecents(this, newVal);
+        applyHideFromRecents(this, newVal);
+        toast(newVal ? "已隐藏，最近任务里看不到 magpie 了" : "已恢复显示在最近任务");
+    }
+
+    /** 通过 Intent 标志把当前 task 从系统「最近任务」排除/恢复（Activity 无 setExcludeFromRecents，这是标准可用的做法）。
+     * 返回 true 表示至少改了一个 task；false 表示没改成（这会儿还没登记上 task，
+     * 或系统不让改）——Prefs 仍是准的，下次 onCreate / 回前台会按 Prefs 再补一次。 */
+    static boolean applyHideFromRecents(android.app.Activity act, boolean hide) {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) act.getSystemService(
+                    android.content.Context.ACTIVITY_SERVICE);
+            if (am == null) {
+                return false;
+            }
+            java.util.List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
+            if (tasks == null || tasks.isEmpty()) {
+                return false;
+            }
+            boolean done = false;
+            for (android.app.ActivityManager.AppTask t : tasks) {
+                t.setExcludeFromRecents(hide);   // 立即生效：true=移出最近任务，false=恢复
+                done = true;
+            }
+            return done;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 用系统浏览器打开 magpie 网页（带 key，直接登进去）。 */
+    private void openInBrowser() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(GatewayService.webUrl(this))));
+        } catch (Exception e) {
+            toast("打不开浏览器：" + e.getMessage());
+        }
+    }
+
+    /** 给 NativePage 系用的弹窗样式入口（同 {@link #styleDialog}）。 */
+    void styleDialogPublic(android.app.AlertDialog dlg) {
+        styleDialog(dlg);
+    }
+
+    private void styleDialog(AlertDialog dlg) {
+        Ui.styleAlertDialog(ui, dlg);
+    }
+
+    private void openWebUi() {
+        openWebView(null);
+    }
+
+    /**
+     * 打开网页界面，并停在指定的那一页。
+     *
+     * <p>magpie 的网页是单页应用，页面靠 URL 的 hash 切换（`#view=plugins`）。
+     * 传 {@code view} 就直接落到那一页，省得用户自己再点一遍。
+     *
+     * @param view 要落的页（"plugins" / "providers" / "usage" …），null 就是首页
+     */
+    private void openWebView(String view) {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            if (view != null && !view.isEmpty()) {
+                i.putExtra(MainActivity.EXTRA_VIEW, view);
+            }
+            startActivity(i);
+        } catch (Exception e) {
+            toast("打不开网页界面：" + e.getMessage());
+        }
+    }
+
+    private void openSettings() {
+        startActivity(new Intent(this, SettingsActivity.class));
+    }
+
+    private void copyGateway() {
+        String url = "http://" + Prefs.browserHost(this) + ":"
+                + GatewayService.gatewayPort(this) + "/v1";
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
+        }
+        toast("已复制 " + url);
+    }
+
+    /**
+     * 点顶栏地址胶囊弹出的网关信息卡：本机地址 + 密钥掩码，
+     * 三个按钮：复制密钥 / 关闭 / 复制网关。
+     */
+    private void showGatewayDialog() {
+        final String url = "http://" + Prefs.browserHost(this) + ":"
+                + GatewayService.gatewayPort(this) + "/v1";
+        // 读局域网密钥是磁盘 IO：放后台读，回到主线程再弹窗（别在主线程读文件卡顿）。
+        LanInfo.lanSecretAsync(this, secret -> buildGatewayDialog(url, secret));
+    }
+
+    private void buildGatewayDialog(String url, final String secret) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        // 没开共享 ≠ 没法用：本机 127.0.0.1 调用网关接受任何值，
+        // 上游 gateway.go: "listens on loopback and accepts anything"
+        final boolean hasSecret = secret != null && !secret.isEmpty();
+        Runnable copySecret = () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
+            }
+            toast("已复制完整密钥");
+        };
+        // 没开共享时给一个「复制本机调用示例」：地址 + Authorization 一起给，
+        // 用户粘到 AI 工具配置里就能用，不用自己拼
+        Runnable copyExample = () -> {
+            String example = "网关地址: " + url + "\n"
+                    + "Authorization: Bearer magpie  （Magpie 默认密钥：magpie）";
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", example));
+            }
+            toast("已复制地址和调用说明");
+        };
+        Dlg.show(this, ui, "网关信息",
+                hasSecret ? "局域网密钥已生成" : "本机调用无需密钥",
+                body -> {
+                    body.addView(Dlg.monoBox(this, ui, url, "复制", () -> copyGateway()));
+                    LinearLayout card = Dlg.infoCard(ui);
+                    card.setLayoutParams(ui.matchWrap(10));
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link, Pastel.SKY,
+                            "本机调用", "Authorization 填任意值，如 magpie"));
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_shield_check,
+                            Pastel.LAVENDER, "局域网密钥",
+                            hasSecret ? LanInfo.mask(secret) : "还没有 · 开共享后才会生成"));
+                    body.addView(card);
+                },
+                "复制网关地址", () -> copyGateway(),
+                hasSecret ? new String[]{"复制密钥", "关闭"}
+                        : new String[]{"复制本机调用", "关闭"},
+                hasSecret ? new Runnable[]{copySecret, null}
+                        : new Runnable[]{copyExample, null});
+    }
+
+    /** 给 NativePage 系用的 toast 入口。 */
+    void toastPublic(String s) {
+        toast(s);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void showLanDialog() {
+        // 网卡枚举 + 读密钥都是阻塞操作：都放后台，两块都回来后再回主线程拼弹窗。
+        LanInfo.lanSecretAsync(this, secret ->
+                LanInfo.localIpsAsync(ips -> buildLanDialog(ips, secret)));
+    }
+
+    private void buildLanDialog(List<String> ips, final String secret) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        final boolean hasSecret = secret != null && !secret.isEmpty();
+        Runnable copyFirst = () -> {
+            String url = "http://" + (ips == null || ips.isEmpty()
+                    ? "127.0.0.1" : ips.get(0)) + ":" + GatewayService.gatewayPort(this) + "/v1";
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
+            }
+            toast("已复制 " + url);
+        };
+        // 密钥能拿到时给一个「复制密钥」按钮（明文进剪贴板）
+        Runnable copySecret = () -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("magpie", secret));
+            }
+            toast("已复制完整密钥");
+        };
+        Dlg.show(this, ui, "局域网访问", null,
+                body -> {
+                    LinearLayout card = Dlg.infoCard(ui);
+                    if (ips == null || ips.isEmpty()) {
+                        card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link, Pastel.SKY,
+                                "网关地址", "没找到局域网地址"));
+                    } else {
+                        for (int i = 0; i < ips.size(); i++) {
+                            card.addView(Dlg.infoRow(this, ui, R.drawable.ic_link,
+                                    Pastel.SKY, "网关地址",
+                                    "http://" + ips.get(i) + ":"
+                                            + GatewayService.gatewayPort(this) + "/v1"));
+                            if (i + 1 < ips.size()) {
+                                Dlg.addDivider(card, ui);
+                            }
+                        }
+                    }
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_shield_check,
+                            Pastel.LAVENDER, "密钥",
+                            hasSecret ? LanInfo.mask(secret) : "还没有（共享没开或密钥已停用）"));
+                    body.addView(card);
+                    if (!Prefs.lan(this)) {
+                        TextView hint = ui.text(
+                                "局域网访问现在是关的，去设置里打开才能被别的设备连上。",
+                                12, M3.ON_SURFACE_VARIANT, false);
+                        hint.setLayoutParams(ui.matchWrap(10));
+                        body.addView(hint);
+                    }
+                },
+                "复制地址", copyFirst,
+                hasSecret ? new String[]{"复制密钥", "关闭"} : new String[]{"关闭"},
+                hasSecret ? new Runnable[]{copySecret, null} : new Runnable[]{null});
+    }
+
+    private void showLog() {
+        String log = GatewayService.lastLog(200);
+        if (log == null || log.trim().isEmpty()) {
+            log = "（还没有输出）";
+        }
+        ScrollView sc = new ScrollView(this);
+        TextView t = new TextView(this);
+        t.setText(log);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11.5f));
+        t.setTypeface(android.graphics.Typeface.MONOSPACE);
+        t.setTextColor(ui.col(M3.ON_SURFACE_VARIANT));
+        int p = ui.dp(16);
+        t.setPadding(p, p, p, p);
+        t.setTextIsSelectable(true);
+        sc.addView(t);
+
+        // v3：走 SheetPanel（标题 21sp + 抓手 + 导航栏留白）；日志区仍是 420dp
+        // 固定高 ScrollView（面板自带滚动只负责外层），底部四个动作改成等宽白底幽灵按钮。
+        final String logText = log;
+        android.app.Dialog logDlg = SheetPanel.show(this, ui, "magpie 日志（最后 200 行）", (list, dlg) -> {
+            LinearLayout scWrap = ui.column();
+            scWrap.addView(sc, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(420)));
+            list.addView(scWrap);
+
+            LinearLayout actions = ui.row();
+            actions.setPadding(0, ui.dp(12), 0, ui.dp(2));
+            String[] labels = {"复制全部", "导出诊断包", "上报问题", "关闭"};
+            Runnable[] runs = {
+                    () -> {
+                        ClipboardManager cm =
+                                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(
+                                    ClipData.newPlainText("magpie", logText));
+                        }
+                        toast("已复制日志");
+                    },
+                    this::confirmAndDiagnose,
+                    () -> ReportIssue.show(this, ui),
+                    dlg::dismiss,
+            };
+            for (int i = 0; i < labels.length; i++) {
+                final Runnable run = runs[i];
+                TextView b = ui.text(labels[i], 13.5f, M3.ON_SURFACE, true);
+                ui.noWrap(b);
+                b.setBackground(ui.card(14));
+                b.setGravity(Gravity.CENTER);
+                b.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12));
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > 0) {
+                    blp.leftMargin = ui.dp(8);
+                }
+                b.setLayoutParams(blp);
+                b.setClickable(true);
+                b.setOnClickListener(v -> run.run());
+                actions.addView(b);
+            }
+            list.addView(actions);
+        });
+        // 日志抽屉：禁掉内容区的下滑跟手（只保留顶部抓手那一行的跟手关闭）
+        SheetPanel.disableScrollSwipe(logDlg);
+    }
+
+    // ==================================================================
+    // 错误诊断（菜单 → 控制台 → 错误诊断）
+    // ==================================================================
+
+    /**
+     * 先弹确认（耗时 + 隐私脱敏说明），确认后带百分比进度条收集，
+     * 完成后弹三选项（取消 / 保存本地 / 发送至作者邮箱）。
+     */
+    /**
+     * AI 排查端口：用法弹窗。
+     *
+     * <p>为什么做成弹窗而不是直接开端口：端口的 key 用户不知道的话
+     * 外部也连不上，所以第一步永远是把「地址 + key」展示/复制给用户；
+     * 顺手把用法写给不会用的人 —— 或者整条地址丢给 AI，让 AI 自己连。
+     */
+    private void showDiagPort() {
+        DiagServer.ensure(this); // 没起就先起（内核活着的话）
+        int port = DiagServer.runningPort();
+        String key = Prefs.webKey(this);
+        String host = Prefs.lan(this) ? lanIp() : "127.0.0.1";
+        String base = port > 0
+                ? "http://" + host + ":" + port
+                : "http://127.0.0.1:" + DiagServer.PORT;
+        String addr = base + "/pack?key=" + key;
+
+        LinearLayout box = ui.column();
+        int pad = ui.dp(18);
+        box.setPadding(pad, ui.dp(6), pad, ui.dp(4));
+
+        TextView t1 = ui.text("这是给 AI 软件看的现场端口：手机上的 AI 助手"
+                        + "（或电脑上的 AI）连上来，就能自己读 magpie 的日志、"
+                        + "崩溃记录、插件状态，不用你截图描述。",
+                13, M3.ON_SURFACE, false);
+        t1.setLineSpacing(ui.dp(2), 1f);
+        t1.setLayoutParams(ui.matchWrap(8));
+        box.addView(t1);
+
+        TextView t2 = ui.text("会用的（AI 软件支持自定义地址）：", 13,
+                M3.ON_SURFACE, true);
+        t2.setPadding(0, ui.dp(10), 0, ui.dp(2));
+        box.addView(t2);
+
+        TextView steps = ui.text("1. 在 AI 软件里让它「访问下面这个地址」\n"
+                        + "2. 把地址发给它，AI 自己 curl 读取\n"
+                        + "3. 然后 AI 会直接告诉你 magpie 哪里出了问题",
+                12.5f, M3.ON_SURFACE_VARIANT, false);
+        steps.setLineSpacing(ui.dp(2), 1f);
+        steps.setLayoutParams(ui.matchWrap(8));
+        box.addView(steps);
+
+        TextView t3 = ui.text("不会用的（最简单）：", 13, M3.ON_SURFACE, true);
+        t3.setPadding(0, ui.dp(10), 0, ui.dp(2));
+        box.addView(t3);
+
+        TextView t4 = ui.text("点下面的「复制地址」，把整条粘给 AI 软件对话里，"
+                        + "加一句「帮我排查 magpie 的问题」就行。剩下的 AI 自己来。",
+                12.5f, M3.ON_SURFACE_VARIANT, false);
+        t4.setLineSpacing(ui.dp(2), 1f);
+        t4.setLayoutParams(ui.matchWrap(10));
+        box.addView(t4);
+
+        // 地址卡片
+        TextView addrBox = new TextView(this);
+        addrBox.setText(addr);
+        addrBox.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(11));
+        addrBox.setTypeface(android.graphics.Typeface.MONOSPACE);
+        addrBox.setTextColor(ui.col(M3.ON_SURFACE));
+        GradientDrawable ab = ui.round(ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12);
+        addrBox.setBackground(ab);
+        addrBox.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        addrBox.setTextIsSelectable(true);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.setMargins(0, ui.dp(10), 0, 0);
+        box.addView(addrBox, alp);
+
+        // 局域网提示
+        if (Prefs.lan(this)) {
+            TextView lan = ui.text("已开放局域网：同一 Wi-Fi 下的设备都能连这个端口"
+                            + "（地址里的 key 就是密码，别发到公开群）。",
+                    11.5f, M3.ON_SURFACE_VARIANT, false);
+            lan.setPadding(0, ui.dp(8), 0, 0);
+            box.addView(lan);
+        }
+
+        Dlg.show(this, ui, "AI 排查端口", null,
+                body -> body.addView(box, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "复制地址", () -> {
+                    ClipboardManager cm =
+                            (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("magpie", addr));
+                    }
+                    toast("已复制，粘给 AI 软件就能开始排查");
+                },
+                new String[]{"AI排查复制", "关闭"}, new Runnable[]{
+                        () -> {
+                            // 一段现成的排查话术 + 排查链接：粘给 AI 后它自己知道该干嘛
+                            String text = "我是 magpie（AI 网关）Android 版的用户，手机上开了一个诊断端口。"
+                                    + "请访问下面这个地址读取现场信息（日志、崩溃记录、插件状态），"
+                                    + "然后直接告诉我 magpie 有什么问题、怎么解决：\n" + addr;
+                            ClipboardManager cm =
+                                    (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("magpie", text));
+                            }
+                            toast("已复制排查文案，直接粘给 AI 即可");
+                        },
+                        null});
+    }
+
+    /** 局域网里本机的 IPv4（开「允许局域网访问」时弹窗地址用它）。 */
+    private String lanIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nis =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (nis != null && nis.hasMoreElements()) {
+                java.util.Enumeration<java.net.InetAddress> addrs =
+                        nis.nextElement().getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (!a.isLoopbackAddress() && a instanceof java.net.Inet4Address) {
+                        return a.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "127.0.0.1";
+    }
+
+    private void confirmAndDiagnose() {
+        android.widget.ScrollView sc = new android.widget.ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout box = ui.column();
+        box.setPadding(ui.dp(18), ui.dp(4), ui.dp(18), ui.dp(6));
+        sc.addView(box);
+
+        box.addView(ui.banner(R.drawable.ic_stethoscope,
+                "将收集一份完整的现场信息，用于定位问题。"));
+
+        // 收集项：图标 + 文字，一行一条
+        String[][] items = {
+                {"ic_file_text", "网关日志、崩溃记录、进程与资源占用"},
+                {"ic_package", "插件清单与每个插件的加载错误"},
+                {"ic_database", "供应商/额度/路由组配置（不含密钥）"},
+                {"ic_activity", "系统口径流量、VPN 状态、外部连接"},
+                {"ic_folder", "数据目录结构与各文件大小"},
+        };
+        LinearLayout list = ui.settingCard();
+        LinearLayout.LayoutParams llp = ui.matchWrap(10);
+        list.setLayoutParams(llp);
+        for (int i = 0; i < items.length; i++) {
+            int res = getResources().getIdentifier(items[i][0], "drawable", getPackageName());
+            LinearLayout row = ui.row();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, ui.dp(7), 0, ui.dp(7));
+            if (res != 0) {
+                row.addView(ui.icon(res, M3.ON_SURFACE_VARIANT, 16));
+            }
+            TextView t = ui.text(items[i][1], 12.5f, M3.ON_SURFACE, false);
+            t.setLineSpacing(ui.dp(1), 1f);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = ui.dp(10);
+            row.addView(t, tlp);
+            list.addView(row);
+            if (i < items.length - 1) {
+                list.addView(ui.thinDivider());
+            }
+        }
+        box.addView(list);
+
+        TextView note = ui.text("诊断可能耗时较久（几十秒）。包里的密钥、Token、"
+                        + "密码、账号都会自动脱敏或打码，但其余信息仍是你的真实环境数据。",
+                11, M3.ON_SURFACE_VARIANT, false);
+        note.setLineSpacing(ui.dp(2), 1f);
+        note.setLayoutParams(ui.matchWrap(4));
+        box.addView(note);
+
+        Dlg.show(this, ui, "错误诊断", null,
+                body -> body.addView(sc, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "开始诊断", this::runDiagnose,
+                new String[]{"取消"}, new Runnable[]{null});
+    }
+
+    /** 带百分比进度条的诊断流程。 */
+    private void runDiagnose() {
+        // 自建对话框：标题 + 百分比大字 + 进度条 + 当前步骤
+        final TextView pct = ui.text("0%", 30, M3.PRIMARY, true);
+
+        final ProgressBar pb = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setProgress(0);
+        pb.setProgressTintList(android.content.res.ColorStateList.valueOf(
+                ui.col(M3.PRIMARY)));
+        pb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                ui.col(M3.SURFACE_CONTAINER_HIGHEST)));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8));
+        plp.topMargin = ui.dp(8);
+
+        final TextView step = ui.text("准备中…", 12, M3.ON_SURFACE_VARIANT, false);
+        step.setLayoutParams(ui.matchWrap(10));
+
+        final android.app.Dialog dlg = Dlg.show(this, ui, "正在诊断…", null,
+                body -> {
+                    body.addView(pct);
+                    body.addView(pb, plp);
+                    body.addView(step);
+                },
+                null, null, new String[]{"取消"}, new Runnable[]{null});
+        dlg.setCancelable(false);
+
+        // 取消标志：用户点取消就不再往下走
+        final boolean[] canceled = {false};
+        dlg.setOnDismissListener(d -> canceled[0] = true);
+
+        bg(() -> {
+            try {
+                final DiagnosticsPack.DiagResult r = DiagnosticsPack.export(this,
+                        (percent, what) -> post(() -> {
+                            if (canceled[0]) {
+                                return;
+                            }
+                            pct.setText(percent + "%");
+                            pb.setProgress(percent);
+                            step.setText(what);
+                        }));
+                post(() -> {
+                    if (canceled[0]) {
+                        return;
+                    }
+                    dlg.dismiss();
+                    showDiagDoneDialog(r);
+                });
+            } catch (Exception e) {
+                final String why = e.getMessage() == null ? e.toString() : e.getMessage();
+                post(() -> {
+                    if (canceled[0]) {
+                        return;
+                    }
+                    dlg.dismiss();
+                    Dlg.show(this, ui, "诊断失败", why,
+                            null, "知道了", null, null, null);
+                });
+            }
+        });
+    }
+
+    /**
+     * 诊断包收集完后的三个选项。
+     *
+     * <p>保存本地：文件已在 Download（或应用目录），toast 提示位置。
+     * 发送至作者邮箱：先确保文件已保存，再拉起系统邮箱
+     * （ACTION_SENDTO mailto:，带主题不带附件——附件走邮箱 App 自带
+     * 的添加流程；作者邮箱同时复制到剪贴板，用户粘一下就能发）。
+     */
+    private void showDiagDoneDialog(final DiagnosticsPack.DiagResult r) {
+        final java.io.File f = r.file;
+        // 完整路径直接显示（爸爸 2026-11-23 要求）：私有目录时用户能照着找
+        Dlg.show(this, ui, "诊断包已生成",
+                f.getName() + " · 大小 " + NativeData.bytes(f.length()),
+                body -> {
+                    LinearLayout card = Dlg.infoCard(ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_folder,
+                            Pastel.hueFor("位置"), "位置", r.location));
+                    Dlg.addDivider(card, ui);
+                    card.addView(Dlg.infoRow(this, ui, R.drawable.ic_file_text,
+                            Pastel.hueFor("文件"), "完整路径", r.absolutePath));
+                    body.addView(card);
+                    // 完整路径可长按选中复制（等宽、可多行，比单行省略号找得到）
+                    TextView path = ui.mono(r.absolutePath, 12, M3.ON_SURFACE_VARIANT);
+                    path.setTextIsSelectable(true);
+                    path.setBackground(ui.round(
+                            ui.col(M3.SURFACE_CONTAINER_HIGHEST), 12));
+                    path.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    plp.topMargin = ui.dp(10);
+                    body.addView(path, plp);
+                    TextView note = ui.text("保存到本地，或发送给作者排查。",
+                            12, M3.ON_SURFACE_VARIANT, false);
+                    note.setLayoutParams(ui.matchWrap(10));
+                    body.addView(note);
+                },
+                "发送至作者邮箱", () -> sendDiagByEmail(f),
+                new String[]{"保存本地", "取消"}, new Runnable[]{
+                        () -> toast("已保存：" + r.location),
+                        null});
+    }
+
+    /**
+     * 拉起系统邮箱：ACTION_SEND 直接带 zip 附件（FileProvider 授权），
+     * 用户不用再手动添加。作者邮箱同时进剪贴板兜底。
+     */
+    private void sendDiagByEmail(final java.io.File f) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("magpie",
+                    DiagnosticsPack.AUTHOR_EMAIL));
+        }
+        try {
+            String ver = "?";
+            try {
+                ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception ignored) {
+            }
+            android.net.Uri stream = ApkFileProvider.shareUri(this, f);
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("application/zip");
+            i.putExtra(Intent.EXTRA_EMAIL, new String[]{DiagnosticsPack.AUTHOR_EMAIL});
+            i.putExtra(Intent.EXTRA_SUBJECT, "Magpie for Android " + ver + " 诊断反馈");
+            i.putExtra(Intent.EXTRA_TEXT, "问题描述：\n\n\n（附件为错误诊断包，"
+                    + "含日志/插件状态/流量归属等现场信息，密钥已脱敏）");
+            i.putExtra(Intent.EXTRA_STREAM, stream);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "发送诊断包"));
+        } catch (Exception e) {
+            // 没有 zip 分享能力的邮箱：退化成 mailto 纯文字，附件手动
+            try {
+                String ver = "?";
+                try {
+                    ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                } catch (Exception ignored) {
+                }
+                Uri uri = Uri.parse("mailto:" + DiagnosticsPack.AUTHOR_EMAIL
+                        + "?subject=" + java.net.URLEncoder.encode(
+                                "Magpie for Android " + ver + " 诊断反馈", "UTF-8")
+                        + "&body=" + java.net.URLEncoder.encode(
+                                "问题描述：\n\n诊断包位置：" + f.getAbsolutePath(), "UTF-8"));
+                startActivity(new Intent(Intent.ACTION_SENDTO, uri));
+            } catch (Exception ignored) {
+            }
+            toast("邮箱不支持带附件，作者邮箱已复制：" + DiagnosticsPack.AUTHOR_EMAIL
+                    + "\n诊断包位置：" + f.getAbsolutePath());
+        }
+    }
+
+    private void ignoreBattery() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception e2) {
+                toast("系统没有这个设置页");
+            }
+        }
+    }
+
+    private void showAbout() {
+        String ver = "?";
+        int code = 0;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            ver = pi.versionName == null ? "?" : pi.versionName;
+            code = pi.versionCode;
+        } catch (Exception ignored) {
+        }
+
+        LinearLayout box = ui.column();
+        int pad = ui.dp(20);
+        box.setPadding(pad, ui.dp(4), pad, 0);
+
+        TextView verView = ui.mono("Magpie for Android " + ver
+                + " (code " + code + ")", 12, M3.ON_SURFACE_VARIANT);
+        verView.setLayoutParams(ui.matchWrap(2));
+        box.addView(verView);
+
+        // ---- 核心：magpie 官方项目（可点）----
+        box.addView(linkRow("magpie 官方项目", "github.com/yetone/magpie",
+                "https://github.com/yetone/magpie"));
+
+        // ---- 外壳：这个壳自己的仓库（用户要的那条）----
+        box.addView(linkRow("本外壳源码", "github.com/weisyr/magpie-android",
+                "https://github.com/weisyr/magpie-android"));
+
+        // ---- 作者（酷安，可点）----
+        box.addView(linkRow("APK 移植制作者", "酷安 @图图没耳朵",
+                "https://www.coolapk.com/u/1642567"));
+
+        // ---- 分支说明：这不是上游官方包 ----
+        TextView branchNote = ui.text("此版本为分支修改版",
+                11.5f, M3.ON_SURFACE_VARIANT, false);
+        branchNote.setLayoutParams(ui.matchWrap(8));
+        box.addView(branchNote);
+
+        // ---- 交流群（QQ 群，可点加入）----
+        box.addView(linkRow("交流群", "QQ 群：magpie手机移植版（1053848850）",
+                DiagnosticsPack.QQ_GROUP_URL));
+
+        TextView lic = ui.text("magpie 核心：Copyright © 2026 yetone · MIT License",
+                11.5f, M3.ON_SURFACE_VARIANT, false);
+        lic.setLayoutParams(ui.matchWrap(14));
+        box.addView(lic);
+
+        TextView note = ui.text("非官方移植，与 yetone 无关。",
+                11.5f, M3.ON_SURFACE_VARIANT, false);
+        note.setLayoutParams(ui.matchWrap(8));
+        note.setLineSpacing(ui.dp(2), 1f);
+        box.addView(note);
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(box);
+
+        Dlg.show(this, ui, "关于", null,
+                body -> body.addView(sc, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)),
+                "知道了", null, null, null);
+    }
+
+    /** 关于里的一行：左边标签，下面一行可点的地址。 */
+    private View linkRow(String label, String shown, final String url) {
+        LinearLayout row = ui.column();
+        row.setLayoutParams(ui.matchWrap(10));
+
+        TextView l = ui.text(label, 12, M3.ON_SURFACE_VARIANT, false);
+        row.addView(l);
+
+        TextView a = ui.text(shown, 13.5f, M3.PRIMARY, true);
+        ui.noWrap(a);
+        a.setPadding(0, ui.dp(2), 0, 0);
+        a.setBackgroundResource(selectableItemBackground());
+        a.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception e) {
+                // 没浏览器就退回复制，总不能点了没反应
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("magpie", url));
+                }
+                toast("已复制 " + url);
+            }
+        });
+        row.addView(a);
+        return row;
+    }
+
+    // ------------------------------------------------------------------
+    // 外观
+    // ------------------------------------------------------------------
+
+    /**
+     * 真沉浸：状态栏和底部导航条都透明，页面铺满整个屏幕。
+     *
+     * <p>关键是三个 flag 缺一不可：
+     * <ul>
+     *   <li>{@code LAYOUT_STABLE} —— 布局不随后续系统栏变化跳动</li>
+     *   <li>{@code LAYOUT_FULLSCREEN} —— 内容铺到状态栏下面</li>
+     *   <li>{@code LAYOUT_HIDE_NAVIGATION} —— <b>内容铺到导航条下面</b>；
+     *       少了这一条，底部会留一条系统栏高度的空白，就是那条「白边」</li>
+     * </ul>
+     * 再配 {@code LIGHT_*} 让系统栏图标在浅色背景上变深。
+     */
+    private void setupImmersive() {
+        Ui.setupImmersive(this, ui);
+
+        // 顶部让出状态栏；底部**不让** —— 内容一路铺到屏幕最底边，
+        // 导航条透明浮在上面，这才是沉浸。底栏自己会抬到导航条之上。
+        int sb = barHeight("status_bar_height");
+        navHeight = barHeight("navigation_bar_height");
+        sNavHeight = navHeight;
+        View content = ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
+        if (content != null) {
+            content.setPadding(0, sb, 0, 0);
+        }
+    }
+
+    private int barHeight(String name) {
+        int id = getResources().getIdentifier(name, "dimen", "android");
+        return id > 0 ? getResources().getDimensionPixelSize(id) : ui.dp(24);
+    }
+
+    private void excludeFromGestures(View v) {
+        if (Build.VERSION.SDK_INT < 29) {
+            return;
+        }
+        v.post(() -> {
+            List<android.graphics.Rect> rects = new ArrayList<>(1);
+            rects.add(new android.graphics.Rect(0, 0, v.getWidth(), v.getHeight()));
+            v.setSystemGestureExclusionRects(rects);
+        });
+    }
+}

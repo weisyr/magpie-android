@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 头部左上角 / 悬浮球：圆角底 + 喜鹊。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_launcher_bg_round" />
+    <item
+        android:drawable="@drawable/ic_launcher_fg"
+        android:gravity="fill" />
+</layer-list>
