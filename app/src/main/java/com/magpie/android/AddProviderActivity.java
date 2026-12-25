@@ -125,6 +125,10 @@ public class AddProviderActivity extends Activity {
     /** 正在更新的插件（spec）：按钮显示转圈。 */
     private final Set<String> updating = new HashSet<>();
     private final Map<String, String> installNote = new HashMap<>();
+    /** 手动安装框上一次输入的原文：整页重建后要放回去，不然输入被清空。 */
+    private String manualSpecText = "";
+    /** 手动安装框正在装的 spec（`installing` 的键）：用来给「安装」按钮出转圈。 */
+    private String manualInstallKey;
     private final Set<String> expanded = new HashSet<>();
     /** 「已停用的订阅」折叠栏是否展开 */
     private boolean disabledFoldOpen;
@@ -1238,6 +1242,31 @@ public class AddProviderActivity extends Activity {
             if (pkg.equals(str(s, "pid")) || pkg.equals(str(s, "id"))
                     || pkg.equals(packageNameOf(str(s, "spec")))
                     || pkg.equals(str(s, "spec"))) {
+                ic = str(s, "icon");
+                if (!ic.isEmpty()) return ic;
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 详情页图标，口径同核心网页端 plugins.js：
+     * listing.icon → listing.npm.icon → listing.github.icon → 已安装条目的 icon → 订阅。
+     *
+     * <p>github: 装的插件不在市场 listings 里（l 是空对象、package 也为空），
+     * 原先把 l 交给 {@link #iconOfListing} 会因为 pkg 为空而查不到已安装条目，
+     * 详情页就只能画 generic。核心那边这条链路会落到 e.icon（值为 file: 引用），
+     * 这里补上同样的兜底。
+     */
+    private String iconOfDetail(JSONObject l, JSONObject entry) {
+        String ic = iconOfListing(l);
+        if (!ic.isEmpty()) return ic;
+        ic = iconOfInstalled(entry);
+        if (!ic.isEmpty()) return ic;
+        String spec = str(entry, "spec");
+        if (spec.isEmpty()) return "";
+        for (JSONObject s : pluginSubs()) {
+            if (spec.equals(str(s, "spec"))) {
                 ic = str(s, "icon");
                 if (!ic.isEmpty()) return ic;
             }
@@ -5447,22 +5476,68 @@ public class AddProviderActivity extends Activity {
         // 「手动安装」文字标签（卡片外与卡片内）都已删：直接给输入框和按钮
         LinearLayout manual = card();
         EditText specIn = compactField("包名、github:owner/repo 或路径", false);
+        // 安装状态一变就要重画整页；不把原文放回去，用户填的地址会被清空
+        if (!manualSpecText.isEmpty() && !manualSpecText.contentEquals(specIn.getText())) {
+            specIn.setText(manualSpecText);
+            specIn.setSelection(specIn.getText().length());
+        }
+        specIn.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                manualSpecText = s == null ? "" : s.toString();
+            }
+        });
         LinearLayout specBox = ui.column();
         specBox.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
         specBox.addView(specIn);
         manual.addView(specBox);
+
+        // 安装中：按钮变「安装中…」并禁用（之前点下去没任何反馈，像没反应）
+        final boolean busy = manualInstallKey != null && installing.contains(manualInstallKey);
         LinearLayout manualBtns = ui.row();
         manualBtns.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(12));
-        manualBtns.addView(compactButton("安装", true, () -> {
+        TextView installBtn = compactButton(busy ? "安装中…" : "安装", true, () -> {
+            if (manualInstallKey != null && installing.contains(manualInstallKey)) return;
             String spec = normalizePluginSpec(specIn.getText().toString());
             if (spec.isEmpty()) { toast("先填包名或 github:owner/repo"); return; }
-            installPlugin(spec, packageNameOf(spec), new ArrayList<>());
-        }));
+            manualSpecText = specIn.getText().toString();
+            manualInstallKey = packageNameOf(spec);
+            installPlugin(spec, manualInstallKey, new ArrayList<>());
+        });
+        if (busy) {
+            installBtn.setEnabled(false);
+            installBtn.setAlpha(0.55f);
+        }
+        manualBtns.addView(installBtn);
         LinearLayout.LayoutParams nlp = ui.wrap();
         nlp.leftMargin = ui.dp(8);
         manualBtns.addView(compactButton("导入本地插件", false,
                 () -> PluginTools.pickFolder(this)), nlp);
         manual.addView(guardedHScroll(manualBtns));
+
+        // 进度/结果行：装的时候转圈并说明在装什么，装完显示结果（含失败原因）
+        if (busy) {
+            LinearLayout st = ui.row();
+            st.setGravity(Gravity.CENTER_VERTICAL);
+            st.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(12));
+            ProgressBar pb = new ProgressBar(this);
+            pb.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
+            st.addView(pb);
+            TextView t = ui.text("正在安装 " + manualInstallKey
+                    + "…（首次安装要下载依赖，可能等十几秒）", 11.5f,
+                    M3.ON_SURFACE_VARIANT, false);
+            LinearLayout.LayoutParams tlp = ui.wrap();
+            tlp.leftMargin = ui.dp(8);
+            st.addView(t, tlp);
+            manual.addView(st);
+        } else if (manualInstallKey != null && installNote.containsKey(manualInstallKey)) {
+            String note = installNote.get(manualInstallKey);
+            TextView t = ui.text(note, 11.5f,
+                    note.startsWith("安装失败") ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
+            t.setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(12));
+            manual.addView(t);
+        }
         list.addView(manual);
         if (npmHits != null && !npmQuery.isEmpty()) {
             list.addView(section("npm 搜索「" + npmQuery + "」"));
@@ -5492,6 +5567,33 @@ public class AddProviderActivity extends Activity {
     }
 
     private void renderPlugins() {
+        if (pageList[1] == null) return;
+        final boolean searchHadFocus = searchBox != null && searchBox.hasFocus();
+        renderPluginsBody();
+        // 整页 removeAllViews 重建后，系统会把焦点交给第一个「触摸模式下可聚焦」
+        // 的控件——也就是顶部搜索框。表现就是点「安装」时光标跳进搜索框、
+        // 键盘弹出来。这里让列表容器先接住焦点，并把键盘收回去。
+        LinearLayout list = pageList[1];
+        list.setFocusableInTouchMode(true);
+        if (!searchHadFocus) {
+            list.requestFocus();
+            hideIme(searchBox);
+        }
+    }
+
+    /** 收起键盘：焦点被容器接走时，把还挂着的输入法一起关掉。 */
+    private void hideIme(View v) {
+        if (v == null) return;
+        try {
+            android.view.inputmethod.InputMethodManager ime =
+                    (android.view.inputmethod.InputMethodManager)
+                            getSystemService(INPUT_METHOD_SERVICE);
+            if (ime != null) ime.hideSoftInputFromWindow(v.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void renderPluginsBody() {
         if (pageList[1] == null) return;
         int scrollY = pageScroll[1].getScrollY();
         LinearLayout list = pageList[1];
@@ -7419,7 +7521,7 @@ public class AddProviderActivity extends Activity {
         FrameLayout logoBox = new FrameLayout(this);
         logoBox.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER), 12));
         logoBox.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        View logoTile = KernelIcons.tile(this, ui, iconOfListing(l), name, 32);
+        View logoTile = KernelIcons.tile(this, ui, iconOfDetail(l, entry), name, 32);
         FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(ui.dp(32), ui.dp(32));
         llp.gravity = Gravity.CENTER;
         logoBox.addView(logoTile, llp);
