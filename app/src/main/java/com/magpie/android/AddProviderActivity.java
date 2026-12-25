@@ -6405,9 +6405,28 @@ public class AddProviderActivity extends Activity {
 
     /** 已安装插件的 listing（市场里那条；找不到为 null）。 */
     private JSONObject installedListingOf(JSONObject e) {
-        String pkg = packageNameOf(str(e, "spec"));
+        String spec = str(e, "spec");
+        String pkg = packageNameOf(spec);
         for (JSONObject l : objects(listings)) {
             if (pkg.equals(str(l, "package"))) return l;
+        }
+        // GitHub 安装的插件不在市场 listings 里：同口径查 /api/plugins/github 的 repos
+        // （同 discoverAll 的 ghListing：图标在 g.icon）
+        String repo = spec.startsWith("github:") ? spec.substring(7) : "";
+        for (JSONObject g : objects(githubRepos)) {
+            boolean hit = (str(g, "spec").equals(spec) && !spec.isEmpty())
+                    || (!repo.isEmpty() && (repo.equals(str(g, "repo"))
+                        || repo.equals(str(g, "spec").replaceFirst("^github:", ""))))
+                    || (!pkg.isEmpty() && pkg.equals(str(g, "package")));
+            if (hit) {
+                JSONObject l = new JSONObject();
+                try {
+                    l.put("package", pkg);
+                    l.put("name", str(g, "name"));
+                    l.put("icon", str(g, "icon"));
+                } catch (Exception ignored) { }
+                return l;
+            }
         }
         // 目录接口没起来时，从 catalog 的插件合作伙伴/插件订阅里补一个名字
         for (JSONObject p : objects(arr(catalog, "pluginPartners"))) {
