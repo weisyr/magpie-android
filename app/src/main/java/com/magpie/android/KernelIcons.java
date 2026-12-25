@@ -204,28 +204,15 @@ final class KernelIcons {
         }
         // 插件自带图标常是 data URI（package.json magpie.icon / auth.icon），
         // 网页端能直接显示；这里解码 base64 显示原图，别落 generic。
-        if (name.startsWith("data:")) {
+        if (name.startsWith("data:image/")) {
             int comma = name.indexOf(',');
-            if (comma > 0) {
-                String header = name.substring(0, comma);
-                String b64 = name.substring(comma + 1).trim();
-                boolean base64 = header.contains(";base64");
+            if (comma > 0 && name.substring(0, comma).contains(";base64")) {
                 try {
-                    byte[] raw;
-                    if (base64) {
-                        raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
-                    } else {
-                        // 非 base64 的 data URI（极少见）：URL-decode 处理
-                        raw = java.net.URLDecoder.decode(b64, "UTF-8")
-                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    }
-                    if (raw != null && raw.length > 0) {
-                        String mimeGuess = header.contains("svg") ? "image/svg+xml" : header;
-                        Bitmap bm = decode(raw, mimeGuess, sizePx);
-                        if (bm != null) return bm;
-                    }
-                } catch (Throwable t) {
-                    android.util.Log.d("KernelIcons", "data URI decode failed: " + t);
+                    byte[] raw = android.util.Base64.decode(
+                            name.substring(comma + 1), android.util.Base64.DEFAULT);
+                    Bitmap bm = decode(raw, name.substring(0, comma), sizePx);
+                    if (bm != null) return bm;
+                } catch (Throwable ignored) {
                 }
             }
             return generic(ctx, sizePx, monoColor);
