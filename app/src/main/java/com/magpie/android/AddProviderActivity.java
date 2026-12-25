@@ -1198,7 +1198,7 @@ public class AddProviderActivity extends Activity {
         return KernelIcons.agentFallbackIcon(agent);
     }
 
-    /** 已安装插件的 icon：entry.icon → 对应插件订阅的 icon。 */
+    /** 已安装插件的 icon：entry.icon → 订阅 icon → listing icon（magpie.icon 常是 data URI）。 */
     private String iconOfInstalled(JSONObject p) {
         String ic = str(p, "icon");
         if (!ic.isEmpty()) return ic;
@@ -1210,6 +1210,14 @@ public class AddProviderActivity extends Activity {
                 String sic = str(s, "icon");
                 if (!sic.isEmpty()) return sic;
             }
+        }
+        // 订阅里也没有 → 查 listing 的 icon（package.json magpie.icon，常为 data URI）
+        JSONObject l = installedListingOf(p);
+        if (l != null) {
+            ic = str(l, "icon");
+            if (ic.isEmpty()) ic = str(l.optJSONObject("npm"), "icon");
+            if (ic.isEmpty()) ic = str(l.optJSONObject("github"), "icon");
+            if (!ic.isEmpty()) return ic;
         }
         return "";
     }
