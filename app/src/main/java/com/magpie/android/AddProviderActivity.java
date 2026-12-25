@@ -6464,10 +6464,13 @@ public class AddProviderActivity extends Activity {
     private String installedShownName(JSONObject e) {
         String spec = str(e, "spec");
         String pkg = packageNameOf(spec);
-        JSONObject l = installedListingOf(e);
-        if (l != null && !str(l, "name").isEmpty()) return str(l, "name");
+        // 核心网页端已安装页显示插件自报名字（ownName，如 package.json
+        // magpie.name）；目录/订阅兜底会拿到第一个订阅名（双端插件会变成
+        // Today Global），所以 ownName 优先，listing 只兜底。
         String own = str(e, "ownName");
         if (!own.isEmpty() && !looksLikePath(own)) return own;
+        JSONObject l = installedListingOf(e);
+        if (l != null && !str(l, "name").isEmpty()) return str(l, "name");
         String pack = str(e, "package");
         if (isGitSpec(spec) && !pack.isEmpty() && looksLikePath(pack)) {
             String nice = shortNameOfPath(pack);
