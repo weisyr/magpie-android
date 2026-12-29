@@ -1,0 +1,414 @@
+package com.magpie.android;
+
+import android.app.Activity;
+import android.app.NotificationManager;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * The three things worth touching on a phone: which port the gateway listens
+ * on, whether it is reachable from other devices on the same Wi-Fi, and
+ * where magpie looks for its own updates.
+ *
+ * <p>外观部分只有一处真来源：{@link M3} 令牌表。莫奈开关只决定令牌从系统取
+ * 还是从八套种子色生成，页面自己不留任何硬编码颜色。
+ *
+ * Nothing here is written to magpie's own settings.json — the port and the
+ * bind address are handed over as MAGPIE_ADDR when GatewayService starts
+ * magpie, and everything else lives in magpie's portable data directory.
+ */
+public class SettingsActivity extends Activity {
+
+    private EditText port;
+    private ToggleSwitch lan;
+    private EditText webReleaseCustomMinutes;
+
+    /** 后台 WebView 释放时间当前选的是哪一段：0 从不 / 1=10分 / 2=15分 / 3=30分 / 4 自定义。 */
+    private int webReleaseSel;
+
+    private int[] c;
+    private Ui ui;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_settings);
+        c = M3.current(this);
+        ui = new Ui(this);
+        // 沉浸状态栏：内容铺到状态栏下面，状态栏区透出页面自己的底色，
+        // 和页面连成一片，不再有断层（Ui.setupImmersive）。
+        Ui.setupImmersive(this, ui);
+
+        // 沉浸模式下自己让出状态栏，否则第一行被时间和电量压住；
+        // 底部也让出导航栏，免得最后一行压到导航条下面。
+        int sbId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (sbId > 0) {
+            View page = findViewById(R.id.settings_root);
+            page.setPadding(page.getPaddingLeft(),
+                    getResources().getDimensionPixelSize(sbId) + page.getPaddingTop(),
+                    page.getPaddingRight(),
+                    page.getPaddingBottom() + Ui.navBarHeight(this));
+        }
+
+        port = findViewById(R.id.port);
+        lan = findViewById(R.id.lan);
+        webReleaseCustomMinutes = findViewById(R.id.web_release_custom_minutes);
+        setupWebReleasePicker();
+        findViewById(R.id.open_notification_settings).setOnClickListener(v -> openNotificationSettings());
+        findViewById(R.id.open_battery_settings).setOnClickListener(v -> openBatterySettings());
+        findViewById(R.id.open_background_guide).setOnClickListener(v ->
+                BackgroundGuide.show(SettingsActivity.this, false));
+
+        port.setText(String.valueOf(Prefs.port(this)));
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+
+        lan.setChecked(Prefs.lan(this));
+        lan.setOnCheckedChangeListener((button, checked) -> {
+            // 两边一起写：壳这一侧决定下次启动的绑定地址，magpie 那一侧
+            // 决定它到底要不要对外服务（并生成默认网关密钥）。
+            LanSync.set(SettingsActivity.this, checked);
+            Toast.makeText(SettingsActivity.this,
+                    checked ? "已开启局域网共享（两侧同步）" : "已关闭局域网共享",
+                    Toast.LENGTH_SHORT).show();
+        });
+        // 打开设置时对一下：magpie 网页里改过共享的话，以那边为准回写壳
+        syncLanFromMagpie();
+
+        // 数字单位：英文 K/M/B ↔ 中文 万/亿，选了立刻生效
+        ((LinearLayout) findViewById(R.id.units_seg)).addView(
+                SheetKit.segmented(this, ui,
+                        new String[]{getString(R.string.settings_units_en),
+                                getString(R.string.settings_units_zh)},
+                        Prefs.unitMode(this) == 1 ? 1 : 0, index -> {
+                            int mode = index == 1 ? 1 : 0;
+                            Prefs.setUnitMode(SettingsActivity.this, mode);
+                            NativeData.setUnitMode(mode);
+                        }));
+
+        // 保存并重启 App。
+        //
+        // 旧版是「停网关 + 杀进程」，等用户自己再点开 App —— 但现在主界面是
+        // 原生页，杀掉之后不会自己回来，用户看到的就像「保存没生效」。
+        // 改成：落盘 → 停网关 → 杀掉进程 → 立刻重新拉起 NativeHome，
+        // 端口 / 局域网 / 更新源 / 稳定渠道 / 释放时间全部按新值重建。
+        Button save = findViewById(R.id.save);
+        save.setOnClickListener(v -> {
+            if (!saveWebReleasePicker()) {
+                return;
+            }
+            Prefs.setPort(SettingsActivity.this, port.getText().toString());
+            GatewayService.stop(SettingsActivity.this);
+            restartApp();
+        });
+
+        // 「立即重启网关」：不停 App，只重启网关进程，改动立刻生效
+        Button restart = findViewById(R.id.restart);
+        restart.setOnClickListener(v -> {
+            if (!saveWebReleasePicker()) {
+                return;
+            }
+            Prefs.setPort(SettingsActivity.this, port.getText().toString());
+            GatewayService.restart(SettingsActivity.this);
+            setResult(RESULT_OK);
+            finish();
+        });
+
+        paint();
+    }
+
+    /** 后台 WebView 释放时间：0/10/15/30/用户自定义分钟（分段选择）。 */
+    private void setupWebReleasePicker() {
+        int minutes = Prefs.webReleaseMinutes(this);
+        if (minutes == 10) {
+            webReleaseSel = 1;
+        } else if (minutes == 15) {
+            webReleaseSel = 2;
+        } else if (minutes == 30) {
+            webReleaseSel = 3;
+        } else if (minutes > 0) {
+            webReleaseSel = 4;
+            webReleaseCustomMinutes.setText(String.valueOf(minutes));
+            webReleaseCustomMinutes.setVisibility(View.VISIBLE);
+        } else {
+            webReleaseSel = 0;
+        }
+        // 分段标签要短才能一排摆下：沿用原单选框的意思，只缩写
+        ((LinearLayout) findViewById(R.id.web_release_seg)).addView(
+                SheetKit.segmented(this, ui,
+                        new String[]{"从不", "10 分钟", "15 分钟", "30 分钟", "自定义"},
+                        webReleaseSel, index -> {
+                            webReleaseSel = index;
+                            webReleaseCustomMinutes.setVisibility(
+                                    index == 4 ? View.VISIBLE : View.GONE);
+                        }));
+    }
+
+    private boolean saveWebReleasePicker() {
+        int minutes = 0;
+        if (webReleaseSel == 1) {
+            minutes = 10;
+        } else if (webReleaseSel == 2) {
+            minutes = 15;
+        } else if (webReleaseSel == 3) {
+            minutes = 30;
+        } else if (webReleaseSel == 4) {
+            try {
+                minutes = Integer.parseInt(webReleaseCustomMinutes.getText().toString().trim());
+            } catch (Exception ignored) {
+                minutes = 0;
+            }
+            if (minutes < 1 || minutes > 1440) {
+                Toast.makeText(this, R.string.settings_web_custom_invalid, Toast.LENGTH_LONG).show();
+                return false;
+            }
+        }
+        Prefs.setWebReleaseMinutes(this, minutes);
+        return true;
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(i);
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void openBatterySettings() {
+        // 跳到本 App 的系统「应用详情」页（电池/权限/通知都在那一页里）。
+        // 原来用 ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，在 targetSdk 28 上
+        // 常被系统直接拒绝、没有反应；应用详情页是通用入口，必定能打开。
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 查这个 App 在 GitHub 开源仓库里的新版本，只提示、跳到 Release 页。 */
+    private void checkShellUpdate() {
+        final String local = ShellUpdater.localVersion(this);
+        ShellUpdater.check(this, r -> {
+            if (!r.ok()) {
+                Toast.makeText(this, getString(R.string.shell_update_failed, r.error),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            final boolean newer = ShellUpdater.newer(r.latestTag, local);
+            Dlg.show(this, new Ui(this), getString(R.string.shell_update_title),
+                    newer
+                            ? getString(R.string.shell_update_available, r.latestTag)
+                            : getString(R.string.shell_update_latest, local),
+                    null,
+                    newer ? getString(R.string.shell_update_go)
+                            : getString(android.R.string.ok),
+                    () -> {
+                        if (newer) {
+                            openUrl(r.page);
+                        }
+                    },
+                    new String[]{getString(android.R.string.cancel)},
+                    new Runnable[]{null});
+        });
+    }
+
+    /** 给系统 AlertDialog 换 M3 底色，把标题/正文/按钮刷成对应前景。 */
+    private void styleDialog(android.app.AlertDialog dlg) {
+        Dlg.styleLegacy(this, dlg);
+    }
+
+    /**
+     * 打开设置时对一次：magpie 网页里改过局域网共享的话，以那边为准回写壳。
+     *
+     * <p>只在读到明确值时改，读不到（网关没起来）不动 —— 否则会把用户刚改的
+     * 值当成「对方是关的」又写回去。
+     */
+    private void syncLanFromMagpie() {
+        new Thread(() -> {
+            final Boolean now = LanSync.current(this);
+            if (now == null) {
+                return; // 网关没起来/读不到：什么都不动
+            }
+            final boolean shell = Prefs.lan(this);
+            if (now == shell) {
+                return; // 两边已一致
+            }
+            if (LanSync.hasPending()) {
+                // 壳这边有待同步的意图（用户刚拨/上次 POST 没成功）：把壳的值推过去，
+                // 绝不反过来用 magpie 旧值把开关改回去。
+                LanSync.pushIfNeeded(this);
+                runOnUiThread(() -> {
+                    if (lan.isChecked() != shell) {
+                        lan.setChecked(shell);
+                    }
+                    Toast.makeText(this, "正在把壳里的局域网设置同步到 magpie…",
+                            Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
+            // 壳没有待同步意图：说明是用户在 magpie 网页里改的，以 magpie 为准回写壳。
+            runOnUiThread(() -> {
+                Prefs.setLan(this, now);
+                lan.setChecked(now);
+                Toast.makeText(this,
+                        now ? "已按 magpie 的设置开启局域网共享"
+                                : "magpie 里的局域网共享是关的，已同步",
+                        Toast.LENGTH_SHORT).show();
+            });
+        }, "magpie-lan-read").start();
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // M3 主题
+
+    private void paint() {
+        int surface = c[M3.SURFACE];
+        findViewById(R.id.settings_root).setBackgroundColor(surface);
+        ((TextView) findViewById(R.id.settings_title)).setTextColor(c[M3.ON_SURFACE]);
+
+        int[] cards = {R.id.card_port, R.id.card_lan, R.id.card_background,
+                R.id.card_background_guide, R.id.card_units};
+        for (int id : cards) {
+            View card = findViewById(id);
+            card.setBackground(ui.card(18));
+            if (ui.style.elevationDp > 0) {
+                card.setElevation(ui.dp(ui.style.elevationDp));
+            } else {
+                card.setElevation(ui.dp(1));
+            }
+        }
+
+        int[] labels = {R.id.label_port, R.id.label_web_memory, R.id.label_background_guide,
+                R.id.label_units};
+        for (int id : labels) {
+            ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE]);
+        }
+        int[] hints = {R.id.hint_port, R.id.hint_lan, R.id.hint_web_memory,
+                R.id.hint_background_guide, R.id.hint_units};
+        for (int id : hints) {
+            ((TextView) findViewById(id)).setTextColor(c[M3.ON_SURFACE_VARIANT]);
+        }
+
+        field(port);
+        field(webReleaseCustomMinutes);
+        lan.refreshTheme(ui);
+        lan.setTextColor(c[M3.ON_SURFACE]);
+
+        // 镜像选择框已移到更新设置页，这里不再有
+
+        outlined(findViewById(R.id.open_notification_settings));
+        outlined(findViewById(R.id.open_battery_settings));
+        outlined(findViewById(R.id.open_background_guide));
+
+        filled(findViewById(R.id.save));
+        tonal(findViewById(R.id.restart));
+    }
+
+    /** 输入框：M3 filled text field 的简化版。 */
+    private void field(EditText e) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(c[M3.SURFACE_CONTAINER_HIGHEST]);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), c[M3.OUTLINE_VARIANT]);
+        e.setBackground(bg);
+        e.setTextColor(c[M3.ON_SURFACE]);
+        e.setHintTextColor(c[M3.ON_SURFACE_VARIANT]);
+    }
+
+    /** 白底幽灵按钮：v3 次操作（Dlg 里次按钮同款：白卡底 + 深字）。 */
+    private void outlined(Button b) {
+        b.setBackground(ui.card(14));
+        b.setTextColor(c[M3.ON_SURFACE]);
+        b.setAllCaps(false);
+        b.setStateListAnimator(null);
+    }
+
+    /** v3 主操作：PRIMARY → TERTIARY 渐变满宽按钮（和菜单主卡同一条渐变）。 */
+    private void filled(Button b) {
+        b.setBackground(Dlg.primaryGradient(ui, 20));
+        b.setTextColor(c[M3.ON_PRIMARY]);
+        b.setAllCaps(false);
+        b.setStateListAnimator(null);
+    }
+
+    /** 「立即重启网关」是次操作：白底幽灵按钮。 */
+    private void tonal(Button b) {
+        outlined(b);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** 关闭自身 App：结束 Activity 再杀掉进程，前台服务、通知、恢复循环一起停。 */
+    /**
+     * 重启整个 App：用 AlarmManager 定一个延迟 PendingIntent 冷启动 NativeHome，
+     * 然后结束自己并杀掉旧进程。
+     *
+     * <p>原先「先 startActivity 再 postDelayed 杀进程」有竞态：新 Activity 在同一
+     * 进程里刚起来就被 killProcess 一起杀掉，表现为直接退出、没重启。改成闹钟在
+     * 进程被杀之后触发，冷启动一个全新实例，稳。
+     */
+    private void restartApp() {
+        try {
+            Intent i = new Intent(this, NativeHome.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, 0, i,
+                    android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                            | android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.app.AlarmManager am =
+                    (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am != null) {
+                // 用 set（非 setExact）：不需要精确闹钟权限，500ms 后把新实例拉起来。
+                am.set(android.app.AlarmManager.RTC,
+                        System.currentTimeMillis() + 500, pi);
+            } else {
+                startActivity(i);
+            }
+        } catch (Exception e) {
+            android.util.Log.w("MagpieSettings", "重启 App 失败: " + e);
+            try {
+                Intent i = new Intent(this, NativeHome.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                startActivity(i);
+            } catch (Exception ignored) {
+            }
+        }
+        setResult(RESULT_OK);
+        finishAndRemoveTask();
+        // 给闹钟留出被系统接收的时间，再杀旧进程（新实例由闹钟冷启动）
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                () -> android.os.Process.killProcess(android.os.Process.myPid()), 300);
+    }
+}

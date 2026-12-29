@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 更新设置页：magpie 内核 / App 更新 / 下载镜像，三张分类卡。 -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/update_settings_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true"
+    android:scrollbars="none">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="24dp">
+
+        <TextView
+            android:id="@+id/update_settings_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginBottom="14dp"
+            android:text="@string/update_settings_title"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <!-- ========== magpie 内核：只有更新渠道 ========== -->
+        <LinearLayout
+            android:id="@+id/card_core_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/label_core_group"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="magpie 内核"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/label_core_channel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/update_settings_core_channel"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hint_core_channel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/update_settings_core_hint"
+                android:textSize="12sp" />
+
+            <!-- 分段选择由代码填进这里（稳定版 / 测试版），见 UpdateSettingsActivity -->
+            <LinearLayout
+                android:id="@+id/core_seg"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <!-- ========== App 更新：渠道 + 自动检查开关 ========== -->
+        <LinearLayout
+            android:id="@+id/card_shell_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/label_shell_group"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="App 更新"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <!-- 壳软件更新渠道 -->
+            <TextView
+                android:id="@+id/label_shell_channel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/update_settings_shell_channel"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hint_shell_channel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/update_settings_shell_hint"
+                android:textSize="12sp" />
+
+            <!-- 分段选择由代码填进这里（稳定版 / 测试版），见 UpdateSettingsActivity -->
+            <LinearLayout
+                android:id="@+id/shell_seg"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
+
+            <!-- 自动检查更新：不再单独占一张卡，也不再另起「App 更新」行 -->
+            <com.magpie.android.ToggleSwitch
+                android:id="@+id/app_auto_check"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="18dp"
+                android:text="@string/settings_shell_auto_check"
+                android:textSize="14.5sp" />
+
+            <TextView
+                android:id="@+id/hint_app_auto_check"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_shell_auto_check_hint"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- ========== 下载镜像：对 magpie 内核与 App 更新同时生效 ========== -->
+        <LinearLayout
+            android:id="@+id/card_mirror"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/label_mirror"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="下载镜像"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hint_shell_mirror"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/update_settings_shell_mirror_hint"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/shell_mirror_value"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/shell_mirror_add"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:text="@string/settings_shell_add_mirror"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <!-- 保存并重启 -->
+        <Button
+            android:id="@+id/update_settings_save"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="6dp"
+            android:text="@string/update_settings_save_restart"
+            android:textSize="16sp" />
+    </LinearLayout>
+</ScrollView>
