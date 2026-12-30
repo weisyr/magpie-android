@@ -61,6 +61,8 @@ import java.util.concurrent.Executors;
 public class NativeHome extends Activity {
 
     private static final String TAG = "MagpieNative";
+    /** 菜单里打开更新页：安装成功回来要连菜单抽屉一起关，所以要结果。 */
+    private static final int REQ_UPDATE_PAGE = 42;
     /** 从网页「原生菜单」按钮进来时，直接弹菜单。 */
     public static final String EXTRA_OPEN_MENU = "open_menu";
     /** 从网页菜单委派过来时，用它带 group*1000+index 让本 Activity 执行某条菜单动作。 */
@@ -525,6 +527,14 @@ public class NativeHome extends Activity {
         if (requestCode == FileManager.REQ_IMPORT_FILE) {
             if (resultCode == RESULT_OK && data != null) {
                 FileManager.onFilePicked(this, ui, data.getData());
+            }
+            return;
+        }
+        if (requestCode == REQ_UPDATE_PAGE) {
+            // 只有「下载并安装」成功才关抽屉：检查/失败/回滚回来菜单照常留着。
+            if (resultCode == RESULT_OK && data != null
+                    && data.getBooleanExtra(UpdateActivity.EXTRA_INSTALLED, false)) {
+                MenuSheet.closeMenu();
             }
             return;
         }
@@ -1955,17 +1965,18 @@ public class NativeHome extends Activity {
                         FileManager.open(this, ui, FileManager.root(this));
                         break;
                     case 3:
-                        CacheCleaner.show(this, ui);
+                        startActivity(new Intent(this, StorageActivity.class));
                         break;
                     default:
-                        CacheCleaner.show(this, ui);
+                        startActivity(new Intent(this, StorageActivity.class));
                         break;
                 }
                 break;
             case 3: // 更新：检查内核 / 检查App / 更新设置
                 switch (index) {
                     case 0:
-                        startActivity(new Intent(this, UpdateActivity.class));
+                        startActivityForResult(new Intent(this, UpdateActivity.class),
+                                REQ_UPDATE_PAGE);
                         break;
                     case 1:
                         ShellUpdateFlow.checkNow(this, this::styleDialog);

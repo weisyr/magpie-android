@@ -332,6 +332,12 @@ final class Ui {
      *
      * @param radiusDp 圆角，卡片建议 22、大面板 28
      */
+    /** 白卡片按钮同款描边色：浅色是 15% 的 on-surface，深色用 OUTLINE_VARIANT。 */
+    int hairStroke() {
+        return M3.dark(ctx) ? c[M3.OUTLINE_VARIANT]
+                : ((c[M3.ON_SURFACE] & 0x00FFFFFF) | 0x26000000);
+    }
+
     GradientDrawable card(float radiusDp) {
         int fill = M3.dark(ctx) ? c[M3.SURFACE_CONTAINER_HIGH]
                 : c[M3.SURFACE_CONTAINER_LOWEST];
@@ -345,10 +351,8 @@ final class Ui {
             d.setStroke(Math.max(1, dp(1f)), c[M3.OUTLINE_VARIANT]);
             return d;
         }
-        // 深色：中性发丝线；浅色：8% 的 on-surface，几乎看不见但保证边缘分开
-        int hair = M3.dark(ctx) ? c[M3.OUTLINE_VARIANT]
-                : ((c[M3.ON_SURFACE] & 0x00FFFFFF) | 0x26000000);
-        return roundStroke(fill, radiusDp, hair, 1);
+        // 深色：中性发丝线；浅色：15% 的 on-surface，几乎看不见但保证边缘分开
+        return roundStroke(fill, radiusDp, hairStroke(), 1);
     }
 
     /**
@@ -880,6 +884,17 @@ final class Ui {
     static final int BTN_PRIMARY = 0;
     static final int BTN_GRADIENT = 1;
     static final int BTN_GHOST = 2;
+    /** 描边胶囊按钮高度 = ON/OFF 开关实测高度（ToggleSwitch 单一出处）。 */
+    static final float PILL_BTN_H_DP = ToggleSwitch.MEASURED_H_DP;
+
+    /** 描边胶囊按钮定高：与 ON/OFF 开关实测同高，文字居中。手写同款按钮也走这里。 */
+    void pillButtonHeight(TextView b) {
+        int h = dp(PILL_BTN_H_DP);
+        b.setMinHeight(h);
+        b.setHeight(h);
+        b.setIncludeFontPadding(false);
+        b.setGravity(Gravity.CENTER);
+    }
     static final int BTN_CARD = 3;
 
     /**
@@ -891,16 +906,31 @@ final class Ui {
         TextView b = text(s, sizeSp, fgRole, true);
         b.setGravity(Gravity.CENTER);
         noWrap(b);
-        if (minHp > 0) {
-            b.setMinHeight(dp(minHp));
+        if (style == BTN_GHOST) {
+            // 描边胶囊按钮全站与 ON/OFF 开关同高：调用方传的 minHeight/竖 padding
+            // 不再生效，定高 + 零竖 padding，文字靠 CENTER 居中，字号不动。
+            pillButtonHeight(b);
+            if (minWp > 0) {
+                b.setMinWidth(dp(minWp));
+            }
+            b.setPadding(dp(padHp), 0, dp(padHp), 0);
+        } else {
+            if (minHp > 0) {
+                b.setMinHeight(dp(minHp));
+            }
+            if (minWp > 0) {
+                b.setMinWidth(dp(minWp));
+            }
+            b.setPadding(dp(padHp), dp(padVp), dp(padHp), dp(padVp));
         }
-        if (minWp > 0) {
-            b.setMinWidth(dp(minWp));
+        if (style == BTN_PRIMARY || style == BTN_GRADIENT) {
+            // 彩色主按钮：底色 10% 不透明度 + 白按钮同款描边，文字黑色（ON_SURFACE）
+            b.setTextColor(c[M3.ON_SURFACE]);
         }
-        b.setPadding(dp(padHp), dp(padVp), dp(padHp), dp(padVp));
         switch (style) {
             case BTN_PRIMARY:
-                clickable(b, round(c[M3.PRIMARY], radiusDp));
+                clickable(b, roundStroke((c[M3.PRIMARY] & 0x00FFFFFF) | 0x1A000000,
+                        radiusDp, hairStroke(), 1f));
                 break;
             case BTN_GRADIENT:
                 b.setBackground(Dlg.primaryGradient(this, radiusDp));
@@ -1328,6 +1358,10 @@ final class Ui {
     // ------------------------------------------------------------------
     // 进度条（额度用）
     // ------------------------------------------------------------------
+
+    /** 供应商卡片大进度条高（主页 + 供应商管理页共用）：比默认 9 细，
+     *  但仍粗于卡内账号条的 4.5，层级不倒挂。 */
+    static final float PROVIDER_BAR_DP = 6f;
 
     /**
      * 一条细进度条。remaining 是「还剩多少」（0..100）。剩余越低越危险，

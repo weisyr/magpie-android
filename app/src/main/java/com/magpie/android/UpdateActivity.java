@@ -29,6 +29,8 @@ public class UpdateActivity extends Activity {
     private static final String TAG = "MagpieUpdate";
     /** 壳子包首次安装、手机上没有内核时自动进入并直接下载内核。 */
     public static final String EXTRA_AUTO_INSTALL = "auto_install";
+    /** 结果 Intent 标记：这次是「下载并安装」成功（回滚成功不带）。宿主据此关菜单抽屉。 */
+    public static final String EXTRA_INSTALLED = "installed";
 
     private TextView curVersion;
     private TextView latestVersion;
@@ -45,6 +47,10 @@ public class UpdateActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
     private boolean autoInstall;
+    /** 说明区容器与当前显示的说明 View：showRelease 反复调用时换子 View，不摘占位。 */
+    private android.view.ViewGroup notesSlot;
+    private View notesShown;
+    private int notesIndex;
     /** v3 样式工具：白卡 / 渐变按钮都走它。 */
     private Ui uiKit;
 
@@ -81,6 +87,9 @@ public class UpdateActivity extends Activity {
         latestVersion = findViewById(R.id.latest_version);
         status = findViewById(R.id.update_status);
         notes = findViewById(R.id.notes);
+        notesSlot = (android.view.ViewGroup) notes.getParent();
+        notesIndex = notesSlot.indexOfChild(notes);
+        notesShown = notes;
         progress = findViewById(R.id.progress);
         check = findViewById(R.id.check);
         updateNow = findViewById(R.id.update_now);
@@ -184,7 +193,7 @@ public class UpdateActivity extends Activity {
     /** v3 主操作：PRIMARY → TERTIARY 渐变（和菜单主卡同一条渐变）。 */
     private void filled(Button b, int[] c) {
         b.setBackground(Dlg.primaryGradient(uiKit, 20));
-        b.setTextColor(c[M3.ON_PRIMARY]);
+        b.setTextColor(c[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setAlpha(b.isEnabled() ? 1f : 0.45f);
@@ -205,6 +214,7 @@ public class UpdateActivity extends Activity {
     }
 
     private void showTestResult(String result) {
+        if (!alive()) return;
         Dlg.show(this, uiKit, getString(R.string.update_test_result), result,
                 null, getString(android.R.string.ok), null, null, null);
     }
@@ -237,7 +247,7 @@ public class UpdateActivity extends Activity {
             if (v.length() == 0) {
                 return;
             }
-            ui.post(() -> curVersion.setText(v));
+            ui.post(() -> { if (alive()) curVersion.setText(v); });
         }, "magpie-version").start();
     }
 
@@ -261,6 +271,7 @@ public class UpdateActivity extends Activity {
                 final String localFinal = local;
                 ui.post(() -> {
                     busy = false;
+                    if (!alive()) return;
                     showRelease(rel);
                     curVersion.setText(localFinal.length() > 0 ? localFinal : "?");
                     setUpdateEnabled(rel.hasAsset());
@@ -291,6 +302,7 @@ public class UpdateActivity extends Activity {
                 final String why = e.getMessage();
                 ui.post(() -> {
                     busy = false;
+                    if (!alive()) return;
                     status.setText("检查失败：" + why + "\n可点「更换更新源」换镜像后重试。");
                     paint();
                     if (loud) {
@@ -303,18 +315,36 @@ public class UpdateActivity extends Activity {
 
     private void showRelease(Updater.Release rel) {
         latestVersion.setText(rel.version);
-        // 复用供应商管理插件说明页的 Markdown 渲染器
-        android.view.ViewGroup parent =
-                (android.view.ViewGroup) notes.getParent();
-        int idx = parent.indexOfChild(notes);
-        parent.removeViewAt(idx);
+        // 复用供应商管理插件说明页的 Markdown 渲染器。
+        // 旧写法每次都摘 notes 占位再塞渲染 View：第一次摘掉后 notes 就没父容器了，
+        // 第二次检查（或进页已显示缓存版再点检查）notes.getParent() 为 null 直接崩，
+        // 进程没了，更新页和底下的菜单抽屉一起销毁。改成记住容器与当前子 View 反复换。
+        View next;
         if (rel.notes != null && rel.notes.trim().length() > 0) {
-            parent.addView(PluginMarkdown.renderView(this, new Ui(this),
-                    rel.notes.trim()), idx);
+            next = PluginMarkdown.renderView(this, new Ui(this), rel.notes.trim());
         } else {
             notes.setText("（这一版没有说明）");
-            parent.addView(notes, idx);
+            next = notes;
         }
+        if (next == notesShown) {
+            return;
+        }
+        if (next.getParent() != null) {
+            ((android.view.ViewGroup) next.getParent()).removeView(next);
+        }
+        int idx = notesSlot.indexOfChild(notesShown);
+        if (idx < 0) {
+            idx = Math.min(notesIndex, notesSlot.getChildCount());
+        } else {
+            notesSlot.removeViewAt(idx);
+        }
+        notesSlot.addView(next, idx);
+        notesShown = next;
+    }
+
+    /** 异步回调回来时页面还在不在：用户已退出就别再碰 View/弹 Toast/开弹窗。 */
+    private boolean alive() {
+        return !isFinishing() && !isDestroyed();
     }
 
     private void installNow() {
@@ -359,6 +389,7 @@ public class UpdateActivity extends Activity {
             final String bad = failure;
             ui.post(() -> {
                 busy = false;
+                if (!alive()) return;
                 check.setEnabled(true);
                 check.setAlpha(1f);
                 if (ok != null) {
@@ -370,7 +401,8 @@ public class UpdateActivity extends Activity {
                     // 换上的二进制要重启才跑得起来；重启完 WebView 会自己重新加载
                     GatewayService.restart(UpdateActivity.this);
                     Toast.makeText(this, "已更新到 " + ok, Toast.LENGTH_LONG).show();
-                    setResult(RESULT_OK);
+                    // 安装成功：销毁本页，宿主收到标记后连菜单抽屉一起关。
+                    setResult(RESULT_OK, new Intent().putExtra(EXTRA_INSTALLED, true));
                     ui.postDelayed(this::finish, 1200);
                 } else {
                     Updater.markFailed(bad);
@@ -405,6 +437,7 @@ public class UpdateActivity extends Activity {
             final String bad = failure;
             ui.post(() -> {
                 busy = false;
+                if (!alive()) return;
                 if (bad == null) {
                     showLocalVersion();
                     status.setText(R.string.update_rollback_done);

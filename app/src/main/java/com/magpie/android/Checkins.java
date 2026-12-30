@@ -427,12 +427,23 @@ final class Checkins {
                 harvestQuota(ctx, q);
             }
         }
+        java.util.Set<String> purgeNames = new java.util.HashSet<>();
         for (int i = 0; i < quotas.length(); i++) {
             JSONObject q = NativeData.at(quotas, i);
             if (q == null) {
                 continue;
             }
             String who = displayAccount(q);
+            String provider = NativeData.str(q, "provider", "");
+            String by = NativeData.str(q, "checkinBy", "");
+            // 核心没声明签到能力的供应商（Muse AI 这类）：不是签到，
+            // 一行都不该有。不看 row 有没有 checkin 字段——旧版本按
+            // 宽松口径写进去的当天日志（可能来自落盘/state 路径）
+            // 也要按供应商名清掉，不能留在日志里冒充签到。
+            if (state != null && !isCapable(state, provider, by)) {
+                purgeNames.add(displayProvider(q));
+                continue;
+            }
             JSONObject c = q.optJSONObject("checkin");
             if (c == null) {
                 continue;
@@ -445,24 +456,14 @@ final class Checkins {
             if (outcome.isEmpty()) {
                 continue;
             }
-            String provider = NativeData.str(q, "provider", "");
-            String by = NativeData.str(q, "checkinBy", "");
-            if (!isCapable(state, provider, by)) {
-                // 插件没提供签到能力：quotas 的 checkin 不是签到，
-                // 不记；今天误记过的顺手清掉。
-                if (state != null) {
-                    java.util.Set<String> names =
-                            new java.util.HashSet<>();
-                    names.add(displayProvider(q));
-                    SignCenter.purgeTodayByProvider(ctx, names);
-                }
-                continue;
-            }
             String vendorKey = !by.isEmpty() ? by : vendorOf(provider);
             SignCenter.account(ctx, vendorKey, displayProvider(q),
                     harvestQuota(ctx, q),
                     who, outcome, creditOf(c),
                     NativeData.str(c, "msg", ""), atMs(c));
+        }
+        if (!purgeNames.isEmpty()) {
+            SignCenter.purgeTodayByProvider(ctx, purgeNames);
         }
     }
 
@@ -1250,11 +1251,23 @@ final class Checkins {
                     out.put("plugin:" + id, on);
                 }
             }
+            // 补回 pluginCheckins 里有、但 checkinPlugins 数组里没出现的
+            // 插件——只补确实有签到能力的（isCapable）：小浣熊由壳滑块领取、
+            // 核心不声明 auth.checkin；WorkBuddy AI 这类继承内置能力的变体
+            // 也只在 pluginCheckins 有开关。Muse/CloudBase 没能力，
+            // isCapable=false，不会混回来。
+            if (pc != null) {
+                java.util.Iterator<String> it = pc.keys();
+                while (it.hasNext()) {
+                    String id = it.next();
+                    String key = "plugin:" + id;
+                    if (!out.containsKey(key) && isCapable(state, id, null)) {
+                        out.put(key, pc.optBoolean(id, false));
+                    }
+                }
+            }
             // 中转签到：只列核心声明的 checkinRelays，开关值读声明里的 on
             // （settings.relayCheckins 的有效值核心已经算好）。
-            // 不再补 pluginCheckins 里有、声明数组里没有的插件：没声明
-            // auth.checkin 的插件核心根本不会签它，列个开关只会误导
-            // （CloudBase/Muse 就是这么混进自动签到名单的）。
             JSONArray rs = state.optJSONArray("checkinRelays");
             if (rs != null) {
                 for (int i = 0; i < rs.length(); i++) {
@@ -1317,6 +1330,16 @@ final class Checkins {
      */
     static int offAccountCount(JSONObject state, String vendor,
                                java.util.List<org.json.JSONObject> list) {
+        return offAccountCount(state, vendor, list, null);
+    }
+
+    /**
+     * 同 {@link #offAccountCount(JSONObject, String, java.util.List)}，但
+     * exclude 里的 checkinKey（壳因额度失败自动关掉的）不算。
+     */
+    static int offAccountCount(JSONObject state, String vendor,
+                               java.util.List<org.json.JSONObject> list,
+                               java.util.Set<String> exclude) {
         try {
             JSONObject st = state.optJSONObject("settings");
             JSONArray off = st == null ? null : st.optJSONArray("checkinOff");
@@ -1335,7 +1358,8 @@ final class Checkins {
                 int n = 0;
                 for (org.json.JSONObject q : list) {
                     String key = NativeData.str(q, "checkinKey", "");
-                    if (!key.isEmpty() && offSet.contains(key)) {
+                    if (!key.isEmpty() && offSet.contains(key)
+                            && (exclude == null || !exclude.contains(key))) {
                         n++;
                     }
                 }
@@ -1345,6 +1369,9 @@ final class Checkins {
             java.util.Set<String> pre = diskPrefixes(vendor);
             int n = 0;
             for (String k : offSet) {
+                if (exclude != null && exclude.contains(k)) {
+                    continue;
+                }
                 int bar = k.indexOf('|');
                 if (bar > 0 && prefixMatches(pre, k.substring(0, bar))) {
                     n++;
@@ -1359,6 +1386,60 @@ final class Checkins {
     /** 额度读取失败：quotas 行带 error（403/超时/读不到都算）。 */
     static boolean quotaFailed(JSONObject q) {
         return q != null && !NativeData.str(q, "error", "").isEmpty();
+    }
+
+    /**
+     * 账号掉线（登录失效、需要重新登录）判定——不等于额度读取失败。
+     * 只有核心明确说登录不行了才算：
+     * 1) provider 快照 logins[].lapsed 非空（核心：登录失效要重登）；
+     * 2) accountRests 里有生效的 why="auth"（RestAlert 口径：需要重新登录）；
+     * 3) 额度行 error 文本明确是登录失效（401 / signed out / 重新登录等）。
+     * 超时、限流、网络这类额度读取失败不算掉线。
+     */
+    static boolean offline(JSONObject q, JSONObject provider) {
+        if (q == null) {
+            return false;
+        }
+        return offlineUser(provider, NativeData.str(q, "user", ""),
+                NativeData.str(q, "error", ""));
+    }
+
+    /** 按账号 user + 错误文案判掉线（供应商管理页没有 quota 行时也能用）。 */
+    static boolean offlineUser(JSONObject provider, String user, String err) {
+        String user0 = user == null ? "" : user;
+        if (provider != null && !user0.isEmpty()) {
+            JSONObject acct = provider.optJSONObject("account");
+            JSONArray logins = NativeData.arr(acct, "logins");
+            for (int i = 0; i < logins.length(); i++) {
+                JSONObject l = NativeData.at(logins, i);
+                if (l != null
+                        && NativeData.str(l, "user", "").equalsIgnoreCase(user0)
+                        && !NativeData.str(l, "lapsed", "").isEmpty()) {
+                    return true;
+                }
+            }
+            java.util.List<JSONObject> rests = RestAlert.shown(provider, user0);
+            for (JSONObject r : rests) {
+                if (r != null && "auth".equals(NativeData.str(r, "why", ""))) {
+                    return true;
+                }
+            }
+        }
+        String err0 = err == null ? "" : err;
+        if (!err0.isEmpty()) {
+            String e = err0.toLowerCase(Locale.US);
+            if (e.contains("signed out") || e.contains("sign in again")
+                    || e.contains("sign-in has expired")
+                    || e.contains("token expired")
+                    || e.contains("invalid_grant")
+                    || e.contains("unauthorized")
+                    || e.matches("(?s).*\\b401\\b.*")
+                    || err0.contains("重新登录") || err0.contains("登录失效")
+                    || err0.contains("登录已过期") || err0.contains("未登录")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -102,6 +102,10 @@ public class McpManageActivity extends Activity {
     // 结果 JSON；testing 里的 kind 按钮变「测试中…」并禁用。
     private final Map<String, JSONObject> pipeResults = new HashMap<>();
     private final Set<String> pipeTesting = new HashSet<>();
+    /** 测试按钮/结果区引用（kind → 多处 view）：测试只原地更新这些 view，不重建整页。 */
+    private final Map<String, List<TextView>> pipeTestButtons = new HashMap<>();
+    private final Map<String, List<LinearLayout>> pipeResultBoxes = new HashMap<>();
+    private TextView allPipeTestBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -399,7 +403,12 @@ public class McpManageActivity extends Activity {
     /** 小胶囊按钮（检查/重连/编辑这类行内操作）。 */
     private TextView smallButton(String s, boolean primary, Runnable onClick) {
         TextView b = ui.button(s, primary ? Ui.BTN_PRIMARY : Ui.BTN_GHOST,
-                12.5f, primary ? M3.ON_PRIMARY : M3.PRIMARY, 12, 6, 34, 0, 999);
+                12.5f, primary ? M3.ON_PRIMARY : M3.PRIMARY, 12, 0,
+                primary ? Math.round(Ui.PILL_BTN_H_DP) : 0, 0, 999);
+        if (primary) {
+            b.setHeight(ui.dp(Ui.PILL_BTN_H_DP));
+            b.setIncludeFontPadding(false);
+        }
         b.setContentDescription(s);
         b.setOnClickListener(v -> onClick.run());
         return b;
@@ -2026,6 +2035,9 @@ public class McpManageActivity extends Activity {
         }
         LinearLayout list = pageList[1];
         list.removeAllViews();
+        pipeTestButtons.clear();
+        pipeResultBoxes.clear();
+        allPipeTestBtn = null;
         if (settings == null) {
             LinearLayout card = ui.card();
             card.setLayoutParams(ui.matchWrap(10));
@@ -2089,7 +2101,7 @@ public class McpManageActivity extends Activity {
         LinearLayout head = ui.row();
         head.setGravity(Gravity.CENTER_VERTICAL);
         View title = ui.cardTitle(R.drawable.ic_bot, "工具用的模型",
-                "MCP 工具干活时用哪个模型；自动=核心自己挑");
+                "MCP 工具干活时用哪个模型\n自动=核心自己挑");
         head.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         boolean allBusy = true;
@@ -2108,6 +2120,7 @@ public class McpManageActivity extends Activity {
             all.setEnabled(false);
             all.setAlpha(0.4f);
         }
+        allPipeTestBtn = all;
         head.addView(all);
         card.addView(head);
         // 联网搜索不在这张卡里（在下面「联网搜索设置」卡）。
@@ -2188,6 +2201,8 @@ public class McpManageActivity extends Activity {
                 test.setAlpha(0.4f);
             }
             row.addView(test);
+            pipeTestButtons.computeIfAbsent(kind[8],
+                    k -> new ArrayList<>()).add(test);
         }
         TextView pick = smallButton("选择", false,
                 () -> showModelPicker(kind));
@@ -2196,7 +2211,10 @@ public class McpManageActivity extends Activity {
         row.addView(pick, plp);
         box.addView(row);
         if (!kind[8].isEmpty()) {
-            box.addView(pipeResultView(kind[8]));
+            LinearLayout rbox = pipeResultView(kind[8]);
+            box.addView(rbox);
+            pipeResultBoxes.computeIfAbsent(kind[8],
+                    k -> new ArrayList<>()).add(rbox);
         }
         // 推理档位（看图/联网搜索有，核心给候选才显示）
         if (!kind[5].isEmpty()) {
@@ -2239,8 +2257,8 @@ public class McpManageActivity extends Activity {
             return;
         }
         pipeTesting.add(pipeKind);
-        pipeResults.remove(pipeKind);
-        renderModels();
+        // 原地更新：按钮变「…」、结果区变灰「测试中…」，行数/卡片高度不变，不重建整页
+        applyPipe(pipeKind);
         JSONObject body = new JSONObject();
         try {
             body.put("kind", pipeKind);
@@ -2262,17 +2280,83 @@ public class McpManageActivity extends Activity {
                     }
                     pipeResults.put(pipeKind, fail);
                 }
-                renderModels();
+                // 原地把「测试中…」换成结果，不重建整页（避免收起再展开的抖动）
+                applyPipe(pipeKind);
             });
         });
     }
 
     /** 一行的快速检测结果（搜索逐个 API 一行，失败行标红）。 */
-    private View pipeResultView(String pipeKind) {
+    private LinearLayout pipeResultView(String pipeKind) {
         LinearLayout box = ui.column();
+        fillPipeResult(box, pipeKind);
+        return box;
+    }
+
+    /**
+     * 测试进行中/结束后只原地更新按钮与这一行的结果区，不重建整页：
+     * 测试中把原结果行改成灰色「测试中…」（行数保持不变，卡片不收缩），
+     * 结束后换成通过/未通过（同一行）。
+     */
+    private void applyPipe(String pipeKind) {
+        List<TextView> btns = pipeTestButtons.get(pipeKind);
+        if (btns != null) {
+            boolean busy = pipeTesting.contains(pipeKind);
+            for (TextView b : btns) {
+                b.setText(busy ? "…" : "▶");
+                b.setEnabled(!busy);
+                b.setAlpha(busy ? 0.4f : 1f);
+            }
+        }
+        List<LinearLayout> boxes = pipeResultBoxes.get(pipeKind);
+        if (boxes != null) {
+            for (LinearLayout box : boxes) {
+                fillPipeResult(box, pipeKind);
+            }
+        }
+        boolean allBusy = true;
+        for (String k : PIPE_KINDS) {
+            if (!pipeTesting.contains(k)) {
+                allBusy = false;
+                break;
+            }
+        }
+        if (allPipeTestBtn != null) {
+            allPipeTestBtn.setEnabled(!allBusy);
+            allPipeTestBtn.setAlpha(allBusy ? 0.4f : 1f);
+        }
+    }
+
+    /** 按当前 pipeTesting / pipeResults 填结果区内容（测试中占住原来的行数）。 */
+    private void fillPipeResult(LinearLayout box, String pipeKind) {
+        box.removeAllViews();
+        if (pipeTesting.contains(pipeKind)) {
+            int gray = ui.col(M3.ON_SURFACE_VARIANT);
+            JSONObject old = pipeResults.get(pipeKind);
+            JSONArray searches = old == null ? new JSONArray()
+                    : arr(old, "searches");
+            if (searches.length() > 0) {
+                for (int i = 0; i < searches.length(); i++) {
+                    JSONObject part = searches.optJSONObject(i);
+                    if (part == null) {
+                        continue;
+                    }
+                    TextView t = ui.textColor(
+                            part.optString("name", "") + " · 测试中…",
+                            12, gray, false);
+                    t.setLayoutParams(ui.matchWrap(4));
+                    box.addView(t);
+                }
+            } else {
+                TextView t = ui.textColor("测试中…", 12, gray, false);
+                t.setLayoutParams(ui.matchWrap(6));
+                box.addView(t);
+            }
+            return;
+        }
         JSONObject c = pipeResults.get(pipeKind);
         if (c == null) {
-            return box;
+            return;
         }
         JSONArray searches = arr(c, "searches");
         if (searches.length() > 0) {
@@ -2286,7 +2370,7 @@ public class McpManageActivity extends Activity {
                 t.setLayoutParams(ui.matchWrap(4));
                 box.addView(t);
             }
-            return box;
+            return;
         }
         String[] said = pipeSaid(c);
         if (!said[0].isEmpty()) {
@@ -2295,7 +2379,6 @@ public class McpManageActivity extends Activity {
             t.setLayoutParams(ui.matchWrap(6));
             box.addView(t);
         }
-        return box;
     }
 
     /**

@@ -140,6 +140,10 @@ public class AddProviderActivity extends Activity {
     // 聚焦卡：全页只允许一个展开，展开项从分组卡里独立出来
     private boolean focusAnimating;
     private View focusCardRef;
+    // 从账号页「已掉线，添加同账号重登」进来：自动展开对应供应商并打开登录面板
+    private String reloginProvider = "";
+    private String reloginAccount = "";
+    private boolean reloginFocusDone;
     private View expansionRef;
     private boolean quotasLoading;
     private long quotasAt;
@@ -189,6 +193,17 @@ public class AddProviderActivity extends Activity {
             {"antigravity", "Antigravity", "Google AI Pro · Ultra · 免费", "0", "内置已退役，插件对新用户撤下", "1"},
     };
 
+    static final String EXTRA_RELOGIN_PROVIDER = "relogin_provider";
+    static final String EXTRA_RELOGIN_ACCOUNT = "relogin_account";
+
+    /** 账号页掉线账号点进来：带供应商 id + 账号名，打开供应商页并展开登录面板。 */
+    static void openForRelogin(Context ctx, String providerId, String account) {
+        Intent it = new Intent(ctx, AddProviderActivity.class);
+        it.putExtra(EXTRA_RELOGIN_PROVIDER, providerId == null ? "" : providerId);
+        it.putExtra(EXTRA_RELOGIN_ACCOUNT, account == null ? "" : account);
+        ctx.startActivity(it);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -197,9 +212,53 @@ public class AddProviderActivity extends Activity {
         if (savedInstanceState != null) {
             tab = savedInstanceState.getInt("tab", 0);
         }
+        Intent launch = getIntent();
+        if (launch != null) {
+            String rp = launch.getStringExtra(EXTRA_RELOGIN_PROVIDER);
+            if (rp != null) reloginProvider = rp;
+            String ra = launch.getStringExtra(EXTRA_RELOGIN_ACCOUNT);
+            if (ra != null) reloginAccount = ra;
+        }
         buildShell();
         loadCatalog();
         loadPlugins();
+    }
+
+    /**
+     * 掉线账号跳转过来的供应商在供应商页里的展开 key：
+     * 已登录账号区（acct:<id>）→ 插件订阅行（psub:<pid>）→ 内置订阅行（sub:<id>）。
+     */
+    private String reloginKeyFor(String providerId) {
+        String pid = providerId == null ? "" : providerId;
+        if (pid.isEmpty()) {
+            return "";
+        }
+        for (JSONObject p : addedProviders()) {
+            String id = str(p, "id");
+            if (pid.equals(id) || pid.equals(str(p, "preset"))) {
+                return "acct:" + id;
+            }
+            JSONObject account = p.optJSONObject("account");
+            if (account != null && pid.equals(str(account, "agent"))) {
+                return "acct:" + id;
+            }
+            JSONObject sub = pluginSubForProvider(p);
+            if (sub != null && (pid.equals(str(sub, "pid"))
+                    || pid.equals(str(sub, "id")))) {
+                return "acct:" + id;
+            }
+        }
+        for (JSONObject sub : pluginSubs()) {
+            if (pid.equals(str(sub, "pid")) || pid.equals(str(sub, "id"))) {
+                return "psub:" + str(sub, "pid");
+            }
+        }
+        for (String[] sub : SUBS) {
+            if (pid.equals(sub[0])) {
+                return "sub:" + sub[0];
+            }
+        }
+        return "";
     }
 
     @Override
@@ -1279,13 +1338,34 @@ public class AddProviderActivity extends Activity {
      * 带小标签的列表行：标题后面依次追加「已关闭 / 套餐 / 🈶封号风险」等真实标签。
      * 标签来自接口/静态表，不编造；只加有值的。
      */
+    /** 掉线警告底：无描边、上下透明的淡红竖向渐变（只在收起时显示）。 */
+    private GradientDrawable offlineWarnBg() {
+        int c = ui.col(M3.ERROR_CONTAINER);
+        int clear = c & 0x00FFFFFF;
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{clear, c, clear});
+        d.setCornerRadius(ui.dp(12));
+        return d;
+    }
+
     private View taggedRow(View icon, String title, String sub, View trailing,
                            Runnable onClick, String[] tags) {
+        return taggedRow(icon, title, sub, trailing, onClick, tags, false, false);
+    }
+
+    private View taggedRow(View icon, String title, String sub, View trailing,
+                           Runnable onClick, String[] tags, boolean offline,
+                           boolean warn) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         row.setMinimumHeight(ui.dp(56));
-        ui.clickable(row, ui.round(0, 12));
+        if (warn) {
+            ui.clickable(row, offlineWarnBg());
+        } else {
+            ui.clickable(row, ui.round(0, 12));
+        }
         if (icon != null) row.addView(icon);
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
@@ -1312,7 +1392,8 @@ public class AddProviderActivity extends Activity {
         }
         texts.addView(titleRow);
         if (sub != null && !sub.isEmpty()) {
-            TextView st = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
+            TextView st = ui.text(sub, 12,
+                    offline ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
             st.setMaxLines(2);
             st.setEllipsize(TextUtils.TruncateAt.END);
             st.setLayoutParams(ui.matchWrap(2));
@@ -1395,17 +1476,29 @@ public class AddProviderActivity extends Activity {
 
     private View listRow(View icon, CharSequence title, String sub, View trailing,
                          Runnable onClick) {
-        return listRowWithBadge(icon, title, null, sub, trailing, onClick);
+        return listRowWithBadge(icon, title, null, sub, trailing, onClick,
+                false, false);
+    }
+
+    private View listRowWithBadge(View icon, CharSequence title, View badge,
+                                  String sub, View trailing, Runnable onClick) {
+        return listRowWithBadge(icon, title, badge, sub, trailing, onClick,
+                false, false);
     }
 
     /** 同 listRow，但标题后可跟一枚小标签（模型倍率/免费等）。 */
     private View listRowWithBadge(View icon, CharSequence title, View badge,
-                                  String sub, View trailing, Runnable onClick) {
+                                  String sub, View trailing, Runnable onClick,
+                                  boolean offline, boolean warn) {
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         row.setMinimumHeight(ui.dp(56));
-        ui.clickable(row, ui.round(0, 12));
+        if (warn) {
+            ui.clickable(row, offlineWarnBg());
+        } else {
+            ui.clickable(row, ui.round(0, 12));
+        }
         if (icon != null) row.addView(icon);
         LinearLayout texts = ui.column();
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
@@ -1428,7 +1521,8 @@ public class AddProviderActivity extends Activity {
             texts.addView(t);
         }
         if (sub != null && !sub.isEmpty()) {
-            TextView s = ui.text(sub, 12, M3.ON_SURFACE_VARIANT, false);
+            TextView s = ui.text(sub, 12,
+                    offline ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
             s.setMaxLines(2);
             s.setEllipsize(TextUtils.TruncateAt.END);
             s.setLayoutParams(ui.matchWrap(2));
@@ -1633,7 +1727,12 @@ public class AddProviderActivity extends Activity {
 
     private TextView compactButton(String s, boolean primary, Runnable onClick) {
         TextView b = ui.button(s, primary ? Ui.BTN_PRIMARY : Ui.BTN_GHOST,
-                13, primary ? M3.ON_PRIMARY : M3.PRIMARY, 12, 7, 36, 52, 999);
+                13, primary ? M3.ON_PRIMARY : M3.PRIMARY, 12, 0,
+                primary ? Math.round(Ui.PILL_BTN_H_DP) : 0, 52, 999);
+        if (primary) {
+            b.setHeight(ui.dp(Ui.PILL_BTN_H_DP));
+            b.setIncludeFontPadding(false);
+        }
         b.setContentDescription(s);
         b.setOnClickListener(v -> onClick.run());
         return b;
@@ -2233,7 +2332,7 @@ public class AddProviderActivity extends Activity {
         summaryText.setContentDescription("账号实时汇总");
         head.addView(summaryText);
         double leftPct = quotaCards.isEmpty() ? -1 : QuotaAgg.headlineLeft(quotaCards);
-        if (leftPct >= 0) head.addView(ui.quotaBar(leftPct));
+        if (leftPct >= 0) head.addView(ui.quotaBar(leftPct, leftPct, Ui.PROVIDER_BAR_DP));
         box.addView(head);
 
         boolean hasActive = false;
@@ -2293,13 +2392,59 @@ public class AddProviderActivity extends Activity {
         return null;
     }
 
+    /** 这个账号是否掉线（登录失效，需要重新登录）。 */
+    private boolean accountOffline(JSONObject p, JSONObject l, JSONObject q) {
+        String u = str(l, "user");
+        if (u.isEmpty()) u = str(l, "alias");
+        return Checkins.offlineUser(p, u, q == null ? "" : str(q, "error"));
+    }
+
+    /** 这家供应商有几个账号掉线（登录失效）。 */
+    private int offlineAccountsOf(JSONObject p) {
+        if (p == null) return 0;
+        int n = 0;
+        Set<String> seen = new HashSet<>();
+        JSONObject account = p.optJSONObject("account");
+        for (JSONObject l : objects(arr(account, "logins"))) {
+            if (l.has("on") && !l.optBoolean("on")) continue;
+            String user = str(l, "user");
+            if (!seen.add("l|" + user)) continue;
+            JSONObject q = quotaForAccount(p, user, str(l, "alias"));
+            if (accountOffline(p, l, q)) n++;
+        }
+        for (JSONObject k : objects(arr(p, "keyList"))) {
+            if (k.has("on") && !k.optBoolean("on")) continue;
+            String user = str(k, "user");
+            if (user.isEmpty()) user = str(k, "alias");
+            if (!seen.add("k|" + user + "|" + str(k, "masked"))) continue;
+            JSONObject q = quotaForAccount(p, user, str(k, "alias"));
+            if (accountOffline(p, k, q)) n++;
+        }
+        return n;
+    }
+
+    private int offlineAccountsOf(List<JSONObject> ps) {
+        int n = 0;
+        if (ps != null) {
+            for (JSONObject p : ps) n += offlineAccountsOf(p);
+        }
+        return n;
+    }
+
     private View accountCard(JSONObject p, JSONObject l, boolean isKey,
                              String title, boolean on, boolean preferred,
                              JSONObject q, boolean onlyAccount,
                              List<JSONObject[]> accounts) {
         LinearLayout card = ui.column();
-        card.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER), 18,
-                ui.col(M3.OUTLINE_VARIANT), 1));
+        boolean offline = accountOffline(p, l, q);
+        if (offline) {
+            // 掉线账号：和账号页同款淡红卡底 + 细红描边
+            card.setBackground(ui.roundStroke(ui.col(M3.ERROR_CONTAINER), 18,
+                    (ui.col(M3.ERROR) & 0x00FFFFFF) | 0x66000000, 1));
+        } else {
+            card.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER), 18,
+                    ui.col(M3.OUTLINE_VARIANT), 1));
+        }
         card.setPadding(ui.dp(8), ui.dp(10), ui.dp(10), ui.dp(10));
         LinearLayout.LayoutParams clp = ui.matchWrap(6);
         card.setLayoutParams(clp);
@@ -2335,8 +2480,9 @@ public class AddProviderActivity extends Activity {
         });
 
         titleBox.addView(nameRow);
-        TextView teaser = ui.text(accountTeaser(q, l, on), 12,
-                M3.ON_SURFACE_VARIANT, false);
+        TextView teaser = ui.text(offline ? "已掉线，添加同账号重登"
+                        : accountTeaser(q, l, on), 12,
+                offline ? M3.ERROR : M3.ON_SURFACE_VARIANT, false);
         teaser.setSingleLine(true);
         teaser.setEllipsize(TextUtils.TruncateAt.END);
         teaser.setLayoutParams(ui.matchWrap(2));
@@ -2385,9 +2531,11 @@ public class AddProviderActivity extends Activity {
 
         // 账号/模型限额警报（与核心网页端 accountRests 的 restLineOf 同口径、同字体）：
         // 一行自适应文本，缩起和展开都显示（放在 detail 外面）。
-        for (JSONObject rest : RestAlert.shown(p, str(l, "user"))) {
-            TextView alert = RestAlert.chip(this, ui, rest);
-            card.addView(alert, RestAlert.lp(ui, 22, 4));
+        if (!offline) {
+            for (JSONObject rest : RestAlert.shown(p, str(l, "user"))) {
+                TextView alert = RestAlert.chip(this, ui, rest);
+                card.addView(alert, RestAlert.lp(ui, 22, 4));
+            }
         }
 
         LinearLayout detail = ui.column();
@@ -2762,7 +2910,8 @@ public class AddProviderActivity extends Activity {
                     toast(off ? (hours > 0
                             ? "账号已停用，" + durationLabel(hours) + "后自动恢复"
                             : "账号已停用，直到重新启用") : "账号已启用");
-                    loadCatalogQuiet();
+                    // 重画供应商页：停用/启用后掉线账号数变了，标题栏警告底同步消失/出现
+                    loadCatalogQuiet(this::renderProviders);
                 } else {
                     try { l.put("on", off); } catch (Exception ignored) { }
                     if (onRevert != null) onRevert.run();
@@ -2854,7 +3003,8 @@ public class AddProviderActivity extends Activity {
         if (update) {
             TextView up = ui.text("更新至 v" + latest, 12.5f, M3.PRIMARY, true);
             ui.noWrap(up);
-            up.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            up.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+            ui.pillButtonHeight(up);
             up.setBackground(ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOWEST), 999,
                     ui.col(M3.OUTLINE_VARIANT), 1));
             if (updateAction != null) {
@@ -3091,10 +3241,34 @@ public class AddProviderActivity extends Activity {
                             ? "核心返回的预设目录是空的，请重试；若反复出现，先重启网关再试。"
                             : human(r);
                 }
+                boolean focusRelogin = false;
+                if (!reloginFocusDone && !reloginProvider.isEmpty()) {
+                    String fk = reloginKeyFor(reloginProvider);
+                    if (!fk.isEmpty()) {
+                        reloginFocusDone = true;
+                        expanded.clear();
+                        expanded.add(fk);
+                        loginExpanded.clear();
+                        loginExpanded.add(fk);
+                        focusRelogin = true;
+                    }
+                }
                 renderProviders();
                 renderPlugins(); // 插件订阅与 catalog 同源
                 renderInstalledPage(); // 已安装插件的登录态与 catalog 同源
                 refreshSearchIfVisible(); // 登录态变了，检索卡按钮跟着变（同发现页）
+                if (focusRelogin) {
+                    if (!reloginAccount.isEmpty()) {
+                        toast("点登录添加同账号重登 " + reloginAccount);
+                    }
+                    pageScroll[0].post(() -> {
+                        View focus = focusCardRef;
+                        if (focus != null) {
+                            pageScroll[0].smoothScrollTo(0,
+                                    Math.max(0, focus.getTop() - ui.dp(8)));
+                        }
+                    });
+                }
             });
         });
     }
@@ -3260,7 +3434,10 @@ public class AddProviderActivity extends Activity {
                 models += modelsOf(p);
             }
             boolean logged = count > 0;
-            String subText = logged ? loggedInRemark(count, models)
+            int offN = logged ? offlineAccountsOf(mine) : 0;
+            String subText = logged
+                    ? (offN > 0 ? offN + " 个账号掉线"
+                            : loggedInRemark(count, models))
                     : sub[2] + " · " + sub[4]
                     + ("1".equals(sub[5]) ? " · 有封号风险" : "");
             String key = "sub:" + sub[0];
@@ -3281,7 +3458,8 @@ public class AddProviderActivity extends Activity {
             LinearLayout wrap = ui.column();
             wrap.addView(taggedRow(iconTile(iconOfAgent(sub[0]), sub[1]), sub[1], subText,
                     trailing, () -> toggleExpand(key, this::renderProviders),
-                    logged ? statusTags(sub, mine) : null));
+                    logged ? statusTags(sub, mine) : null, logged && offN > 0,
+                    logged && offN > 0 && !open));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
                 chips.add(compactButton("详情", false, () -> showContentDialog(
@@ -3345,13 +3523,15 @@ public class AddProviderActivity extends Activity {
             if (!q.isEmpty() && !hit(q, name, str(p, "id"), str(p, "preset"))) continue;
             String key = "acct:" + str(p, "id");
             JSONObject account = p.optJSONObject("account");
-            String subText = loggedInRemark(Math.max(accounts, 1), modelsOf(p));
+            int offN = offlineAccountsOf(p);
+            String subText = offN > 0 ? offN + " 个账号掉线"
+                    : loggedInRemark(Math.max(accounts, 1), modelsOf(p));
             View trailing = providerToggle(p, name);
             boolean open = expanded.contains(key);
             LinearLayout wrap = ui.column();
             wrap.addView(taggedRow(iconTile(iconOfProvider(p), name), name, subText,
                     trailing, () -> toggleExpand(key, this::renderProviders),
-                    new String[]{"套餐"}));
+                    new String[]{"套餐"}, offN > 0, offN > 0 && !open));
             if (open) {
                 List<TextView> chips = new ArrayList<>();
                 chips.add(compactButton("详情", false, () -> {
@@ -3497,7 +3677,10 @@ public class AddProviderActivity extends Activity {
         int count = provider == null ? (signedIn ? 1 : 0) : accountsOf(provider);
         int models = p.optInt("models");
         if (models <= 0 && provider != null) models = modelsOf(provider);
-        String subText = signedIn ? loggedInRemark(Math.max(count, 1), models)
+        int offN = signedIn ? offlineAccountsOf(provider) : 0;
+        String subText = signedIn
+                ? (offN > 0 ? offN + " 个账号掉线"
+                        : loggedInRemark(Math.max(count, 1), models))
                 : "未登录" + (models > 0 ? " · " + models + " 个模型" : "")
                 + (p.optBoolean("single") ? " · 单账号" : "");
         String key = "psub:" + str(p, "pid");
@@ -3507,12 +3690,15 @@ public class AddProviderActivity extends Activity {
         boolean open = expanded.contains(key);
         LinearLayout wrap = ui.column();
         if (tags == null) {
-            wrap.addView(listRow(iconTile(str(p, "icon"), str(p, "name")), str(p, "name"),
-                    subText, trailing, () -> toggleExpand(key, rerender)));
+            wrap.addView(listRowWithBadge(iconTile(str(p, "icon"), str(p, "name")),
+                    str(p, "name"), null, subText, trailing,
+                    () -> toggleExpand(key, rerender), offN > 0,
+                    offN > 0 && !open));
         } else {
             wrap.addView(taggedRow(iconTile(str(p, "icon"), str(p, "name")),
                     str(p, "name"), subText, trailing,
-                    () -> toggleExpand(key, rerender), tags));
+                    () -> toggleExpand(key, rerender), tags, offN > 0,
+                    offN > 0 && !open));
         }
         if (open) {
             List<TextView> chips = new ArrayList<>();
@@ -6463,7 +6649,8 @@ public class AddProviderActivity extends Activity {
         TextView up = ui.textColor(busy ? "更新中…" : "全部更新（" + outdated.size() + "）",
                 12.5f, busy ? ui.col(M3.ON_SURFACE_VARIANT) : 0xFF1B7A4B, true);
         ui.noWrap(up);
-        up.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
+        up.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        ui.pillButtonHeight(up);
         up.setBackground(busy
                 ? ui.roundStroke(ui.col(M3.SURFACE_CONTAINER_LOW), 999,
                         ui.col(M3.OUTLINE_VARIANT), 1)
@@ -6830,7 +7017,8 @@ public class AddProviderActivity extends Activity {
         } else if (update) {
             TextView up = ui.textColor("更新", 13, 0xFF1B7A4B, true);
             ui.noWrap(up);
-            up.setPadding(ui.dp(16), ui.dp(5), ui.dp(16), ui.dp(5));
+            up.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            ui.pillButtonHeight(up);
             up.setBackground(ui.roundStroke(
                     ui.col(M3.SURFACE_CONTAINER_LOWEST), 999, 0xFF1B7A4B, 1));
             up.setOnClickListener(v -> startUpgrade(e, null));

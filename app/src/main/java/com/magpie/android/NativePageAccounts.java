@@ -505,9 +505,10 @@ final class NativePageAccounts extends NativePage {
 
             Map<String, List<JSONObject>> byProvider = new LinkedHashMap<>();
             java.util.Set<String> seenAcct = new java.util.HashSet<>();
-            // 额度读取失败的账号主页一律排除（用户 2026-12-30）：整行不进
-            // 分组，计数/合计/签到进度只算剩下的；全失败的供应商整卡消失。
-            // 账号本身不动，供应商管理页照常可见，读成功自动回来。
+            // 掉线（登录失效，核心明说需重新登录）的账号不再隐藏：整行保留，
+            // 供应商卡变淡红并在签到状态位提醒「有账号掉线」，展开后掉线账号
+            // 收起成一行「已掉线，添加同账号重登」，点它去供应商页重新登录。
+            // 其它额度读取失败（超时/限流/网络）仍按原口径隐藏，不冒充掉线。
             int hiddenFailed = 0;
             JSONArray shownQuotas = new JSONArray();
             for (int i = 0; i < quotas.length(); i++) {
@@ -529,7 +530,9 @@ final class NativePageAccounts extends NativePage {
                 if (!seenAcct.add(acctKey)) {
                     continue;
                 }
-                if (Checkins.quotaFailed(q)) {
+                if (Checkins.quotaFailed(q)
+                        && !Checkins.offline(q, providersById.get(
+                                NativeData.str(q, "provider", "")))) {
                     hiddenFailed++;
                     continue;
                 }
@@ -564,6 +567,7 @@ final class NativePageAccounts extends NativePage {
                 final List<JSONObject> list = e.getValue();
                 if (!hasUsageData(list) && !hasCheckinSignal(list)
                         && !checkinCapableFromState(pid)
+                        && !hasOfflineAccount(list, pid)
                         && Checkins.diskCounts(diskCheckinRecs, pid)[0] == 0) {
                     continue;
                 }
@@ -717,6 +721,9 @@ final class NativePageAccounts extends NativePage {
 
         Map<String, Boolean> sw = Checkins.switches(checkinState);
         java.util.List<String> order = checkinSheetVendors(sw);
+        // 掉线（额度读失败）被壳自动关掉的账号：账号页已用淡红卡片提醒，
+        // 这里不再算进「已单独关闭」（手动关闭的照旧提示）。
+        final java.util.Set<String> autoOff = shellAutoOffKeys();
         final Map<String, ToggleSwitch> live = new LinkedHashMap<>();
         SheetPanel.show(host, ui, "自动签到",
                 (list, dlg) -> {
@@ -732,7 +739,7 @@ final class NativePageAccounts extends NativePage {
                         // 账号级单独关掉的个数（网页每个账号自己那行开关）
                         final String vendorKey = vendor;
                         int offN = Checkins.offAccountCount(checkinState, vendorKey,
-                                quotasFor(vendorKey));
+                                quotasFor(vendorKey), autoOff);
 
                         if (!first) {
                             card.addView(SheetKit.divider(host, ui));
@@ -804,6 +811,20 @@ final class NativePageAccounts extends NativePage {
         return true;
     }
 
+    /** 壳因额度失败自动关掉自动签到的账号 key 集合。 */
+    private java.util.Set<String> shellAutoOffKeys() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        String pref = Prefs.quotaFailCheckinOff(host);
+        if (pref != null) {
+            for (String k : pref.split("\n")) {
+                if (!k.trim().isEmpty()) {
+                    out.add(k.trim());
+                }
+            }
+        }
+        return out;
+    }
+
     /** 自动签到抽屉显示的供应商清单（能签 + 有已登录账号）。 */
     private java.util.List<String> checkinSheetVendors(
             Map<String, Boolean> sw) {
@@ -833,6 +854,25 @@ final class NativePageAccounts extends NativePage {
                 if (!id.isEmpty() && !isInheritedPluginId(id)
                         && !order.contains(key)
                         && !pluginOnly.contains(key)) {
+                    pluginOnly.add(key);
+                }
+            }
+        }
+        // 核心 checkinPlugins 数组里没出现、但 pluginCheckins 里有开关且
+        // 真有签到能力的插件也列出来：小浣熊（壳滑块领取，核心不声明
+        // auth.checkin）、WorkBuddy AI（继承 workbuddy 能力）。Muse /
+        // CloudBase 没签到能力（isCapable=false），不会混进来。
+        JSONObject st = checkinState.optJSONObject("settings");
+        JSONObject pc = st == null ? null : st.optJSONObject("pluginCheckins");
+        if (pc != null) {
+            java.util.Iterator<String> it = pc.keys();
+            while (it.hasNext()) {
+                String id = it.next();
+                String key = "plugin:" + id;
+                if (!id.isEmpty() && !isInheritedPluginId(id)
+                        && !order.contains(key)
+                        && !pluginOnly.contains(key)
+                        && Checkins.isCapable(checkinState, id, null)) {
                     pluginOnly.add(key);
                 }
             }
@@ -1945,6 +1985,24 @@ final class NativePageAccounts extends NativePage {
         return false;
     }
 
+    /** 这家掉线（登录失效，需要重新登录）的账号数。 */
+    private int offlineCount(List<JSONObject> list, String providerId) {
+        int n = 0;
+        JSONObject pobj = providersById.get(providerId);
+        if (list != null) {
+            for (JSONObject q : list) {
+                if (q != null && Checkins.offline(q, pobj)) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    private boolean hasOfflineAccount(List<JSONObject> list, String providerId) {
+        return offlineCount(list, providerId) > 0;
+    }
+
     private View providerGroup(String providerId, List<JSONObject> list) {
         LinearLayout wrap = ui.column();
         // 供长按拖动识别（CardDragListener 只搬带这个 tag 的子 view）
@@ -1965,7 +2023,15 @@ final class NativePageAccounts extends NativePage {
         // 外层用 column：进度条要贴在卡片底部（和概览页「账号额度」一致），
         // 标题行本身仍是横向 row，结构不变，折叠/点击都挂在 header 上。
         LinearLayout header = ui.column();
-        GradientDrawable hbg = ui.card(18);
+        int offlineN = offlineCount(list, providerId);
+        GradientDrawable hbg;
+        if (offlineN > 0) {
+            // 有账号掉线：卡片底色淡红（ERROR_CONTAINER），细红描边
+            hbg = ui.roundStroke(ui.col(M3.ERROR_CONTAINER), 18f,
+                    (ui.col(M3.ERROR) & 0x00FFFFFF) | 0x66000000, 1f);
+        } else {
+            hbg = ui.card(18);
+        }
         ui.clickable(header, hbg);
         if (ui.style.elevationDp > 0) {
             header.setElevation(ui.dp(ui.style.elevationDp));
@@ -2010,8 +2076,16 @@ final class NativePageAccounts extends NativePage {
         }
 
         // 签到按钮：这家有可签账号时出现。今天未签=主色「签到」，已签=灰「已签到」。
-        // 点了立即调上游手动签到，完成（含结果提示）后刷新本页。
-        addCheckinButton(headerRow, providerId, list);
+        // 有账号掉线时，这个位置改成红色提醒「有账号掉线」（掉线账号单独显示在展开区）。
+        if (offlineN > 0) {
+            TextView offPill = shrinkCheckinPill(ui.pillColor("有账号掉线",
+                    Pastel.fill(host, Pastel.ROSE, 0x40), ui.col(M3.ERROR)));
+            LinearLayout.LayoutParams olp = ui.wrap();
+            olp.rightMargin = ui.dp(4);
+            headerRow.addView(offPill, olp);
+        } else {
+            addCheckinButton(headerRow, providerId, list);
+        }
 
         // ---- 二级：账号列表（缩进，一眼能看出是这家的子项）----
         LinearLayout body = ui.column();
@@ -2068,7 +2142,7 @@ final class NativePageAccounts extends NativePage {
             blp.rightMargin = ui.dp(14);
             blp.bottomMargin = ui.dp(11);
             barBox.setLayoutParams(blp);
-            barBox.addView(ui.quotaBar(leftPct));
+            barBox.addView(ui.quotaBar(leftPct, leftPct, Ui.PROVIDER_BAR_DP));
             header.addView(barBox);
         }
 
@@ -2369,7 +2443,63 @@ final class NativePageAccounts extends NativePage {
      *
      * <p>收起时两行：账号名 + 关键数字；展开后在里面摆额度窗口、重置倒计时。
      */
+    /**
+     * 掉线（登录失效）账号卡：收起成一行，小标题红色「已掉线，添加同账号重登」，
+     * 点整行跳供应商管理页，展开对应供应商的登录面板重新登录。
+     */
+    private View offlineAccountRow(JSONObject q) {
+        String providerId = NativeData.str(q, "provider", "");
+        String user = NativeData.str(q, "user", "");
+        String alias = NativeData.str(q, "alias", "");
+        String seat = NativeData.str(q, "seat", "");
+        String local = AccountRename.localName(providerId, user);
+        String title = local != null ? local
+                : !alias.isEmpty() ? alias : !user.isEmpty() ? user
+                : !seat.isEmpty() ? seat : NativeData.pretty(providerId);
+        LinearLayout card = ui.column();
+        GradientDrawable bg = ui.roundStroke(ui.col(M3.SURFACE_CONTAINER), 18f,
+                (ui.col(M3.ERROR) & 0x00FFFFFF) | 0x66000000, 1f);
+        card.setBackground(bg);
+        card.setElevation(0);
+        card.setPadding(ui.dp(8), ui.dp(10), ui.dp(10), ui.dp(10));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        card.setLayoutParams(clp);
+
+        LinearLayout head = ui.row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleBox = ui.column();
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = ui.dp(2);
+        head.addView(titleBox, tlp);
+        TextView name = ui.text(title, 14.5f, M3.ON_SURFACE, true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleBox.addView(name);
+        TextView sub = ui.text("已掉线，添加同账号重登", 12, M3.ERROR, false);
+        sub.setLayoutParams(ui.matchWrap(2));
+        titleBox.addView(sub);
+        TextView chev = ui.text("›", 22, M3.ERROR, false);
+        chev.setPadding(ui.dp(6), 0, ui.dp(2), 0);
+        head.addView(chev);
+        card.addView(head);
+        ui.clickable(card, bg);
+        card.setContentDescription(title + " 已掉线，添加同账号重登");
+        final String pid = providerId;
+        final String acct = user;
+        card.setOnClickListener(v -> AddProviderActivity.openForRelogin(
+                host, pid, acct));
+        return card;
+    }
+
     private View accountRow(JSONObject q, boolean onlyAccount) {
+        if (Checkins.offline(q, providersById.get(
+                NativeData.str(q, "provider", "")))) {
+            return offlineAccountRow(q);
+        }
         String key = accountKey(q);
         boolean expanded = Collapse.expanded(host, key, false);
 

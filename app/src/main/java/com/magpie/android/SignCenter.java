@@ -8,6 +8,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -44,7 +49,7 @@ final class SignCenter {
     private static Activity act;
     private static Ui ui;
     private static LinearLayout body;
-    private static int tab; // 0 积分使用 1 签到记录
+    private static int tab; // 0 token使用 1 签到记录
     private static final java.util.List<TextView> tagViews =
             new java.util.ArrayList<>();
     private static TextView subView;
@@ -82,7 +87,7 @@ final class SignCenter {
         root.addView(sub);
         subView = sub;
         tab = 0;
-        // 顶部标签：积分使用 / 签到记录
+        // 顶部标签：token使用 / 签到记录
         LinearLayout tags = ui.row();
         tags.setBackground(ui.card(999));
         tags.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
@@ -92,7 +97,7 @@ final class SignCenter {
         tlp0.setMargins(0, 0, 0, ui.dp(12));
         tags.setLayoutParams(tlp0);
         tagViews.clear();
-        String[] names = {"积分使用", "签到记录"};
+        String[] names = {"token使用", "签到记录"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
             TextView t = ui.text(names[i], 13,
@@ -293,11 +298,11 @@ final class SignCenter {
         }
     }
 
-    /** 积分使用：读核心请求账本，按账号真实记录消耗。 */
+    /** token使用：读核心请求账本，按账号真实记录消耗。 */
     private static void renderPoints() {
         subView.setText("读自 Magpie 核心请求账本 · 今日");
         body.removeAllViews();
-        body.addView(ui.text("正在读取积分使用记录…", 12.5f,
+        body.addView(ui.text("正在读取 token 使用记录…", 12.5f,
                 M3.ON_SURFACE_VARIANT, false));
         new Thread(() -> {
             // 账号名跟随核心 alias：quotas 里 user/alias 对照
@@ -373,11 +378,23 @@ final class SignCenter {
                     e.setPadding(0, ui.dp(6), 0, 0);
                     sum.addView(e);
                 }
+                // 隔行双底色（方案 A：中性灰白交替），强化每一行可读性
+                boolean dark = isDark(ui);
+                int band = dark ? 0xFF232830 : 0xFFF1F3F7;
+                int rowIdx = 0;
                 for (java.util.Map.Entry<String, long[]> en
                         : byAcct.entrySet()) {
                     LinearLayout row = ui.row();
                     row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(0, ui.dp(7), 0, ui.dp(7));
+                    row.setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(7));
+                    if (rowIdx % 2 == 1) {
+                        android.graphics.drawable.GradientDrawable bg =
+                                new android.graphics.drawable.GradientDrawable();
+                        bg.setColor(band);
+                        bg.setCornerRadius(ui.dp(8));
+                        row.setBackground(bg);
+                    }
+                    rowIdx++;
                     TextView nm = ui.text(en.getKey(), 13,
                             M3.ON_SURFACE, false);
                     row.addView(nm, new LinearLayout.LayoutParams(
@@ -472,13 +489,34 @@ final class SignCenter {
                     M3.ON_SURFACE_VARIANT, false));
             String kind = e.optString("kind", "");
             String entryText = e.optString("text", "");
-            // 有 +积分 的记录整行淡绿色（旧条目按文本识别，同样上色）
+            // 成功带积分：前面「供应商 · 账号 · 」正常黑色，
+            // 「[成功+N积分]」浅绿加粗；旧格式（签到成功，+N 积分 /
+            // 已签到，+N 积分）也按同一格式拆开上色。失败等其它记录
+            // 保持原来的整行配色（失败整行淡红）。
             boolean creditEntry = "credit".equals(kind)
                     || entryText.matches("(?s).*\\+\\s*\\d.*积分.*");
-            int color = creditEntry ? M3.TERTIARY
-                    : "ok".equals(kind) ? M3.ON_SURFACE
-                    : "fail".equals(kind) ? M3.ERROR : M3.PRIMARY;
-            TextView text = ui.text(entryText, 13, color, false);
+            String[] creditParts = creditEntry ? splitCredit(entryText) : null;
+            TextView text;
+            if (creditParts != null) {
+                SpannableString ss = new SpannableString(
+                        creditParts[0] + creditParts[1]);
+                int cut = creditParts[0].length();
+                ss.setSpan(new ForegroundColorSpan(
+                                ui.col(M3.ON_SURFACE)), 0, cut,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new ForegroundColorSpan(
+                                Pastel.fg(act, Pastel.MINT)), cut, ss.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new StyleSpan(Typeface.BOLD), cut, ss.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                text = ui.text("", 13, M3.ON_SURFACE, false);
+                text.setText(ss);
+            } else {
+                int color = creditEntry ? M3.TERTIARY
+                        : "ok".equals(kind) ? M3.ON_SURFACE
+                        : "fail".equals(kind) ? M3.ERROR : M3.PRIMARY;
+                text = ui.text(entryText, 13, color, false);
+            }
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.leftMargin = ui.dp(10);
@@ -894,15 +932,61 @@ final class SignCenter {
         return 0;
     }
 
+    /** 当前主题是不是深色（按 surface 亮度判）。 */
+    private static boolean isDark(Ui ui) {
+        int s = ui.col(M3.SURFACE);
+        int lum = (int) (0.299 * ((s >> 16) & 255)
+                + 0.587 * ((s >> 8) & 255) + 0.114 * (s & 255));
+        return lum < 128;
+    }
+
+    /** 有积分明细就直接显示「+N积分」，不再带「成功」二字。 */
+    private static String successTag(double credit) {
+        return "+" + numPoints(credit) + "积分";
+    }
+
+    /**
+     * 成功带积分的日志文案拆成 {黑色前缀, 绿色「+N积分」}（有积分就不写「成功」）：
+     * 新格式「X · Y · 成功+N积分」、旧格式「X · Y · 签到成功，+N 积分 /
+     * 已签到，+N 积分」及带方括号的过渡格式都归一。认不出返回 null。
+     */
+    private static String[] splitCredit(String text) {
+        if (text == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = CREDIT_RE.matcher(text);
+        if (!m.find()) {
+            return null;
+        }
+        double n;
+        try {
+            n = Double.parseDouble(m.group(1));
+        } catch (Exception e) {
+            return null;
+        }
+        String prefix = text.substring(0, m.start());
+        // 过渡格式在「成功」前有 '[', 把它从前缀里去掉
+        prefix = prefix.replaceAll("\\s*[\\[【]\\s*$", "");
+        // 账号名跟绿色积分之间的「·」分隔换成两个空格
+        prefix = prefix.replaceAll("\\s*·\\s*$", "");
+        prefix = prefix + "  ";
+        return new String[]{prefix, "+" + numPoints(n) + "积分"};
+    }
+
+    // 关键词可有可无：新文案只有「+N积分」，旧文案带「签到成功/已签到/已签过/成功」
+    private static final java.util.regex.Pattern CREDIT_RE =
+            java.util.regex.Pattern.compile(
+                    "(?:签到成功|已签到|已签过|成功)?\\s*[，,]?\\s*"
+                            + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*积分\\s*"
+                            + "(?:\\]|】)?\\s*$");
+
     private static String outcomeText(String outcome, double credit,
                                       String msg) {
         switch (outcome) {
             case "claimed":
-                return "签到成功" + (credit > 0
-                        ? "，+" + numPoints(credit) + " 积分" : "");
+                return credit > 0 ? successTag(credit) : "签到成功";
             case "done":
-                return "已签到" + (credit > 0
-                        ? "，+" + numPoints(credit) + " 积分" : "");
+                return credit > 0 ? successTag(credit) : "已签到";
             case "captcha":
                 return "需要验证码，未领取";
             case "action_required":

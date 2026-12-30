@@ -356,7 +356,7 @@ public class SettingsActivity extends Activity {
     /** v3 主操作：PRIMARY → TERTIARY 渐变满宽按钮（和菜单主卡同一条渐变）。 */
     private void filled(Button b) {
         b.setBackground(Dlg.primaryGradient(ui, 20));
-        b.setTextColor(c[M3.ON_PRIMARY]);
+        b.setTextColor(c[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
     }

@@ -14,7 +14,7 @@ import android.widget.CompoundButton;
 /**
  * iOS 风格的开关（全站唯一）：药丸轨道 + 圆钮 + 轨道里的 ON / OFF 字。
  *
- * <p>样子（对照用户给的参考图）：开 = 蓝色轨道（#4A9DE8 一带，纵向微渐变）、
+ * <p>样子（对照用户给的参考图）：开 = 淡蓝色轨道（#77B6EE 一带，纵向微渐变）、
  * 白色圆钮在右、白色 ON 字在轨道左侧；关 = 白色 / 极浅轨道（跟随主题底色，
  * 细描边 + 轻阴影）、蓝色圆钮在左、蓝色 OFF 字在轨道右侧。蓝色在深浅主题
  * 下都不变，关态轨道才跟主题走。
@@ -38,16 +38,21 @@ final class ToggleSwitch extends CompoundButton {
     /** 基准尺寸：轨道 54×29dp、圆钮 23dp、ON / OFF 字 9sp、标签间隔 11dp。 */
     static final int TRACK_W_DP = 54;
     static final int TRACK_H_DP = 29;
+    /** 实测高度（dp）：轨道高×缩放 + 上下各 1dp 余量。描边胶囊按钮与它同高，单一出处。 */
+    static final float MEASURED_H_DP = TRACK_H_DP * SCALE + 2f;
     static final int THUMB_D_DP = 23;
     static final float LABEL_SP = 9f;
     private static final int LABEL_GAP_DP = 11;
     /** 拇指滑动：160ms，减速收尾、不带过冲。 */
     private static final int ANIM_MS = 160;
 
-    /** 开态轨道蓝：参考图里的蓝，上下微渐变（亮 → 基准 → 深）。 */
-    private static final int BLUE = 0xFF4A9DE8;
-    private static final int BLUE_TOP = 0xFF57AAEF;
-    private static final int BLUE_BOTTOM = 0xFF3E93E5;
+    /**
+     * 开态轨道蓝：参考图里的蓝向白混合 25% 调淡，上下微渐变（亮 → 基准 → 深）。
+     * 全站 ON/OFF 开关的蓝只有这一处出处：开态轨道、关态圆钮、OFF 字共用。
+     */
+    private static final int BLUE = 0xFF77B6EE;
+    private static final int BLUE_TOP = 0xFF81BFF3;
+    private static final int BLUE_BOTTOM = 0xFF6EAEEC;
     private static final int WHITE = 0xFFFFFFFF;
     /** 没拿到 Ui 之前（XML 刚 inflate、还没 paint）的兜底浅色。 */
     private static final int OFF_TRACK_FALLBACK = 0xFFFFFFFF;

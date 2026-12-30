@@ -43,12 +43,19 @@ final class Dlg {
     private Dlg() {
     }
 
-    /** 主操作渐变：PRIMARY → TERTIARY，和菜单主卡同一条渐变。 */
+    /** 颜色不透明度调到 10%（alpha 0x1A），色相不动，深浅主题都走令牌色。 */
+    private static int softAlpha(int color) {
+        return (color & 0x00FFFFFF) | 0x1A000000;
+    }
+
+    /** 主操作渐变：PRIMARY → TERTIARY，和菜单主卡同一条渐变。底色 10% + 和白按钮一样的描边。 */
     static GradientDrawable primaryGradient(Ui ui, float radiusDp) {
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{ui.col(M3.PRIMARY), ui.col(M3.TERTIARY)});
+                new int[]{softAlpha(ui.col(M3.PRIMARY)),
+                        softAlpha(ui.col(M3.TERTIARY))});
         bg.setCornerRadius(ui.dp(radiusDp));
+        bg.setStroke(Math.max(1, ui.dp(1f)), ui.hairStroke());
         return bg;
     }
 
@@ -190,7 +197,7 @@ final class Dlg {
 
         if (primaryLabel != null && !primaryLabel.isEmpty()) {
             TextView primary = ui.textColor(primaryLabel, 15,
-                    ui.col(M3.ON_PRIMARY), true);
+                    ui.col(M3.ON_SURFACE), true);
             ui.noWrap(primary);
             primary.setBackground(primaryGradient(ui, 14));
             primary.setGravity(Gravity.CENTER);

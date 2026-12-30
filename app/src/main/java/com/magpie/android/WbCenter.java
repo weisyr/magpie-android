@@ -242,7 +242,7 @@ final class WbCenter {
         LinearLayout bar = ui.row();
         bar.setPadding(ui.dp(14), ui.dp(8), ui.dp(14),
                 ui.dp(12) + MainActivity.barHeightOf(act, "navigation_bar_height"));
-        btnSign = ui.textColor("今日已签到", 14, ui.col(M3.ON_PRIMARY), true);
+        btnSign = ui.textColor("今日已签到", 14, ui.col(M3.ON_SURFACE), true);
         btnSign.setGravity(Gravity.CENTER);
         btnSign.setPadding(0, ui.dp(13), 0, ui.dp(13));
         btnSign.setBackground(Dlg.primaryGradient(ui, 16));
@@ -392,7 +392,7 @@ final class WbCenter {
             btnSign.setTextColor(lastUi.col(M3.ON_SURFACE_VARIANT));
             btnSign.setBackground(lastUi.card(16));
         } else {
-            btnSign.setTextColor(lastUi.col(M3.ON_PRIMARY));
+            btnSign.setTextColor(lastUi.col(M3.ON_SURFACE));
             btnSign.setBackground(Dlg.primaryGradient(lastUi, 16));
         }
     }

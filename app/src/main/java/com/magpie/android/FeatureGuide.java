@@ -172,7 +172,7 @@ final class FeatureGuide {
 
         final boolean last = idx == N - 1;
         TextView next = ui.text(last ? "去看看" : "下一步",
-                13, M3.ON_PRIMARY, true);
+                13, M3.ON_SURFACE, true);
         ui.noWrap(next);
         next.setGravity(Gravity.CENTER);
         next.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(10));

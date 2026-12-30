@@ -220,14 +220,10 @@ public class UpdateSettingsActivity extends Activity {
         TextView add = findViewById(R.id.shell_mirror_add);
         add.setTextColor(c[M3.PRIMARY]);
 
-        // 保存按钮：PRIMARY → TERTIARY 渐变，和菜单主卡同一条渐变
+        // 保存按钮：走全站统一渐变定义（15% 不透明度、黑字），不自己拼一份
         Button save = findViewById(R.id.update_settings_save);
-        GradientDrawable sb = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{c[M3.PRIMARY], c[M3.TERTIARY]});
-        sb.setCornerRadius(dp(20));
-        save.setBackground(sb);
-        save.setTextColor(c[M3.ON_PRIMARY]);
+        save.setBackground(Dlg.primaryGradient(cardUi, 20));
+        save.setTextColor(c[M3.ON_SURFACE]);
         save.setAllCaps(false);
         save.setStateListAnimator(null);
     }

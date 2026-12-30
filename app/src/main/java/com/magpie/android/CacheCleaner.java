@@ -371,22 +371,23 @@ final class CacheCleaner {
     // 面板
     // ==================================================================
 
-    static void show(final Activity act, final Ui ui) {
+    /**
+     * 存储分析整页的内容区（StorageActivity 宿主）：标题和用量副标题在
+     * 页面的置顶悬浮卡里，副标题控件传进来，扫描完成后回填。
+     * 内容顺序和清理行为与原弹窗完全一致，只换宿主。
+     */
+    static ScrollView buildBody(final Activity act, final Ui ui,
+                                final TextView overview) {
         ScrollView scroll = new ScrollView(act);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout root = new LinearLayout(act);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = ui.dp(18);
-        root.setPadding(pad, ui.dp(6), pad, pad);
+        root.setPadding(pad, ui.dp(10), pad, pad + Ui.navBarHeight(act));
         scroll.addView(root, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // ---- 标题 ----
-        root.addView(ui.text("存储分析", 17, M3.ON_SURFACE, true));
-        final TextView overview = ui.text("正在统计…", 16, M3.ON_SURFACE, true);
-        overview.setPadding(0, ui.dp(6), 0, ui.dp(2));
-        root.addView(overview);
         final int[] keepDays = {7};
         final Runnable[] loadRef = new Runnable[1];
         final Runnable[] reloadStorageRef = new Runnable[1];
@@ -518,8 +519,7 @@ final class CacheCleaner {
                 act.runOnUiThread(() -> {
                     final int sy = scroll.getScrollY();
                     treeRef[0] = ft;
-                    overview.setText("总占用 " + human(fd + fc) + "    缓存 " + human(fc)
-                            + " · 数据 " + human(fd));
+                    overview.setText(overviewText(ui, fd + fc, fc, fd));
                     renderStorage[0].run();
                     scroll.post(() -> scroll.setScrollY(sy));
                 });
@@ -645,12 +645,6 @@ final class CacheCleaner {
         });
 
 
-        android.app.Dialog dlg = Dlg.show(act, ui, null, null,
-                body -> body.addView(scroll, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT)),
-                "关闭", null, null, null);
-
         // ---- 行为 ----
         final List<Target> liveTargets = new ArrayList<>();
         final boolean[] firstScan = {true};
@@ -726,12 +720,32 @@ final class CacheCleaner {
                         android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
-            confirmClean(act, ui, dlg, loadRef[0], picked);
+            confirmClean(act, ui, loadRef[0], picked);
         });
+        return scroll;
+    }
+
+    /** 置顶卡副标题：总占用 X · 缓存 Y · 数据 Z，数字加粗深色。 */
+    private static CharSequence overviewText(Ui ui, long total, long cache, long data) {
+        String[] labels = {"总占用 ", " · 缓存 ", " · 数据 "};
+        String[] values = {human(total), human(cache), human(data)};
+        android.text.SpannableStringBuilder sb =
+                new android.text.SpannableStringBuilder();
+        for (int i = 0; i < labels.length; i++) {
+            sb.append(labels[i]);
+            int start = sb.length();
+            sb.append(values[i]);
+            sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(
+                            ui.col(M3.ON_SURFACE)),
+                    start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
     }
 
     private static void confirmClean(final Activity act, final Ui ui,
-                                     final android.app.Dialog parent, final Runnable after,
+                                     final Runnable after,
                                      final List<Target> picked) {
         long willFree = 0;
         boolean hasKind1 = false;

@@ -331,7 +331,7 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     /** v3 主操作：PRIMARY → TERTIARY 渐变（和菜单主卡同一条渐变）。 */
     private void gradientButton(Button b, int[] s, Ui ui) {
         b.setBackground(Dlg.primaryGradient(ui, 20));
-        b.setTextColor(s[M3.ON_PRIMARY]);
+        b.setTextColor(s[M3.ON_SURFACE]);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setPadding(dp(24), dp(12), dp(24), dp(12));
