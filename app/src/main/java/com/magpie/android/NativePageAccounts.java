@@ -545,7 +545,9 @@ final class NativePageAccounts extends NativePage {
             for (Map.Entry<String, List<JSONObject>> e : ordered.entrySet()) {
                 final String pid = e.getKey();
                 final List<JSONObject> list = e.getValue();
-                if (!hasUsageData(list) && !hasCheckinSignal(list)) {
+                if (!hasUsageData(list) && !hasCheckinSignal(list)
+                        && !checkinCapableFromState(pid)
+                        && Checkins.diskCounts(diskCheckinRecs, pid)[0] == 0) {
                     continue;
                 }
                 addSafe(content, "accounts-pg " + pid, () -> providerGroup(pid, list));
@@ -1627,14 +1629,20 @@ final class NativePageAccounts extends NativePage {
             if (viewportH > 0) {
                 float fingerViewport = lastDragY - scroll.getScrollY();
                 int edge = ui.dp(84);
+                // 底栏是悬浮胶囊盖在内容上，scroll 视口铺到屏幕底边：
+                // 手指能到的可见下沿在底栏上方约 bottomInset 处，
+                // 下边缘区必须把这段算进去，否则往下拖永远触发不了
+                // 自动滚动（往上拖没这个问题）。真机反馈：下拖遗漏。
+                int edgeBottom = edge + NativeHome.bottomInset(ui);
                 int dy = 0;
                 if (fingerViewport < edge && scroll.getScrollY() > 0) {
                     float f = Math.max(0f,
                             Math.min(1f, (edge - fingerViewport) / edge));
                     dy = -Math.max(ui.dp(4), Math.round(ui.dp(16) * f));
-                } else if (fingerViewport > viewportH - edge) {
+                } else if (fingerViewport > viewportH - edgeBottom) {
                     float f = Math.max(0f, Math.min(1f,
-                            (fingerViewport - (viewportH - edge)) / edge));
+                            (fingerViewport - (viewportH - edgeBottom))
+                                    / edgeBottom));
                     dy = Math.max(ui.dp(4), Math.round(ui.dp(16) * f));
                 }
                 if (dy != 0) {
@@ -2053,6 +2061,23 @@ final class NativePageAccounts extends NativePage {
      * （插件型 /api/usage/plugin-checkin）。结果 toast：成功带签到结果条数，
      * 失败带原因（captcha/own-app 这些特殊情况上游在 msg 里说）。
      */
+    /** JSONObject 里有没有这个键（大小写不敏感：ZCode/zcode 是同一家）。 */
+    private static boolean hasKeyIgnoreCase(JSONObject o, String key) {
+        if (o == null || key == null) {
+            return false;
+        }
+        if (o.has(key)) {
+            return true;
+        }
+        java.util.Iterator<String> it = o.keys();
+        while (it.hasNext()) {
+            if (key.equalsIgnoreCase(it.next())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** state 里有没有这家签到能力的证据（插件声明/账号清单/内置数组）。 */
     private boolean checkinCapableFromState(String providerId) {
         if (checkinState == null) {
@@ -2068,7 +2093,7 @@ final class NativePageAccounts extends NativePage {
         JSONObject st = checkinState.optJSONObject("settings");
         JSONObject pc = st == null ? null
                 : st.optJSONObject("pluginCheckins");
-        if (pc != null && pc.has(providerId)) {
+        if (pc != null && hasKeyIgnoreCase(pc, providerId)) {
             return true;
         }
         JSONArray arr = checkinState.optJSONArray("checkinAccounts");
@@ -2079,7 +2104,8 @@ final class NativePageAccounts extends NativePage {
                     continue;
                 }
                 String by = NativeData.str(a, "by", "");
-                if (providerId.equals(by) || vendor.equals(by)
+                if (providerId.equalsIgnoreCase(by)
+                        || vendor.equalsIgnoreCase(by)
                         || ("workbuddy".equals(vendor) && by.isEmpty()
                         && "workbuddy".equals(providerId))) {
                     return true;
@@ -2096,6 +2122,20 @@ final class NativePageAccounts extends NativePage {
         return false;
     }
 
+    /** 不可签状态的人话标签（供应商卡胶囊与账号卡标签共用）。 */
+    private static String naLabel(String outcome) {
+        if ("inactive".equals(outcome)) {
+            return "今日无活动";
+        }
+        if ("ineligible".equals(outcome)) {
+            return "不满足条件";
+        }
+        if ("own-app".equals(outcome)) {
+            return "需官方App签到";
+        }
+        return "今日无签到";
+    }
+
     private void addCheckinButton(LinearLayout header, String providerId,
                                   List<JSONObject> list) {
         // 签到状态的正主：/api/usage/quotas 每个账号的 checkin 字段。
@@ -2107,6 +2147,7 @@ final class NativePageAccounts extends NativePage {
         int total = 0;
         int doneCount = 0;
         int notApplicable = 0;
+        String naOutcome = "";
         boolean capable = checkinCapableFromState(providerId);
         if (list != null) {
             for (JSONObject q : list) {
@@ -2140,6 +2181,9 @@ final class NativePageAccounts extends NativePage {
                 if (today.equals(day) && isNotCheckinable(outcome)
                         && !"captcha".equals(outcome)) {
                     notApplicable++;
+                    if (naOutcome.isEmpty()) {
+                        naOutcome = outcome;
+                    }
                     continue;
                 }
                 // 已签判定：day 是今天 且 outcome claimed/done，不看 again。
@@ -2170,7 +2214,16 @@ final class NativePageAccounts extends NativePage {
         }
         int need = total - notApplicable;
         if (need <= 0) {
-            // 全部账号今日无签到活动/不满足条件：不显示可点按钮误导。
+            // 全部账号今日无签到活动/不满足条件：不给可点按钮，
+            // 但状态胶囊要显示——藏起来就是「签到状态遗漏」。
+            if (total <= 0) {
+                return;
+            }
+            TextView na = ui.pill(naLabel(naOutcome),
+                    M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
+            LinearLayout.LayoutParams nlp = ui.wrap();
+            nlp.rightMargin = ui.dp(4);
+            header.addView(na, nlp);
             return;
         }
         String status = doneCount >= need ? "done" : "due";
@@ -2401,13 +2454,20 @@ final class NativePageAccounts extends NativePage {
                 && Checkins.isDoneOutcome(signOutcome);
         boolean signNa = signToday && isNotCheckinable(signOutcome)
                 && !"captcha".equals(signOutcome);
-        if (signSignal && !signNa) {
+        // 这家能签（state/落盘有证据）但这行 quotas 没带 checkin 字段的
+        // 账号也要有标签，不能只标带信号的那几行。
+        if (!signSignal && (checkinCapableFromState(providerId)
+                || Checkins.diskCounts(diskCheckinRecs, providerId)[0] > 0)) {
+            signSignal = true;
+        }
+        if (signSignal) {
             LinearLayout tagRow = ui.row();
             TextView tag = signDone
                     ? ui.pillColor("已签到",
                             Pastel.fill(host, Pastel.MINT, 0x1E),
                             Pastel.fg(host, Pastel.MINT))
-                    : ui.pill("待签到", M3.SURFACE_CONTAINER_HIGH,
+                    : ui.pill(signNa ? naLabel(signOutcome) : "待签到",
+                            M3.SURFACE_CONTAINER_HIGH,
                             M3.ON_SURFACE_VARIANT);
             tag.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                     ui.spPx(10.5f));

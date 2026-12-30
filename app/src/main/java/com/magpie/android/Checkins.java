@@ -98,14 +98,21 @@ final class Checkins {
         }
         JSONObject st = state.optJSONObject("settings");
         JSONObject pc = st == null ? null : st.optJSONObject("pluginCheckins");
-        if (pc != null && pc.has(vendor.substring("plugin:".length()))) {
-            return true;
+        String pid = vendor.substring("plugin:".length());
+        if (pc != null) {
+            java.util.Iterator<String> it = pc.keys();
+            while (it.hasNext()) {
+                if (pid.equalsIgnoreCase(it.next())) {
+                    return true;
+                }
+            }
         }
         JSONArray ps = state.optJSONArray("checkinPlugins");
         if (ps != null) {
             for (int i = 0; i < ps.length(); i++) {
                 JSONObject p = NativeData.at(ps, i);
-                if (p != null && vendor.equals("plugin:" + NativeData.str(p, "id", ""))) {
+                if (p != null && pid.equalsIgnoreCase(
+                        NativeData.str(p, "id", ""))) {
                     return true;
                 }
             }
@@ -187,13 +194,24 @@ final class Checkins {
         return seat.isEmpty() ? "账号" : seat;
     }
 
-    /** quotas 一行的供应商显示名：行里 name 优先，其次按 id 翻译。 */
+    /**
+     * quotas 一行的供应商显示名：显示具体供应商，不显示承载它的插件名。
+     * 一个插件承载多个供应商时（WorkBuddy 插件下有 workbuddy 与
+     * workbuddy-ai 两家），行里 name 若只是插件名（WorkBuddy），
+     * 按 provider id 显示具体那家（WorkBuddy AI）。
+     */
     static String displayProvider(JSONObject q) {
+        String provider = NativeData.str(q, "provider", "");
+        String title = SignCenter.providerTitle(provider);
         String name = NativeData.str(q, "name", "");
-        if (!name.isEmpty()) {
-            return name;
+        if (name.isEmpty()) {
+            return title;
         }
-        return SignCenter.providerTitle(NativeData.str(q, "provider", ""));
+        String base = SignCenter.providerTitle(vendorOf(provider));
+        if (name.equalsIgnoreCase(base) && !title.equalsIgnoreCase(base)) {
+            return title;
+        }
+        return name;
     }
 
     /**
@@ -253,21 +271,17 @@ final class Checkins {
             return;
         }
         String today = todayBeijing();
-        java.util.Map<String, JSONObject> byIdentity =
-                new java.util.HashMap<>();
+        java.util.List<JSONObject> rows = new java.util.ArrayList<>();
         if (quotas != null) {
             for (int i = 0; i < quotas.length(); i++) {
                 JSONObject q = NativeData.at(quotas, i);
-                if (q == null) {
-                    continue;
-                }
-                String id = identityOf(NativeData.str(q, "checkinKey", ""),
-                        NativeData.str(q, "user", ""));
-                if (!id.isEmpty()) {
-                    byIdentity.put(id, q);
+                if (q != null) {
+                    rows.add(q);
+                    displayAccount(q); // alias 回填，重启后重新对名
                 }
             }
         }
+        java.util.Map<String, String> authNames = authNames(ctx);
         java.util.Iterator<String> it = recs.keys();
         while (it.hasNext()) {
             String k = it.next();
@@ -282,14 +296,167 @@ final class Checkins {
             int bar = k.indexOf('|');
             String prefix = bar > 0 ? k.substring(0, bar) : k;
             String identity = identityOf(k, "");
-            JSONObject q = byIdentity.get(identity);
-            String provName = q != null ? displayProvider(q)
-                    : SignCenter.providerTitle(prefix);
-            String who = q != null ? displayAccount(q) : identity;
-            SignCenter.account(ctx, vendorOf(prefix), provName, identity,
+            String authName = authNames.get(identity);
+            JSONObject q = matchQuotaRow(rows, prefix, identity, outcome,
+                    authName, today);
+            String provName;
+            String who;
+            String dedupeId = identity;
+            String vendorKey = vendorOf(prefix);
+            if (q != null) {
+                // 对上 quotas 行：供应商显示具体那家，账号用重命名名，
+                // 去重身份与 logQuotas 一致，同一成功不记两条。
+                provName = displayProvider(q);
+                who = displayAccount(q);
+                dedupeId = identityOf(
+                        NativeData.str(q, "checkinKey", ""),
+                        NativeData.str(q, "user", ""));
+                if (dedupeId.isEmpty()) {
+                    dedupeId = identity;
+                }
+                vendorKey = vendorOf(NativeData.str(q, "provider", prefix));
+            } else {
+                // 没对上：身份本身是供应商变体 id 时显示具体供应商
+                // （workbuddy-ai → WorkBuddy AI），账号退回手机号名/身份键。
+                provName = identity.contains("#")
+                        ? SignCenter.providerTitle(prefix)
+                        : SignCenter.providerTitle(identity);
+                who = authName != null && !authName.isEmpty()
+                        ? authName : identity;
+            }
+            SignCenter.account(ctx, vendorKey, provName, dedupeId,
                     who, outcome, creditOf(r),
                     NativeData.str(r, "msg", ""));
         }
+    }
+
+    /**
+     * 落盘记录对 quotas 行：落盘键形如「插件id|账号键」，账号键常是
+     * 供应商 id（workbuddy-ai/trae-cn/omniai）或 raccoon#hash，
+     * 与 quotas 行的 checkinKey 身份不一定同格式，只按身份精确对
+     * 会对不上，日志就只剩内部键、没有重命名账号名。多路匹配：
+     * 身份/字段精确 → plugin-auth 手机号链 → 供应商单行 →
+     * 同家族且 outcome 唯一。
+     */
+    private static JSONObject matchQuotaRow(java.util.List<JSONObject> rows,
+                                            String prefix, String identity,
+                                            String outcome, String authName,
+                                            String today) {
+        for (JSONObject q : rows) {
+            String[] fields = {
+                    identityOf(NativeData.str(q, "checkinKey", ""),
+                            NativeData.str(q, "user", "")),
+                    NativeData.str(q, "user", ""),
+                    NativeData.str(q, "alias", ""),
+                    NativeData.str(q, "seat", ""),
+                    NativeData.str(q, "key", ""),
+                    NativeData.str(q, "account", ""),
+            };
+            for (String f : fields) {
+                if (!f.isEmpty() && f.equalsIgnoreCase(identity)) {
+                    return q;
+                }
+            }
+            if (authName != null && !authName.isEmpty()) {
+                for (String f : fields) {
+                    if (f.equalsIgnoreCase(authName)) {
+                        return q;
+                    }
+                }
+            }
+        }
+        java.util.List<JSONObject> byProvider = new java.util.ArrayList<>();
+        java.util.List<JSONObject> byFamily = new java.util.ArrayList<>();
+        for (JSONObject q : rows) {
+            String prov = NativeData.str(q, "provider", "");
+            if (prov.equalsIgnoreCase(identity)
+                    || prov.equalsIgnoreCase(prefix)) {
+                byProvider.add(q);
+            }
+            if (vendorOf(prov).equalsIgnoreCase(vendorOf(prefix))
+                    || vendorOf(prov).equalsIgnoreCase(vendorOf(identity))) {
+                byFamily.add(q);
+            }
+        }
+        JSONObject one = uniqueByOutcome(byProvider, outcome, today);
+        if (one != null) {
+            return one;
+        }
+        if (byProvider.size() == 1) {
+            return byProvider.get(0);
+        }
+        one = uniqueByOutcome(byFamily, outcome, today);
+        if (one != null) {
+            return one;
+        }
+        return byFamily.size() == 1 ? byFamily.get(0) : null;
+    }
+
+    /** 候选行里今天 outcome 与落盘一致的恰好一行时返回它。 */
+    private static JSONObject uniqueByOutcome(
+            java.util.List<JSONObject> cands, String outcome, String today) {
+        JSONObject found = null;
+        for (JSONObject q : cands) {
+            JSONObject c = q.optJSONObject("checkin");
+            if (c != null && today.equals(NativeData.str(c, "day", ""))
+                    && outcome.equals(NativeData.str(c, "outcome", ""))) {
+                if (found != null) {
+                    return null;
+                }
+                found = q;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * plugin-auth.json 里账号键 → 卡面名（手机号）。只读名字对账号，
+     * 不碰 token 内容。raccoon#hash 靠这条链对回 quotas 行的
+     * user/alias，再显示人为重命名名。
+     */
+    private static java.util.Map<String, String> authNames(Context ctx) {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        try {
+            java.io.File f = new java.io.File(
+                    GatewayService.dataDir(ctx), "plugin-auth.json");
+            if (!f.isFile() || f.length() == 0) {
+                return out;
+            }
+            byte[] buf = new byte[(int) Math.min(f.length(), 4L * 1024 * 1024)];
+            int off = 0;
+            try (java.io.FileInputStream in =
+                         new java.io.FileInputStream(f)) {
+                while (off < buf.length) {
+                    int n = in.read(buf, off, buf.length - off);
+                    if (n <= 0) {
+                        break;
+                    }
+                    off += n;
+                }
+            }
+            JSONObject all = new JSONObject(
+                    new String(buf, 0, off, "UTF-8"));
+            java.util.Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                JSONObject a = all.optJSONObject(k);
+                if (a == null) {
+                    continue;
+                }
+                String name = a.optString("cardName", "");
+                if (name.isEmpty()) {
+                    name = a.optString("accountId", "");
+                }
+                if (name.isEmpty()) {
+                    name = a.optString("name", "");
+                }
+                if (!name.isEmpty()) {
+                    out.put(k, name);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     /** 把核心返回的 WorkBuddyCheckin[] 逐账号记进签到日志。 */
@@ -566,7 +733,8 @@ final class Checkins {
                     String id = vendor.substring("plugin:".length());
                     for (int i = 0; i < ps.length(); i++) {
                         JSONObject pc = NativeData.at(ps, i);
-                        if (pc != null && id.equals(NativeData.str(pc, "id", ""))) {
+                        if (pc != null && id.equalsIgnoreCase(
+                                NativeData.str(pc, "id", ""))) {
                             arr = pc.optJSONArray("checkins");
                             break;
                         }
@@ -776,7 +944,7 @@ final class Checkins {
             int n = 0;
             for (String k : offSet) {
                 int bar = k.indexOf('|');
-                if (bar > 0 && pre.contains(k.substring(0, bar))) {
+                if (bar > 0 && prefixMatches(pre, k.substring(0, bar))) {
                     n++;
                 }
             }
@@ -869,7 +1037,9 @@ final class Checkins {
                 if (by.isEmpty() || "workbuddy".equals(by)) {
                     return true;
                 }
-            } else if (vendor.equals(by)) {
+            } else if (vendor.equalsIgnoreCase(by)
+                    || (vendor.startsWith("plugin:")
+                    && vendor.substring(7).equalsIgnoreCase(by))) {
                 return true;
             }
         }
@@ -892,7 +1062,7 @@ final class Checkins {
             while (it.hasNext()) {
                 String k = it.next();
                 int bar = k.indexOf('|');
-                if (bar > 0 && pre.contains(k.substring(0, bar))) {
+                if (bar > 0 && prefixMatches(pre, k.substring(0, bar))) {
                     return true;
                 }
             }
@@ -927,13 +1097,13 @@ final class Checkins {
         }
     }
 
-    /** provider 可能对应的文件前缀（Trae 落盘用的是 trae-cn）。 */
+    /** provider 可能对应的文件前缀（Trae 落盘用的是 trae-cn）。全部小写存。 */
     static java.util.Set<String> diskPrefixes(String providerId) {
         java.util.Set<String> pre = new java.util.HashSet<String>();
         String vendor = vendorOf(providerId);
-        pre.add(vendor);
+        pre.add(vendor.toLowerCase(Locale.US));
         if (vendor.startsWith("plugin:")) {
-            pre.add(vendor.substring(7));
+            pre.add(vendor.substring(7).toLowerCase(Locale.US));
         }
         if ("trae".equals(vendor)) {
             pre.add("trae-cn");
@@ -941,8 +1111,16 @@ final class Checkins {
         if ("workbuddy".equals(vendor)) {
             pre.add("workbuddy-ai");
         }
-        pre.add(providerId);
+        if (providerId != null) {
+            pre.add(providerId.toLowerCase(Locale.US));
+        }
         return pre;
+    }
+
+    /** 落盘键前缀是否属于这家（大小写不敏感：ZCode/zcode 同一家）。 */
+    static boolean prefixMatches(java.util.Set<String> pre, String prefix) {
+        return prefix != null
+                && pre.contains(prefix.toLowerCase(Locale.US));
     }
 
     /** 今天签没签：done / due / none；recs 为 null 时返回 null（无法判断）。 */
@@ -959,7 +1137,7 @@ final class Checkins {
             while (it.hasNext()) {
                 String k = it.next();
                 int bar = k.indexOf('|');
-                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                if (bar <= 0 || !prefixMatches(pre, k.substring(0, bar))) {
                     continue;
                 }
                 org.json.JSONObject r = recs.optJSONObject(k);
@@ -996,15 +1174,21 @@ final class Checkins {
         try {
             String today = todayBeijing();
             java.util.Set<String> pre = diskPrefixes(providerId);
+            java.util.Set<String> seenId = new java.util.HashSet<>();
             java.util.Iterator<String> it = recs.keys();
             while (it.hasNext()) {
                 String k = it.next();
                 int bar = k.indexOf('|');
-                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                if (bar <= 0 || !prefixMatches(pre, k.substring(0, bar))) {
                     continue;
                 }
                 org.json.JSONObject r = recs.optJSONObject(k);
                 if (r == null) {
+                    continue;
+                }
+                // ZCode/zcode 两种写法同一账号只算一次
+                if (!seenId.add(k.substring(bar + 1)
+                        .toLowerCase(Locale.US))) {
                     continue;
                 }
                 out[0]++;
@@ -1043,7 +1227,7 @@ final class Checkins {
             while (it.hasNext()) {
                 String k = it.next();
                 int bar = k.indexOf('|');
-                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                if (bar <= 0 || !prefixMatches(pre, k.substring(0, bar))) {
                     continue;
                 }
                 String suffix = k.substring(bar + 1);
@@ -1076,7 +1260,7 @@ final class Checkins {
             while (it.hasNext()) {
                 String k = it.next();
                 int bar = k.indexOf('|');
-                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                if (bar <= 0 || !prefixMatches(pre, k.substring(0, bar))) {
                     continue;
                 }
                 org.json.JSONObject r = recs.optJSONObject(k);

@@ -472,9 +472,14 @@ final class SignCenter {
             row.addView(ui.text(fmtTime(e.optLong("ts")), 12,
                     M3.ON_SURFACE_VARIANT, false));
             String kind = e.optString("kind", "");
-            int color = "ok".equals(kind) ? M3.ON_SURFACE
+            String entryText = e.optString("text", "");
+            // 有 +积分 的记录整行淡绿色（旧条目按文本识别，同样上色）
+            boolean creditEntry = "credit".equals(kind)
+                    || entryText.matches("(?s).*\\+\\s*\\d.*积分.*");
+            int color = creditEntry ? M3.TERTIARY
+                    : "ok".equals(kind) ? M3.ON_SURFACE
                     : "fail".equals(kind) ? M3.ERROR : M3.PRIMARY;
-            TextView text = ui.text(e.optString("text", ""), 13, color, false);
+            TextView text = ui.text(entryText, 13, color, false);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.leftMargin = ui.dp(10);
@@ -566,20 +571,26 @@ final class SignCenter {
         if (v.startsWith("plugin:")) {
             v = v.substring("plugin:".length());
         }
+        // 一个插件承载多个供应商时显示具体供应商，不显示插件名：
+        // workbuddy-ai 是 WorkBuddy AI，不是 WorkBuddy。
         switch (v.toLowerCase(Locale.US)) {
             case "workbuddy":
-            case "workbuddy-ai":
                 return "WorkBuddy";
+            case "workbuddy-ai":
+                return "WorkBuddy AI";
             case "trae":
+                return "Trae";
             case "trae-cn":
                 return "Trae CN";
             case "minimax":
             case "minimax-code":
-            case "minimax-code-global":
                 return "MiniMax Code";
+            case "minimax-code-global":
+                return "MiniMax Code Global";
             case "qoder":
-            case "qoder-cn":
                 return "Qoder";
+            case "qoder-cn":
+                return "Qoder CN";
             case "raccoon":
             case "xiaohuanxiong":
             case "sensenova":
@@ -623,26 +634,36 @@ final class SignCenter {
                 ? who : accountKey.trim();
         String bucket = ("claimed".equals(outcome) || "done".equals(outcome))
                 ? "done" : outcome;
+        // 去重键大小写不敏感：ZCode/zcode 两种写法同一账号只记一条
         String key = Checkins.todayBeijing() + "|"
                 + Checkins.vendorOf(vendorKey == null ? ""
                         : vendorKey.startsWith("plugin:")
                                 ? vendorKey.substring("plugin:".length())
-                                : vendorKey)
-                + "|" + identity + "|" + bucket;
+                                : vendorKey).toLowerCase(Locale.US)
+                + "|" + identity.toLowerCase(Locale.US) + "|" + bucket;
         if (seenToday(ctx, key)) {
             return;
         }
-        String prefix = prov + " · " + who + " · ";
+        // 账号名与供应商名/供应商 id 重复时不写两遍（omniai · omniai）
+        String vendorId = vendorKey == null ? ""
+                : vendorKey.startsWith("plugin:")
+                        ? vendorKey.substring("plugin:".length())
+                        : vendorKey;
+        boolean dupWho = who.equalsIgnoreCase(prov)
+                || who.equalsIgnoreCase(vendorId)
+                || who.equalsIgnoreCase(
+                        Checkins.vendorOf(vendorId));
+        String prefix = dupWho ? prov + " · " : prov + " · " + who + " · ";
         String kind = "info";
         String text;
         switch (outcome) {
             case "claimed":
-                kind = "ok";
+                kind = credit > 0 ? "credit" : "ok";
                 text = prefix + "签到成功"
                         + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
             case "done":
-                kind = "ok";
+                kind = credit > 0 ? "credit" : "ok";
                 text = prefix + "已签到"
                         + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
