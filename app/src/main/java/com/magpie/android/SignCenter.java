@@ -37,6 +37,7 @@ final class SignCenter {
 
     private static final String PREF = "sign_center";
     private static final String KEY_LOG = "log_v2";
+    private static final String KEY_SEEN = "log_seen";
     private static final String KEY_KEEP_DAYS = "keep_days";
     private static final int MAX_KEEP = 5000;
     private static final int MAX_SHOW = 200;
@@ -182,6 +183,18 @@ final class SignCenter {
         }
         dlg.show();
         renderAll();
+        // 打开日志页先扫一遍核心状态，把核心自己签的其它供应商也补进签到记录
+        new Thread(() -> {
+            Checkins.syncCheckinLogs(act);
+            try {
+                act.runOnUiThread(() -> {
+                    if (tab == 1) {
+                        render(subView);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        }, "magpie-sign-log-sync").start();
     }
 
     /** 设置弹窗：清除记录 + 保留 7/30 天，对积分消耗和签到记录全部生效。 */
@@ -499,6 +512,126 @@ final class SignCenter {
         } catch (Exception e) {
             return new JSONArray();
         }
+    }
+
+    private static String numPoints(double v) {
+        if (v == Math.rint(v)) {
+            return String.valueOf((long) v);
+        }
+        return String.valueOf(v);
+    }
+
+    /** 这个 key 今天记过没有（记过 true）。顺手把过期天的记录清掉。 */
+    private static boolean seenToday(Context ctx, String key) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREF,
+                    Context.MODE_PRIVATE);
+            JSONObject seen = new JSONObject();
+            String raw = p.getString(KEY_SEEN, "");
+            if (raw != null && !raw.isEmpty()) {
+                try {
+                    seen = new JSONObject(raw);
+                } catch (Exception ignored) {
+                }
+            }
+            String today = Checkins.todayBeijing();
+            JSONObject keep = new JSONObject();
+            java.util.Iterator<String> it = seen.keys();
+            boolean hit = false;
+            while (it.hasNext()) {
+                String k = it.next();
+                if (!k.startsWith(today + "|")) {
+                    continue;
+                }
+                keep.put(k, 1);
+                if (k.equals(key)) {
+                    hit = true;
+                }
+            }
+            if (!hit) {
+                keep.put(key, 1);
+                p.edit().putString(KEY_SEEN, keep.toString()).apply();
+            } else if (keep.length() != seen.length()) {
+                p.edit().putString(KEY_SEEN, keep.toString()).apply();
+            }
+            return hit;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 账号级签到记录：一条一行，带账号名和结果。
+     * 例：「蚊子 签到成功，+300 积分」「徐姐 已签过，无需重试」。
+     *
+     * <p>同一天、同一供应商、同一账号、同一结果只记一次（反复点签到、
+     * 反复刷新状态不刷屏）。所有供应商的内置/插件账号都走这里。
+     *
+     * @param outcome core 的 WorkBuddyCheckin.outcome 或壳自己的 claimed/done/failed
+     * @param credit  领取到的积分（不知道传 0）
+     * @param msg     失败/备注文案（可空）
+     */
+    static void account(Context ctx, String vendorKey, String user,
+                        String outcome, double credit, String msg) {
+        if (ctx == null || outcome == null || outcome.isEmpty()) {
+            return;
+        }
+        String who = user == null ? "" : user.trim();
+        if (who.isEmpty()) {
+            who = "账号";
+        }
+        String key = Checkins.todayBeijing() + "|"
+                + (vendorKey == null ? "" : vendorKey) + "|" + who + "|" + outcome;
+        if (seenToday(ctx, key)) {
+            return;
+        }
+        String kind = "info";
+        String text;
+        switch (outcome) {
+            case "claimed":
+                kind = "ok";
+                text = who + " 签到成功"
+                        + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
+                break;
+            case "done":
+                kind = "ok";
+                text = who + " 已签过，无需重试";
+                break;
+            case "captcha":
+                kind = "fail";
+                text = who + " 需要验证码，未领取";
+                break;
+            case "action_required":
+                kind = "fail";
+                text = who + " 需要手动处理"
+                        + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
+                break;
+            case "own-app":
+                kind = "fail";
+                text = who + " 需在官方 App 签到";
+                break;
+            case "failed":
+                kind = "fail";
+                text = who + " 签到失败"
+                        + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
+                break;
+            case "inactive":
+                text = who + " 今日无签到活动";
+                break;
+            case "ineligible":
+                text = who + " 不满足签到条件";
+                break;
+            default:
+                text = who + " 签到状态：" + outcome;
+                break;
+        }
+        log(ctx, kind, text, -1);
+    }
+
+    private static String brief(String s) {
+        String m = s == null ? "" : s.replace('\n', ' ').replace('\r', ' ')
+                .replaceAll("\\s+", " ").trim();
+        return m.length() > 80 ? m.substring(0, 80) + "…" : m;
     }
 
     /** 记一条日志。kind: ok/fail/info，ms 耗时（-1 不显示）。 */

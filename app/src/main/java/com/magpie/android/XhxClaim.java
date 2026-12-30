@@ -1,11 +1,10 @@
 package com.magpie.android;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -14,200 +13,313 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 
 /**
- * 小浣熊每日积分自动领取（签屿同款机制，壳内实现）。
+ * 小浣熊每日积分自动领取（对齐签屿 qianyu 的可用做法）。
  *
- * <p>官网领积分要过阿里云滑块，纯接口过不了。做法：壳内 WebView 打开
- * 小浣熊积分页（登录态在 WebView Cookie 里，首次需手动登录一次），注入
- * 脚本调 daily-claim/prepare 拿 claim_token，把滑块组件嵌进页面，
- * 然后程序模拟滑动过验证，脚本再调 daily-claim 领积分，结果回传壳子。
- * 打开签到站时可依次自动领取，不需要手动滑。
+ * <p>官网领积分要过阿里云滑块码。做法：壳内 WebView 打开小浣熊工作台页，
+ * 注入脚本。凭据不走 WebView Cookie，而是直接取 magpie 已登录的
+ * plugin-auth.json 里每个 raccoon 账号的 access token（Authorization: Bearer）——
+ * 与签屿一致；脚本先 daily-claim/prepare 拿 claim_token，把滑块组件嵌进
+ * 页面，然后由壳派发原生按键事件点开滑块、原生触摸事件拖动滑完，验证回调
+ * 里立刻调 daily-claim 领积分，结果回传壳子。
+ *
+ * <p>多账号：plugin-auth.json 里第一个账号键是 {@code raccoon}，其余是
+ * {@code raccoon#xxxxxx}。这里逐个 token 顺序领取，每个账号单独
+ * prepare / 滑块 / claim；prepare 回 1000204（ALREADY_CLAIMED）也算成功。
+ *
+ * <p>为什么必须原生事件：阿里云 SDK 会丢掉 JS 合成 click（isTrusted=false），
+ * 脚本里 b.click() 点了也没反应；dispatchKeyEvent / dispatchTouchEvent 发出的
+ * 是受信任事件，才行。
  */
 final class XhxClaim {
 
     private XhxClaim() {
     }
 
+    /** 同一时间只跑一轮领取（自动和手动撞上时别重复领）。 */
+    private static boolean busy;
+
     interface Done {
         void onDone(boolean ok, String message);
     }
 
-    private static final String POINTS_URL = "https://xiaohuanxiong.com/work/points";
+    /** 一个 raccoon 登录账号（plugin-auth.json 的一条）。 */
+    static final class Acct {
+        final String key;
+        final String name;
+        final String token;
+
+        Acct(String key, String name, String token) {
+            this.key = key;
+            this.name = name;
+            this.token = token;
+        }
+    }
+
+    // 与签屿一致开工作台首页：积分页自己也会初始化阿里云验证码，容易和注入的冲突
+    private static final String POINTS_URL = "https://xiaohuanxiong.com/work/home";
+    private static final String UA = "Mozilla/5.0 (Linux; Android 16; MEIZU 21 Pro) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36";
 
     // 注入脚本：prepare -> 嵌滑块 -> 验证回调里 claim，结果经桥回传。
-    private static final String SCRIPT =
-            "(function(){try{"
-            + "var H={'Content-Type':'application/json'};"
-            + "function r2(stage,code,body){try{MagpieXhx.result(stage,code,String(body||''));}catch(e){}}"
-            + "fetch('https://xiaohuanxiong.com/api/web/points/v2/daily-claim/prepare',"
-            + "{method:'POST',headers:H,body:'{}',credentials:'include'})"
-            + ".then(function(r){return r.text().then(function(t){"
-            + "var j=null;try{j=JSON.parse(t);}catch(e){}"
-            + "var ct=j&&j.data&&j.data.claim_token;"
-            + "if(!ct){r2('nocap',r.status,t.slice(0,200));return;}"
-            + "start(ct);});})"
-            + ".catch(function(e){r2('prepareErr',0,String(e));});"
-            + "function start(ct){"
-            + "var d=document.createElement('div');d.id='captcha-element';"
-            + "d.style.cssText='position:fixed;left:0;top:0;width:360px;height:40px;"
-            + "z-index:2147483000;background:#fff;';"
-            + "document.body.appendChild(d);"
-            + "var b=document.createElement('button');b.id='sendCodeButton';"
-            + "b.style.cssText='position:fixed;left:0;top:60px;z-index:2147483000;';"
-            + "b.textContent='v';document.body.appendChild(b);"
-            + "function claim(param){if(window._pd)return;window._pd=true;"
-            + "fetch('https://xiaohuanxiong.com/api/web/points/v2/daily-claim',"
-            + "{method:'POST',headers:H,body:JSON.stringify("
-            + "{claim_token:ct,captcha_param:param}),credentials:'include'})"
-            + ".then(function(r){return r.text().then(function(t){"
-            + "r2('claim',r.status,t.slice(0,300));});})"
-            + ".catch(function(e){r2('claimErr',0,String(e));});}"
-            + "function run(){window.initAliyunCaptcha({SceneId:'1pkmy0x3',"
-            + "prefix:'hk1r5l',mode:'embed',element:'#captcha-element',"
-            + "button:'#sendCodeButton',language:'cn',"
-            + "slideStyle:{width:360,height:40},"
-            + "getInstance:function(){return null;},"
-            + "onBizResultCallback:function(){return null;},"
-            + "captchaVerifyCallback:function(param){try{claim(param);}catch(e){}"
-            + "return {captchaResult:true,bizResult:true};}});"
-            + "setTimeout(function(){try{b.tabIndex=0;b.focus();b.click();}catch(e){}},400);"
-            + "r2('ready',0,'');}"
-            + "if(window.initAliyunCaptcha){run();}else{"
-            + "var s=document.createElement('script');"
-            + "s.src='https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';"
-            + "s.onload=run;s.onerror=function(){r2('sdkErr',0,'loadfail');};"
-            + "document.head.appendChild(s);}"
-            + "setTimeout(function(){r2('timeout',0,'');},45000);"
-            + "}"
-            + "}catch(e){try{MagpieXhx.result('err',0,String(e));}catch(_){}}})();";
+    private static String script(String token) {
+        String tok = token == null ? "" : token.trim();
+        String auth = tok.isEmpty() ? ""
+                : ",'Authorization':'Bearer " + jsLit(tok) + "'";
+        return "(function(){try{"
+                + "if(window._cs)return;window._cs=true;"
+                + "var H={'Content-Type':'application/json',"
+                + "'X-Client-Platform':'web','X-Raccoon-Language':'zh',"
+                + "'Accept':'application/json, text/plain, */*'" + auth + "};"
+                + "try{window.AliyunCaptchaConfig={region:'cn',prefix:'hk1r5l'};}catch(e){}"
+                + "function r2(stage,code,body){try{MagpieXhx.result(stage,code,String(body||''));}catch(e){}}"
+                + "fetch('https://xiaohuanxiong.com/api/web/points/v2/daily-claim/prepare',"
+                + "{method:'POST',headers:H,body:'{}',credentials:'include'})"
+                + ".then(function(r){return r.text().then(function(t){"
+                + "var j=null;try{j=JSON.parse(t);}catch(e){}"
+                + "var ct=j&&j.data&&j.data.claim_token;"
+                + "if(!ct){"
+                + "if(j&&Number(j.code)===1000204){"
+                + "r2('already',r.status,t.slice(0,300));return;}"
+                + "r2('nocap',r.status,t.slice(0,800));return;}"
+                + "start(ct);});})"
+                + ".catch(function(e){r2('prepareErr',0,String(e));});"
+                + "function start(ct){"
+                + "var d=document.createElement('div');d.id='captcha-element';"
+                + "d.style.cssText='position:fixed;left:0;top:0;width:360px;height:40px;"
+                + "z-index:2147483000;background:#fff;';"
+                + "document.body.appendChild(d);"
+                + "var b=document.createElement('button');b.id='sendCodeButton';b.type='button';"
+                + "b.style.cssText='position:fixed;left:0;top:60px;z-index:2147483000;';"
+                + "b.textContent='v';document.body.appendChild(b);"
+                + "function claim(param){if(window._pd)return;window._pd=true;"
+                + "fetch('https://xiaohuanxiong.com/api/web/points/v2/daily-claim',"
+                + "{method:'POST',headers:H,body:JSON.stringify("
+                + "{claim_token:ct,captcha_param:param}),credentials:'include'})"
+                + ".then(function(r){return r.text().then(function(t){"
+                + "r2('claim',r.status,t);});})"
+                + ".catch(function(e){r2('claimErr',0,String(e));});}"
+                + "function run(){window.initAliyunCaptcha({SceneId:'1pkmy0x3',"
+                + "prefix:'hk1r5l',mode:'embed',element:'#captcha-element',"
+                + "button:'#sendCodeButton',language:'cn',"
+                + "slideStyle:{width:360,height:40},"
+                + "getInstance:function(){return null;},"
+                + "onBizResultCallback:function(){return null;},"
+                + "captchaVerifyCallback:function(param){try{claim(param);}catch(e){}"
+                + "return {captchaResult:true,bizResult:true};}});"
+                + "setTimeout(function(){try{b.tabIndex=0;b.focus();}catch(e){}},400);"
+                + "r2('ready',0,'');}"
+                + "if(window.initAliyunCaptcha){run();}else{"
+                + "var s=document.createElement('script');"
+                + "s.src='https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';"
+                + "s.onload=run;s.onerror=function(){r2('sdkErr',0,'loadfail');};"
+                + "document.head.appendChild(s);}"
+                + "setTimeout(function(){r2('timeout',0,'');},45000);"
+                + "}"
+                + "}catch(e){try{MagpieXhx.result('err',0,String(e));}catch(_){}}})();";
+    }
 
-    static void claim(final Activity act, final Ui ui, final Done done) {
-        final Dialog dlg = new Dialog(act, R.style.Theme_Magpie_Sheet);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ui.pageBg());
-        int statusH = MainActivity.barHeightOf(act, "status_bar_height");
-        root.setPadding(ui.dp(14), ui.dp(10) + statusH, ui.dp(14), ui.dp(14));
-
-        LinearLayout head = ui.row();
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(ui.text("小浣熊自动领取", 16, M3.ON_SURFACE, true),
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView close = ui.text("关闭", 12.5f, M3.ON_SURFACE_VARIANT, true);
-        close.setPadding(ui.dp(10), ui.dp(6), ui.dp(2), ui.dp(6));
-        close.setOnClickListener(v -> dlg.dismiss());
-        head.addView(close);
-        root.addView(head);
-        final TextView status = ui.text("正在打开积分页…", 12,
-                M3.ON_SURFACE_VARIANT, false);
-        status.setPadding(0, ui.dp(4), 0, ui.dp(8));
-        root.addView(status);
-
-        final WebView web = new WebView(act);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        root.addView(web, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        final Handler handler = new Handler(Looper.getMainLooper());
-        final boolean[] finished = {false};
-        final Runnable[] dragRef = new Runnable[1];
-
-        web.addJavascriptInterface(new Object() {
-            @JavascriptInterface
-            public void result(final String stage, final int code, final String body) {
-                handler.post(() -> {
-                    if (finished[0]) {
-                        return;
-                    }
-                    switch (stage) {
-                        case "ready":
-                            status.setText("滑块已就绪，自动滑动中…");
-                            // 等滑块渲染后模拟滑动，多试几轮
-                            for (int i = 0; i < 6; i++) {
-                                handler.postDelayed(() -> drag(web), 800 + i * 2500L);
-                            }
-                            break;
-                        case "claim": {
-                            finished[0] = true;
-                            boolean ok = code >= 200 && code < 300
-                                    && !body.contains("\"code\":-")
-                                    && !body.toLowerCase().contains("fail");
-                            status.setText(ok ? "领取完成" : "领取结果：" + body);
-                            Toast.makeText(act, ok ? "小浣熊积分已领取"
-                                    : "小浣熊领取未成功", Toast.LENGTH_LONG).show();
-                            if (done != null) {
-                                done.onDone(ok, body);
-                            }
-                            handler.postDelayed(dlg::dismiss, ok ? 800 : 4000);
+    /** 所有 raccoon 账号的 token：plugin-auth.json 里的 raccoon / raccoon#xxxxxx。 */
+    static List<Acct> findAccounts(Activity act) {
+        List<Acct> out = new ArrayList<>();
+        try {
+            File f = new File(GatewayService.dataDir(act), "plugin-auth.json");
+            if (f.isFile() && f.length() > 0) {
+                byte[] buf = new byte[(int) Math.min(f.length(), 4L * 1024 * 1024)];
+                int off = 0;
+                try (FileInputStream in = new FileInputStream(f)) {
+                    while (off < buf.length) {
+                        int n = in.read(buf, off, buf.length - off);
+                        if (n <= 0) {
                             break;
                         }
-                        case "nocap":
-                            finished[0] = true;
-                            status.setText("没拿到领取令牌，可能未登录或今日已领。"
-                                    + "请在下方页面登录后重试。");
-                            if (done != null) {
-                                done.onDone(false, body);
-                            }
-                            break;
-                        case "timeout":
-                            finished[0] = true;
-                            status.setText("自动领取超时，可在下方页面手动滑一次。");
-                            if (done != null) {
-                                done.onDone(false, "timeout");
-                            }
-                            break;
-                        default:
-                            status.setText("领取出错（" + stage + "），可在下方手动操作。");
-                            break;
+                        off += n;
                     }
-                });
-            }
-        }, "MagpieXhx");
-
-        web.setWebChromeClient(new WebChromeClient());
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                status.setText("页面已打开，准备领取…");
-                handler.postDelayed(() -> {
-                    try {
-                        web.evaluateJavascript(SCRIPT, null);
-                    } catch (Exception ignored) {
+                }
+                if (off > 0) {
+                    JSONObject all = new JSONObject(new String(buf, 0, off, "UTF-8"));
+                    collectAcct(all, "raccoon", out);
+                    Iterator<String> it = all.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if (k.equals("raccoon") || !k.startsWith("raccoon#")) {
+                            continue;
+                        }
+                        collectAcct(all, k, out);
                     }
-                }, 1200);
+                }
             }
-        });
-        dlg.setOnDismissListener(d -> {
-            try {
-                web.stopLoading();
-                web.destroy();
-            } catch (Exception ignored) {
-            }
-        });
-        dlg.setContentView(root);
-        android.view.Window w = dlg.getWindow();
-        if (w != null) {
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
+        } catch (Throwable ignored) {
         }
-        dlg.show();
-        web.loadUrl(POINTS_URL);
+        if (out.isEmpty()) {
+            String ck = tokenFromCookie();
+            if (!ck.isEmpty()) {
+                out.add(new Acct("", "小浣熊", ck));
+            }
+        }
+        return out;
+    }
+
+    private static void collectAcct(JSONObject all, String key, List<Acct> out) {
+        JSONObject a = all.optJSONObject(key);
+        if (a == null) {
+            return;
+        }
+        String tok = a.optString("access", "").trim();
+        if (tok.startsWith("Bearer ")) {
+            tok = tok.substring(7).trim();
+        }
+        if (tok.isEmpty()) {
+            return;
+        }
+        // 跟插件 usage 给账号起的名字一致（卡面显示 137****8179 这种手机号）：
+        // cardName（手机号）优先，其次 accountId、name。
+        String name = a.optString("cardName", "");
+        if (name.isEmpty()) {
+            name = a.optString("accountId", "");
+        }
+        if (name.isEmpty()) {
+            name = a.optString("name", "");
+        }
+        if (name.isEmpty()) {
+            name = "小浣熊";
+        }
+        out.add(new Acct(key, name, tok));
+    }
+
+    /** WebView 里登录过的话，Cookie 里也有 xhx_token / raccoon_token。 */
+    private static String tokenFromCookie() {
+        try {
+            String c = CookieManager.getInstance()
+                    .getCookie("https://xiaohuanxiong.com");
+            if (c == null || c.isEmpty()) {
+                return "";
+            }
+            for (String part : c.split(";")) {
+                String p = part.trim();
+                int eq = p.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String k = p.substring(0, eq).trim();
+                if ("raccoon_token".equals(k) || "xhx_token".equals(k)) {
+                    String v = p.substring(eq + 1).trim();
+                    if (!v.isEmpty()) {
+                        return v;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String jsLit(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' || c == '\'') {
+                sb.append('\\').append(c);
+            } else if (c == '\n') {
+                sb.append("\\n");
+            } else if (c == '\r') {
+                sb.append("\\r");
+            } else if (c == '<') {
+                sb.append("\\x3c");
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String brief(String s) {
+        if (s == null) {
+            return "";
+        }
+        String m = s.replace('\n', ' ').replace('\r', ' ').trim();
+        return m.length() > 160 ? m.substring(0, 160) + "…" : m;
+    }
+
+    private static String joinFails(List<String> fails) {
+        StringBuilder sb = new StringBuilder();
+        for (String f : fails) {
+            if (sb.length() > 0) {
+                sb.append("；");
+            }
+            sb.append(f);
+        }
+        return sb.toString();
     }
 
     /**
      * 静默领取：隐藏 WebView 挂在当前页上自动跑，不弹窗。
-     * 首次未登录时会失败并回调 false，需进签到站手动登录一次。
+     * 逐个账号（plugin-auth.json 里的每条 raccoon token）领取。
      */
     static void claimSilent(final Activity act, final Done done) {
+        final List<Acct> accts = findAccounts(act);
+        if (accts.isEmpty()) {
+            SignCenter.account(act, "plugin:raccoon", "小浣熊", "failed", 0,
+                    "没找到登录凭据");
+            if (done != null) {
+                done.onDone(false, "没找到小浣熊登录凭据（plugin-auth.json 里没有 raccoon）");
+            }
+            return;
+        }
+        if (busy) {
+            if (done != null) {
+                done.onDone(false, "正在领取中…");
+            }
+            return;
+        }
+        busy = true;
+        claimSilentAt(act, accts, 0, new int[]{0}, new ArrayList<String>(),
+                new ArrayList<String>(), done);
+    }
+
+    private static void claimSilentAt(final Activity act, final List<Acct> accts,
+                                      final int idx, final int[] okCount,
+                                      final List<String> fails,
+                                      final List<String> okKeys, final Done done) {
+        if (idx >= accts.size()) {
+            busy = false;
+            final boolean ok = fails.isEmpty();
+            final String summary = ok ? accts.size() + " 个账号全部已领取"
+                    : okCount[0] + "/" + accts.size() + " 成功；" + joinFails(fails);
+            final List<String> keys = okKeys;
+            new Thread(() -> {
+                Checkins.markPluginCheckinDone(act, "raccoon", keys);
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    if (done != null) {
+                        done.onDone(ok, summary);
+                    }
+                });
+            }, "magpie-xhx-state").start();
+            return;
+        }
+        claimSilentOne(act, accts.get(idx), (ok, msg) -> {
+            if (ok) {
+                okCount[0]++;
+                okKeys.add(accts.get(idx).key);
+            } else {
+                fails.add(accts.get(idx).name + "：" + brief(msg));
+            }
+            claimSilentAt(act, accts, idx + 1, okCount, fails, okKeys, done);
+        });
+    }
+
+    /** 单个账号的静默领取（一个隐藏 WebView）。 */
+    private static void claimSilentOne(final Activity act, final Acct acct,
+                                       final Done done) {
         try {
             final android.widget.FrameLayout decor =
                     (android.widget.FrameLayout) act.getWindow().getDecorView();
@@ -215,6 +327,10 @@ final class XhxClaim {
             WebSettings s = web.getSettings();
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
+            // 让 CSS px = dp：滑块坐标按 dp 算，不设宽视口（默认 980px）会全错位
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
+            s.setUserAgentString(UA);
             CookieManager.getInstance().setAcceptCookie(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
             float density = act.getResources().getDisplayMetrics().density;
@@ -228,6 +344,7 @@ final class XhxClaim {
             decor.addView(web);
             final Handler handler = new Handler(Looper.getMainLooper());
             final boolean[] finished = {false};
+            final int[] gen = {0};
             Runnable cleanup = () -> {
                 try {
                     decor.removeView(web);
@@ -245,25 +362,25 @@ final class XhxClaim {
                             return;
                         }
                         if ("ready".equals(stage)) {
-                            for (int i = 0; i < 6; i++) {
-                                handler.postDelayed(() -> drag(web),
-                                        800 + i * 2500L);
-                            }
-                        } else if ("claim".equals(stage)) {
+                            armCaptcha(handler, web, true, gen);
+                        } else if ("claim".equals(stage) || "already".equals(stage)) {
                             finished[0] = true;
-                            boolean ok = code >= 200 && code < 300
-                                    && !body.contains("\"code\":-")
-                                    && !body.toLowerCase().contains("fail");
+                            boolean ok = "already".equals(stage) || claimOk(code, body);
+                            logOutcome(act, acct, stage, bodyCode(body), ok, body);
                             cleanup.run();
                             if (done != null) {
                                 done.onDone(ok, body);
                             }
-                        } else if ("nocap".equals(stage)
-                                || "timeout".equals(stage)) {
+                        } else {
+                            // nocap / prepareErr / claimErr / err / sdkErr / timeout
                             finished[0] = true;
+                            logOutcome(act, acct, stage, bodyCode(body), false, body);
                             cleanup.run();
                             if (done != null) {
-                                done.onDone(false, stage);
+                                done.onDone(false, stage
+                                        + (code > 0 ? " " + code : "")
+                                        + (body == null || body.isEmpty()
+                                        ? "" : " " + body));
                             }
                         }
                     });
@@ -273,9 +390,12 @@ final class XhxClaim {
             web.setWebViewClient(new WebViewClient() {
                 @Override
                 public void onPageFinished(WebView view, String url) {
+                    if (url == null || !url.contains("xiaohuanxiong.com")) {
+                        return;
+                    }
                     handler.postDelayed(() -> {
                         try {
-                            web.evaluateJavascript(SCRIPT, null);
+                            web.evaluateJavascript(script(acct.token), null);
                         } catch (Exception ignored) {
                         }
                     }, 1200);
@@ -296,6 +416,183 @@ final class XhxClaim {
             if (done != null) {
                 done.onDone(false, String.valueOf(e.getMessage()));
             }
+        }
+    }
+
+    /** 就绪后按签屿的节奏点按钮 + 拖滑块；gen 变了（换账号）旧的回调作废。 */
+    private static void armCaptcha(Handler handler, WebView web, boolean focusFirst,
+                                   final int[] gen) {
+        final int g = gen[0];
+        for (long d : new long[]{1800, 6500, 13000}) {
+            handler.postDelayed(() -> {
+                if (gen[0] == g) {
+                    tapCaptcha(web, focusFirst);
+                }
+            }, d);
+        }
+        for (int i = 0; i < 6; i++) {
+            handler.postDelayed(() -> {
+                if (gen[0] == g) {
+                    dragIfSlider(web);
+                }
+            }, 2500 + i * 2500L);
+        }
+        // 原生触摸再点几次按钮：按键有时到不了页面（隐藏 WebView 没拿到焦点时）
+        for (long d : new long[]{2400, 7000, 13500}) {
+            handler.postDelayed(() -> {
+                if (gen[0] == g) {
+                    tapButtonByTouch(web);
+                }
+            }, d);
+        }
+    }
+
+    /** 按按钮在页面里的位置发一次原生触摸点击（JS click 会被阿里云 SDK 当合成事件丢掉）。 */
+    private static void tapButtonByTouch(WebView web) {
+        try {
+            web.evaluateJavascript(
+                    "(function(){var b=document.getElementById('sendCodeButton');"
+                    + "if(!b)return '';var r=b.getBoundingClientRect();"
+                    + "if(!r||!r.width||!r.height)return '';"
+                    + "return [r.left,r.top,r.width,r.height,window.innerWidth].join('|');})()",
+                    v -> {
+                        if (v == null) {
+                            return;
+                        }
+                        String[] parts = v.replace("\"", "").split("\\|");
+                        if (parts.length < 5) {
+                            return;
+                        }
+                        try {
+                            float l = Float.parseFloat(parts[0]);
+                            float t = Float.parseFloat(parts[1]);
+                            float w = Float.parseFloat(parts[2]);
+                            float h = Float.parseFloat(parts[3]);
+                            float iw = Float.parseFloat(parts[4]);
+                            if (w <= 0 || h <= 0 || iw <= 0) {
+                                return;
+                            }
+                            int[] loc = new int[2];
+                            web.getLocationOnScreen(loc);
+                            float scale = web.getWidth() / iw;
+                            if (scale <= 0) {
+                                return;
+                            }
+                            float x = loc[0] + (l + w / 2f) * scale;
+                            float y = loc[1] + (t + h / 2f) * scale;
+                            long now = SystemClock.uptimeMillis();
+                            web.dispatchTouchEvent(MotionEvent.obtain(now, now,
+                                    MotionEvent.ACTION_DOWN, x, y, 0));
+                            web.dispatchTouchEvent(MotionEvent.obtain(now, now + 60,
+                                    MotionEvent.ACTION_UP, x, y, 0));
+                        } catch (Exception ignored) {
+                        }
+                    });
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 原生按键点「验证」按钮：JS 合成 click 会被阿里云 SDK 丢弃，必须走 native 事件。 */
+    private static void tapCaptcha(WebView web, boolean focusFirst) {
+        try {
+            if (focusFirst) {
+                web.setFocusable(true);
+                web.setFocusableInTouchMode(true);
+                web.requestFocus();
+            }
+            long t = SystemClock.uptimeMillis();
+            web.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_DPAD_CENTER, 0));
+            web.dispatchKeyEvent(new KeyEvent(t + 60, t + 60, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_DPAD_CENTER, 0));
+            web.dispatchKeyEvent(new KeyEvent(t + 120, t + 120, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_ENTER, 0));
+            web.dispatchKeyEvent(new KeyEvent(t + 180, t + 180, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_ENTER, 0));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 响应体里的业务 code（没有返回 -1）。 */
+    private static int bodyCode(String body) {
+        try {
+            return new org.json.JSONObject(body).optInt("code", -1);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** 领取成功响应里的到账积分（granted_points / points），拿不到返回 0。 */
+    private static double claimedCredit(String body) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(body);
+            org.json.JSONObject d = j.optJSONObject("data");
+            if (d != null) {
+                double g = d.optDouble("granted_points", Double.NaN);
+                if (!Double.isNaN(g)) {
+                    return g;
+                }
+                g = d.optDouble("points", Double.NaN);
+                if (!Double.isNaN(g)) {
+                    return g;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    /** 领完一个账号记一条账号级日志（账号名 + 状态）。 */
+    private static void logOutcome(Activity act, Acct acct, String stage,
+                                   int bodyCode, boolean ok, String body) {
+        if ("already".equals(stage) || bodyCode == 1000204) {
+            SignCenter.account(act, "plugin:raccoon", acct.name, "done", 0, "");
+            return;
+        }
+        if (ok) {
+            SignCenter.account(act, "plugin:raccoon", acct.name, "claimed",
+                    claimedCredit(body), "");
+            return;
+        }
+        String why = (stage == null ? "" : stage)
+                + (body == null || body.isEmpty() ? "" : " " + brief(body));
+        SignCenter.account(act, "plugin:raccoon", acct.name, "failed", 0, why);
+    }
+
+    /**
+     * 每日积分领取响应是否成功：code==0 已领到，1000204 是当天已领过。
+     *
+     * <p>先看响应体里的业务 code（这个接口业务错误常带非 2xx 的 HTTP 状态，
+     * 比如 1000204 的 HTTP 可能是 4xx；只看 HTTP 会把「今天已经领过」误判失败）。
+     */
+    static boolean claimOk(int code, String body) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(body);
+            int c = j.optInt("code", Integer.MIN_VALUE);
+            if (c == 0 || c == 1000204) {
+                return true;
+            }
+            if (c != Integer.MIN_VALUE) {
+                return false;
+            }
+        } catch (Exception ignored) {
+        }
+        return code >= 200 && code < 300;
+    }
+
+    /** 只在滑块真的出现时才拖，避免摸到页面别的元素。 */
+    private static void dragIfSlider(WebView web) {
+        try {
+            web.evaluateJavascript(
+                    "(function(){var s=document.getElementById("
+                    + "'aliyunCaptcha-sliding-slider');"
+                    + "return !!(s&&s.offsetWidth>0&&s.offsetHeight>0);})()",
+                    v -> {
+                        if ("true".equals(v)) {
+                            drag(web);
+                        }
+                    });
+        } catch (Exception ignored) {
         }
     }
 

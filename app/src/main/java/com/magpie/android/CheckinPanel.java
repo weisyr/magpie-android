@@ -95,6 +95,17 @@ final class CheckinPanel {
                             }
                         }
                         for (String pid : duePids) {
+                            if (Checkins.isRaccoon(pid)) {
+                                // 小浣熊走壳的隐藏 WebView 领取（不弹网页）
+                                if (claimRaccoonBlocking(host)) {
+                                    ok++;
+                                    errs.remove(pid);
+                                } else {
+                                    bad++;
+                                    errs.put(pid, "小浣熊领取未成功，详见签到记录");
+                                }
+                                continue;
+                            }
                             JSONObject[] out = {stateRef[0]};
                             String err = Checkins.checkinNow(host, pid, out);
                             if (err == null) {
@@ -105,6 +116,11 @@ final class CheckinPanel {
                                 errs.put(pid, err);
                                 AppTrace.add("ui", "checkin all " + pid + " !! " + err);
                             }
+                        }
+                        // 领完重读一次 state，别拿旧快照重画
+                        MagpieApi.Result stNow = MagpieApi.stateFull(host);
+                        if (stNow.ok() && stNow.json() != null) {
+                            stateRef[0] = stNow.json();
                         }
                         final int fo = ok, fb = bad;
                         host.post(() -> {
@@ -137,7 +153,7 @@ final class CheckinPanel {
 
         host.bg(() -> {
             try {
-                MagpieApi.Result st = MagpieApi.stateLast(host);
+                MagpieApi.Result st = MagpieApi.stateFull(host);
                 if (!st.ok() || st.json() == null) {
                     host.post(() -> {
                         listBox.removeAllViews();
@@ -150,6 +166,7 @@ final class CheckinPanel {
                 MagpieApi.Result pr = MagpieApi.providersLast(host);
                 final JSONObject state = st.json();
                 disk = Checkins.diskRecords(host);
+                Checkins.logState(host, st.json());
                 final JSONObject prov = pr.ok() ? pr.json() : null;
                 host.post(() -> {
                     stateRef[0] = state;
@@ -219,6 +236,26 @@ final class CheckinPanel {
             final LinearLayout btn = ui.actionButton(0, "补签", 0, true);
             btn.setOnClickListener(v -> {
                 ui.setActionEnabled(btn, false);
+                if (Checkins.isRaccoon(pid)) {
+                    // 壳自己用隐藏 WebView 领，不弹网页界面
+                    XhxClaim.claimSilent(host, (ok, msg) -> host.bg(() -> {
+                        MagpieApi.Result stNow = MagpieApi.stateFull(host);
+                        host.post(() -> {
+                            if (stNow.ok() && stNow.json() != null) {
+                                stateRef[0] = stNow.json();
+                            }
+                            if (ok) {
+                                errs.remove(pid);
+                                android.widget.Toast.makeText(host, "已领取",
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                            } else {
+                                errs.put(pid, "领取未成功，详见签到记录");
+                            }
+                            renderRef[0].run();
+                        });
+                    }));
+                    return;
+                }
                 host.bg(() -> {
                     JSONObject[] out = {stateRef[0]};
                     String err = Checkins.checkinNow(host, pid, out);
@@ -246,6 +283,23 @@ final class CheckinPanel {
             item.addView(e);
         }
         return item;
+    }
+
+    /** 在后台线程等小浣熊静默领取的结果（XhxClaim 要在主线程跑 WebView）。 */
+    private static boolean claimRaccoonBlocking(final NativeHome host) {
+        final boolean[] ok = {false};
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        host.post(() -> XhxClaim.claimSilent(host, (good, msg) -> {
+            ok[0] = good;
+            latch.countDown();
+        }));
+        try {
+            latch.await(240, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            return false;
+        }
+        return ok[0];
     }
 
     private static List<String> collectPids(JSONObject state, JSONObject prov) {
@@ -365,7 +419,7 @@ final class CheckinPanel {
                     continue;
                 }
                 if (today.equals(NativeData.str(c, "day", ""))
-                        && !"failed".equals(NativeData.str(c, "outcome", ""))
+                        && Checkins.isDoneOutcome(NativeData.str(c, "outcome", ""))
                         && !NativeData.flag(c, "again")) {
                     String at = NativeData.str(c, "at", "");
                     if (at.isEmpty()) {

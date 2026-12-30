@@ -259,7 +259,8 @@ final class NativePageAccounts extends NativePage {
                     pr = MagpieApi.providersFull(host);
                 }
                 provRef[0] = pr;
-                stateRef[0] = MagpieApi.stateLast(host, psTimeout);
+                // 现算状态：?last=1 的签到结果是旧快照，签到后看不到今天的结果
+                stateRef[0] = MagpieApi.stateFull(host, psTimeout);
             } catch (Throwable ignored) {
             }
         }, "magpie-acct-ps");
@@ -384,6 +385,8 @@ final class NativePageAccounts extends NativePage {
         if (cs.ok() && cs.json() != null) {
             checkinState = cs.json();
         }
+        // 把核心状态的今日签到结果补进签到日志（同结果一天只记一次）
+        Checkins.logState(host, checkinState);
 
         // 等并行 usage 命中率最多 3s（已和额度/供应商请求重叠，基本不额外拖慢）
         try {
@@ -1999,11 +2002,13 @@ final class NativePageAccounts extends NativePage {
                     notApplicable++;
                     continue;
                 }
-                // 已签判定：day 是今天 且 outcome 不是 failed。
+                // 已签判定：day 是今天 且 outcome 是 claimed/done。
                 // **不看 again** —— again 只说「上游口径不确定、稍后再问」，
                 // 不代表没签。Loomy 就是 outcome=done + again=true + msg
                 //「每日赠送积分已刷新」，按旧逻辑会被判成未签。
-                if (today.equals(day) && !"failed".equals(outcome)) {
+                // captcha（小浣熊每日积分待领取）不是已签——要显示「签到」按钮
+                // 让用户点，不能谎报「已签到」。
+                if (today.equals(day) && Checkins.isDoneOutcome(outcome)) {
                     doneCount++;
                 }
             }
@@ -2080,13 +2085,15 @@ final class NativePageAccounts extends NativePage {
             if (checkinBusy.contains(providerId)) {
                 return;
             }
-            String pidLow = providerId.toLowerCase(java.util.Locale.US);
-            if (pidLow.contains("raccoon") || pidLow.contains("xiaohuanxiong")
-                    || pidLow.contains("sensenova")) {
-                XhxClaim.claim(host, ui, (ok, msg) -> {
-                    SignCenter.log(host, ok ? "ok" : "fail",
-                            "商汤小浣熊 · 手动领取" + (ok ? "成功" : "失败"), -1);
-                    host.toastPublic(ok ? "小浣熊领取成功" : "领取失败：" + msg);
+            if (Checkins.isRaccoon(providerId)) {
+                // 手动也静默领取（不弹网页界面）：隐藏 WebView 跑完直接把
+                // 每个账号的结果记进签到日志；核心状态由 XhxClaim 刷新。
+                checkinBusy.add(providerId);
+                refresh(true);
+                XhxClaim.claimSilent(host, (ok, msg) -> {
+                    checkinBusy.remove(providerId);
+                    host.toastPublic(ok ? "小浣熊领取成功" : "领取未成功：" + msg);
+                    invalidate();
                     refresh(true);
                 });
                 return;
@@ -2253,7 +2260,7 @@ final class NativePageAccounts extends NativePage {
         JSONObject ck = q.optJSONObject("checkin");
         if (ck != null && Checkins.todayBeijing()
                 .equals(NativeData.str(ck, "day", ""))
-                && !"failed".equals(NativeData.str(ck, "outcome", ""))) {
+                && Checkins.isDoneOutcome(NativeData.str(ck, "outcome", ""))) {
             LinearLayout tagRow = ui.row();
             TextView tag = ui.pillColor("已签到",
                     Pastel.fill(host, Pastel.MINT, 0x1E),

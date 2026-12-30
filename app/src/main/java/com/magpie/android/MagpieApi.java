@@ -271,6 +271,15 @@ final class MagpieApi {
         return get(ctx, "/api/state?last=1", CONNECT_MS, readMs);
     }
 
+    /** 现算的完整状态（含最新签到结果；?last=1 是旧快照，签到后不能用它）。 */
+    static Result stateFull(Context ctx) {
+        return get(ctx, "/api/state", CONNECT_MS, READ_MS);
+    }
+
+    static Result stateFull(Context ctx, int readMs) {
+        return get(ctx, "/api/state", CONNECT_MS, readMs);
+    }
+
     // ------------------------------------------------------------------
     // 传输层
     // ------------------------------------------------------------------

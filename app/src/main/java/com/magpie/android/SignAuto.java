@@ -23,8 +23,18 @@ final class SignAuto {
     private SignAuto() {
     }
 
+    /**
+     * 领取逻辑版本号。改过 XhxClaim 就加一：新包装上后清掉旧的节流标记，
+     * 立刻放行一次，不用等 30 分钟或等到明天。
+     */
+    private static final int CLAIM_VER = 7;
+    /** 失败后多久再试。 */
+    private static final long RETRY_MS = 10 * 60 * 1000L;
+
     private static boolean running;
     private static long lastTry;
+    /** 上次在 quotas 里匹配到的小浣熊 provider id（成功后让核心重读签到记录用）。 */
+    private static String xhxProvider;
 
     static void onLaunch(final Activity act) {
         maybeRun(act);
@@ -41,12 +51,30 @@ final class SignAuto {
         SharedPreferences p = act.getSharedPreferences("sign_center",
                 Context.MODE_PRIVATE);
         String today = Checkins.todayBeijing();
-        if (today.equals(p.getString("auto_done_day", ""))) {
+        // 1.8.410 初版把 captcha 当已签（xhxDoneToday 只看 day），会写下
+        // auto_done_day / auto_last_try 让当天再也不跑。判定语义改对后，这两个
+        // 旧值不可信：看到没有 auto_done_ver 标记就清掉、放行一次。
+        boolean reset = false;
+        SharedPreferences.Editor ed = p.edit();
+        if (p.getInt("auto_done_ver", 0) < 2) {
+            ed.remove("auto_done_day").remove("auto_last_try")
+                    .putInt("auto_done_ver", 2);
+            reset = true;
+        }
+        // 壳的领取逻辑改了（新包）：旧的节流标记不能拦住这一次。
+        if (p.getInt("auto_claim_ver", 0) != CLAIM_VER) {
+            ed.remove("auto_last_try").putInt("auto_claim_ver", CLAIM_VER);
+            reset = true;
+        }
+        if (reset) {
+            ed.apply();
+            lastTry = 0;
+        } else if (today.equals(p.getString("auto_done_day", ""))) {
             return;
         }
         long now = System.currentTimeMillis();
         long last = Math.max(lastTry, p.getLong("auto_last_try", 0));
-        if (now - last < 30 * 60 * 1000L) {
+        if (now - last < RETRY_MS) {
             return;
         }
         lastTry = now;
@@ -64,9 +92,11 @@ final class SignAuto {
                 if (ok) {
                     p.edit().putString("auto_done_day", today).apply();
                 }
-                SignCenter.log(act, ok ? "ok" : "fail",
-                        "商汤小浣熊 · 自动领取" + (ok ? "成功" : "失败"), -1);
+                // 每个账号的结果 XhxClaim 已经逐条写进签到日志；这里补个收尾，
+                // 再把核心自己按点签的其它供应商结果也扫一遍补进日志。
                 SignCenter.log(act, "info", "本次签到完成", -1);
+                new Thread(() -> Checkins.syncCheckinLogs(act),
+                        "magpie-sign-log-sync").start();
             }));
         }, "magpie-sign-auto").start();
     }
@@ -96,9 +126,16 @@ final class SignAuto {
                     continue;
                 }
                 any = true;
+                xhxProvider = NativeData.str(row, "provider", "");
                 org.json.JSONObject c = row.optJSONObject("checkin");
-                if (c == null || !today.equals(
-                        NativeData.str(c, "day", ""))) {
+                if (c == null) {
+                    return false;
+                }
+                // 只有 claimed/done 才算今天已签。captcha（待验证）等 outcome
+                // 不代表领到了——还要走 XhxClaim.claimSilent 的滑块领取。
+                if (!today.equals(NativeData.str(c, "day", ""))
+                        || !Checkins.isDoneOutcome(
+                                NativeData.str(c, "outcome", ""))) {
                     return false;
                 }
             }
@@ -106,5 +143,11 @@ final class SignAuto {
         } catch (Throwable e) {
             return false;
         }
+    }
+
+    /** 失败原因截短，写进签到日志用。 */
+    private static String shortMsg(String msg) {
+        String m = msg.replace('\n', ' ').trim();
+        return m.length() > 120 ? m.substring(0, 120) + "…" : m;
     }
 }

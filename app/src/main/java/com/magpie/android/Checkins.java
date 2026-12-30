@@ -6,6 +6,9 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -120,6 +123,175 @@ final class Checkins {
         return null;
     }
 
+    /** 壳自己用 WebView 领的插件账号（小浣熊）：provider id 各种写法都认。 */
+    static boolean isRaccoon(String providerId) {
+        String p = providerId == null ? "" : providerId.toLowerCase(Locale.US);
+        return p.contains("raccoon") || p.contains("xiaohuanxiong")
+                || p.contains("sensenova");
+    }
+
+    /** 把核心返回的 WorkBuddyCheckin[] 逐账号记进签到日志。 */
+    static void logResults(Context ctx, String vendorKey, JSONArray rs) {
+        if (rs == null) {
+            return;
+        }
+        String today = todayBeijing();
+        for (int i = 0; i < rs.length(); i++) {
+            JSONObject r = NativeData.at(rs, i);
+            if (r == null) {
+                continue;
+            }
+            String day = NativeData.str(r, "day", "");
+            if (!day.isEmpty() && !today.equals(day)) {
+                continue;
+            }
+            String who = NativeData.str(r, "name", "");
+            if (who.isEmpty()) {
+                who = NativeData.str(r, "user", "");
+            }
+            SignCenter.account(ctx, vendorKey, who,
+                    NativeData.str(r, "outcome", ""),
+                    NativeData.dec(r, "credit"),
+                    NativeData.str(r, "msg", ""));
+        }
+    }
+
+    /**
+     * 把核心状态里今天已有的签到结果补进日志——核心自己按点跑的自动签到
+     * （内置四家 + 其它插件）壳不直接触发，靠这个扫一遍补上；同一账号
+     * 同一结果一天只记一条（SignCenter.account 去重）。
+     */
+    static void syncCheckinLogs(Context ctx) {
+        try {
+            MagpieApi.Result s = MagpieApi.stateFull(ctx);
+            JSONObject st = s.ok() ? s.json() : null;
+            logState(ctx, st);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把一份 /api/state 里今天已有的签到结果补进日志（同结果一天只记一次）。 */
+    static void logState(Context ctx, JSONObject st) {
+        if (st == null) {
+            return;
+        }
+        try {
+            for (String[] b : BUILTIN) {
+                logResults(ctx, b[0], st.optJSONArray(b[1]));
+            }
+            JSONArray ps = st.optJSONArray("checkinPlugins");
+            if (ps != null) {
+                for (int i = 0; i < ps.length(); i++) {
+                    JSONObject p = NativeData.at(ps, i);
+                    if (p == null) {
+                        continue;
+                    }
+                    String id = NativeData.str(p, "id", "");
+                    if (id.isEmpty() || isRaccoon(id)) {
+                        continue; // 小浣熊由 XhxClaim 自己记
+                    }
+                    logResults(ctx, "plugin:" + id, p.optJSONArray("checkins"));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 这个 outcome 是不是「今天真的签到了」：核心只有 claimed / done 算已签。
+     *
+     * <p>captcha / action_required / own-app / inactive / ineligible 都表示
+     * 今天还没签到（要用户处理或没有活动）；只看 !failed 会把 captcha 当成
+     * 已签到（小浣熊今日积分待领取就是这个 outcome），界面就会谎报「已签到」。
+     */
+    static boolean isDoneOutcome(String outcome) {
+        return "claimed".equals(outcome) || "done".equals(outcome);
+    }
+
+    /** 北京时间 ISO 时间串（RFC3339），写 core 的签到记录用。 */
+    private static String isoNowBeijing() {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",
+                Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+        return f.format(new Date());
+    }
+
+    /**
+     * 壳替插件把积分领了之后，把核心 plugin-checkin.json 里这些账号今天的
+     * 签到记录补成 done。
+     *
+     * <p>为什么需要：核心对非 qoder/zcode 插件当天存下的 captcha（待验证）
+     * 结果按「当天已定」处理——plugin-checkin 这个立即签到入口也不会再问
+     * 插件（settled），记录会卡在 captcha 一整天：账号页显示待验证、
+     * 「已签到」标签/计数不刷新，即使壳已经把积分领到。这里把记录改成
+     * done 并清掉旧的 until/offline，再让核心重读该供应商额度（积分）。
+     *
+     * @param authKeys plugin-auth.json 的账号键（raccoon / raccoon#...xyzxxxxxx）
+     */
+    static void markPluginCheckinDone(Context ctx, String pluginId,
+                                      java.util.List<String> authKeys) {
+        if (pluginId == null || pluginId.isEmpty()
+                || authKeys == null || authKeys.isEmpty()) {
+            return;
+        }
+        try {
+            File dir = GatewayService.dataDir(ctx);
+            File f = new File(dir, "plugin-checkin.json");
+            JSONObject all = new JSONObject();
+            if (f.isFile()) {
+                try (FileInputStream in = new FileInputStream(f)) {
+                    byte[] b = new byte[(int) Math.min(f.length(), 4L * 1024 * 1024)];
+                    int off = 0, n;
+                    while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) {
+                        off += n;
+                    }
+                    String text = new String(b, 0, off, "UTF-8").trim();
+                    if (!text.isEmpty()) {
+                        all = new JSONObject(text);
+                    }
+                }
+            }
+            String day = todayBeijing();
+            String now = isoNowBeijing();
+            for (String k : authKeys) {
+                if (k == null || k.isEmpty()) {
+                    continue;
+                }
+                String recKey = pluginId + "|" + k;
+                JSONObject rec = all.optJSONObject(recKey);
+                if (rec == null) {
+                    rec = new JSONObject();
+                }
+                rec.put("day", day);
+                rec.put("at", now);
+                rec.put("outcome", "done");
+                rec.put("msg", "今日每日积分已领取");
+                rec.put("claimed", now);
+                rec.remove("until");
+                rec.remove("offline");
+                rec.remove("tries");
+                all.put(recKey, rec);
+            }
+            File tmp = new File(dir, "plugin-checkin.json.tmp-" + System.nanoTime());
+            try (FileOutputStream o = new FileOutputStream(tmp)) {
+                o.write(all.toString().getBytes("UTF-8"));
+            }
+            if (!tmp.renameTo(f)) {
+                tmp.delete();
+                return;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "markPluginCheckinDone(" + pluginId + "): " + t);
+            return;
+        }
+        try {
+            // 让核心重读这家供应商的额度（积分余额/签到状态一起刷新）
+            MagpieApi.post(ctx, "/api/usage/quotas/refresh?provider="
+                    + android.net.Uri.encode(pluginId), null, MagpieApi.READ_SLOW_MS);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 北京时间今天，yyyy-MM-dd。 */
     static String todayBeijing() {
         SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
@@ -170,7 +342,7 @@ final class Checkins {
                 String day = NativeData.str(c, "day", "");
                 String outcome = NativeData.str(c, "outcome", "");
                 boolean again = NativeData.flag(c, "again");
-                if (today.equals(day) && !"failed".equals(outcome) && !again) {
+                if (today.equals(day) && isDoneOutcome(outcome) && !again) {
                     return "done";
                 }
             }
@@ -202,8 +374,10 @@ final class Checkins {
         if (!r.ok()) {
             return r.why();
         }
-        // 签完重读 state（今天状态变了）
-        MagpieApi.Result s = MagpieApi.stateLast(ctx);
+        // 逐账号记签到日志（所有供应商通用；同结果一天只记一次）
+        logResults(ctx, vendorOf(providerId), r.array());
+        // 签完重读 state（?last=1 是旧快照，要用现算的）
+        MagpieApi.Result s = MagpieApi.stateFull(ctx);
         if (s.ok() && s.json() != null) {
             stateOut[0] = s.json();
         }
@@ -542,7 +716,7 @@ final class Checkins {
                 any = true;
                 String day = NativeData.str(r, "day", "");
                 String outcome = NativeData.str(r, "outcome", "");
-                if (today.equals(day) && !"failed".equals(outcome)) {
+                if (today.equals(day) && isDoneOutcome(outcome)) {
                     done = true;
                     break;
                 }
@@ -576,7 +750,7 @@ final class Checkins {
                     continue;
                 }
                 if (today.equals(NativeData.str(r, "day", ""))
-                        && !"failed".equals(NativeData.str(r, "outcome", ""))) {
+                        && isDoneOutcome(NativeData.str(r, "outcome", ""))) {
                     return NativeData.str(r, "at", "");
                 }
             }
