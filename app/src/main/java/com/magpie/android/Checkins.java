@@ -324,8 +324,13 @@ final class Checkins {
                 who = authName != null && !authName.isEmpty()
                         ? authName : identity;
             }
+            double credit = creditOf(r);
+            if (credit <= 0 && q != null) {
+                // 落盘记录没带积分时，从 quotas 行 checkin 读真实值
+                credit = creditOf(q.optJSONObject("checkin"));
+            }
             SignCenter.account(ctx, vendorKey, provName, dedupeId,
-                    who, outcome, creditOf(r),
+                    who, outcome, credit,
                     NativeData.str(r, "msg", ""));
         }
     }
