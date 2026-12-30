@@ -560,18 +560,55 @@ final class SignCenter {
         }
     }
 
-    /**
-     * 账号级签到记录：一条一行，带账号名和结果。
-     * 例：「蚊子 签到成功，+300 积分」「徐姐 已签过，无需重试」。
-     *
-     * <p>同一天、同一供应商、同一账号、同一结果只记一次（反复点签到、
-     * 反复刷新状态不刷屏）。所有供应商的内置/插件账号都走这里。
-     *
-     * @param outcome core 的 WorkBuddyCheckin.outcome 或壳自己的 claimed/done/failed
-     * @param credit  领取到的积分（不知道传 0）
-     * @param msg     失败/备注文案（可空）
-     */
+    /** vendorKey → 日志里显示的供应商名。 */
+    static String providerTitle(String vendorKey) {
+        String v = vendorKey == null ? "" : vendorKey;
+        if (v.startsWith("plugin:")) {
+            v = v.substring("plugin:".length());
+        }
+        switch (v.toLowerCase(Locale.US)) {
+            case "workbuddy":
+            case "workbuddy-ai":
+                return "WorkBuddy";
+            case "trae":
+            case "trae-cn":
+                return "Trae CN";
+            case "minimax":
+            case "minimax-code":
+            case "minimax-code-global":
+                return "MiniMax Code";
+            case "qoder":
+            case "qoder-cn":
+                return "Qoder";
+            case "raccoon":
+            case "xiaohuanxiong":
+            case "sensenova":
+                return "商汤小浣熊";
+            default:
+                return NativeData.pretty(v);
+        }
+    }
+
     static void account(Context ctx, String vendorKey, String user,
+                        String outcome, double credit, String msg) {
+        account(ctx, vendorKey, providerTitle(vendorKey), user, user,
+                outcome, credit, msg);
+    }
+
+    /**
+     * 账号级签到记录：一条一行，「供应商名 · 账号名 · 动作/状态」。
+     * 例：「商汤小浣熊 · 蚊子 · 签到成功，+300 积分」。
+     *
+     * <p>账号名由调用方按「人为重命名（alias）优先」解析好再传进来；
+     * 去重按账号身份键（accountKey，如 checkinKey 后半段）而不是显示名，
+     * 改名或重启后重新对名都不会把同一条成功记录记第二遍。
+     * claimed 与 done 是同一件事（今天签到了），合并去重：先记到的
+     * 那条（通常带 +积分）留下，后来的「已签过」不再刷一条。
+     *
+     * @param credit 领取到的积分（不知道传 0，绝不编数）
+     */
+    static void account(Context ctx, String vendorKey, String providerName,
+                        String accountKey, String user,
                         String outcome, double credit, String msg) {
         if (ctx == null || outcome == null || outcome.isEmpty()) {
             return;
@@ -580,49 +617,61 @@ final class SignCenter {
         if (who.isEmpty()) {
             who = "账号";
         }
+        String prov = providerName == null || providerName.trim().isEmpty()
+                ? providerTitle(vendorKey) : providerName.trim();
+        String identity = accountKey == null || accountKey.trim().isEmpty()
+                ? who : accountKey.trim();
+        String bucket = ("claimed".equals(outcome) || "done".equals(outcome))
+                ? "done" : outcome;
         String key = Checkins.todayBeijing() + "|"
-                + (vendorKey == null ? "" : vendorKey) + "|" + who + "|" + outcome;
+                + Checkins.vendorOf(vendorKey == null ? ""
+                        : vendorKey.startsWith("plugin:")
+                                ? vendorKey.substring("plugin:".length())
+                                : vendorKey)
+                + "|" + identity + "|" + bucket;
         if (seenToday(ctx, key)) {
             return;
         }
+        String prefix = prov + " · " + who + " · ";
         String kind = "info";
         String text;
         switch (outcome) {
             case "claimed":
                 kind = "ok";
-                text = who + " 签到成功"
+                text = prefix + "签到成功"
                         + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
             case "done":
                 kind = "ok";
-                text = who + " 已签过，无需重试";
+                text = prefix + "已签到"
+                        + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
             case "captcha":
                 kind = "fail";
-                text = who + " 需要验证码，未领取";
+                text = prefix + "需要验证码，未领取";
                 break;
             case "action_required":
                 kind = "fail";
-                text = who + " 需要手动处理"
+                text = prefix + "需要手动处理"
                         + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
                 break;
             case "own-app":
                 kind = "fail";
-                text = who + " 需在官方 App 签到";
+                text = prefix + "需在官方 App 签到";
                 break;
             case "failed":
                 kind = "fail";
-                text = who + " 签到失败"
+                text = prefix + "签到失败"
                         + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
                 break;
             case "inactive":
-                text = who + " 今日无签到活动";
+                text = prefix + "今日无签到活动";
                 break;
             case "ineligible":
-                text = who + " 不满足签到条件";
+                text = prefix + "不满足签到条件";
                 break;
             default:
-                text = who + " 签到状态：" + outcome;
+                text = prefix + "签到状态：" + outcome;
                 break;
         }
         log(ctx, kind, text, -1);

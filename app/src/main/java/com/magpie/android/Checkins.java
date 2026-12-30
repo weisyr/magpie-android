@@ -130,8 +130,175 @@ final class Checkins {
                 || p.contains("sensenova");
     }
 
+    /** 账号身份键：checkinKey 的后半段（形如 workbuddy#gms2eq），没有就用 user。 */
+    static String identityOf(String checkinKey, String user) {
+        String ck = checkinKey == null ? "" : checkinKey.trim();
+        int bar = ck.lastIndexOf('|');
+        if (bar >= 0 && bar + 1 < ck.length()) {
+            return ck.substring(bar + 1);
+        }
+        if (!ck.isEmpty()) {
+            return ck;
+        }
+        return user == null ? "" : user.trim();
+    }
+
+    /** 从签到对象里读真实到账积分：credit/points/granted_points，或 msg 里的「+100」。 */
+    static double creditOf(JSONObject c) {
+        if (c == null) {
+            return 0;
+        }
+        for (String k : new String[]{"credit", "points", "granted_points",
+                "grantedPoints", "reward", "amount"}) {
+            double v = c.optDouble(k, Double.NaN);
+            if (!Double.isNaN(v) && v > 0) {
+                return v;
+            }
+        }
+        String msg = NativeData.str(c, "msg", "");
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)").matcher(msg);
+        if (m.find()) {
+            try {
+                return Double.parseDouble(m.group(1));
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /** quotas 一行的账号显示名：人为重命名（本地缓存/核心 alias）优先。 */
+    static String displayAccount(JSONObject q) {
+        String provider = NativeData.str(q, "provider", "");
+        String user = NativeData.str(q, "user", "");
+        String alias = NativeData.str(q, "alias", "");
+        AccountRename.remember(provider, user, alias);
+        String local = AccountRename.localName(provider, user);
+        if (local != null && !local.trim().isEmpty()) {
+            return local.trim();
+        }
+        if (!alias.isEmpty()) {
+            return alias;
+        }
+        if (!user.isEmpty()) {
+            return user;
+        }
+        String seat = NativeData.str(q, "seat", "");
+        return seat.isEmpty() ? "账号" : seat;
+    }
+
+    /** quotas 一行的供应商显示名：行里 name 优先，其次按 id 翻译。 */
+    static String displayProvider(JSONObject q) {
+        String name = NativeData.str(q, "name", "");
+        if (!name.isEmpty()) {
+            return name;
+        }
+        return SignCenter.providerTitle(NativeData.str(q, "provider", ""));
+    }
+
+    /**
+     * 把 quotas 里每个账号今天的 checkin 结果逐条记进签到日志。
+     *
+     * <p>这是插件型供应商成功记录的正主：/api/state 里的
+     * workbuddyCheckins / checkinPlugins[].checkins 内核并不下发（见
+     * NativePageAccounts.addCheckinButton 的注释），只扫 state 的话
+     * WorkBuddy / Trae / 各插件签到了、主页也显示已签到，日志里却
+     * 一条成功记录都没有。quotas 每行自带 checkin{day,outcome,msg,credit}
+     * + alias（重命名）+ name（供应商名），一条不漏。
+     * 顺带把 alias 回填 AccountRename，重启后账号名重新对齐。
+     */
+    static void logQuotas(Context ctx, JSONArray quotas) {
+        if (ctx == null || quotas == null) {
+            return;
+        }
+        String today = todayBeijing();
+        for (int i = 0; i < quotas.length(); i++) {
+            JSONObject q = NativeData.at(quotas, i);
+            if (q == null) {
+                continue;
+            }
+            // 先对名（哪怕这行没签到信息，alias 也要回填）
+            String who = displayAccount(q);
+            JSONObject c = q.optJSONObject("checkin");
+            if (c == null) {
+                continue;
+            }
+            String day = NativeData.str(c, "day", "");
+            if (!today.equals(day)) {
+                continue;
+            }
+            String outcome = NativeData.str(c, "outcome", "");
+            if (outcome.isEmpty()) {
+                continue;
+            }
+            String provider = NativeData.str(q, "provider", "");
+            String by = NativeData.str(q, "checkinBy", "");
+            String vendorKey = !by.isEmpty() ? by : vendorOf(provider);
+            SignCenter.account(ctx, vendorKey, displayProvider(q),
+                    identityOf(NativeData.str(q, "checkinKey", ""),
+                            NativeData.str(q, "user", "")),
+                    who, outcome, creditOf(c),
+                    NativeData.str(c, "msg", ""));
+        }
+    }
+
+    /**
+     * 把 plugin-checkin.json 落盘记录里今天的结果补进日志。
+     * quotas 里没出现的插件账号（没用量行/被主页过滤）靠这条兜底，
+     * 成功记录不许丢；能对上 quotas 行的用那行的供应商名+重命名账号名，
+     * 对不上的也如实记供应商+账号键。去重键与 logQuotas 一致，不重复记。
+     */
+    static void logDisk(Context ctx, JSONObject recs, JSONArray quotas) {
+        if (ctx == null || recs == null) {
+            return;
+        }
+        String today = todayBeijing();
+        java.util.Map<String, JSONObject> byIdentity =
+                new java.util.HashMap<>();
+        if (quotas != null) {
+            for (int i = 0; i < quotas.length(); i++) {
+                JSONObject q = NativeData.at(quotas, i);
+                if (q == null) {
+                    continue;
+                }
+                String id = identityOf(NativeData.str(q, "checkinKey", ""),
+                        NativeData.str(q, "user", ""));
+                if (!id.isEmpty()) {
+                    byIdentity.put(id, q);
+                }
+            }
+        }
+        java.util.Iterator<String> it = recs.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            JSONObject r = recs.optJSONObject(k);
+            if (r == null || !today.equals(NativeData.str(r, "day", ""))) {
+                continue;
+            }
+            String outcome = NativeData.str(r, "outcome", "");
+            if (outcome.isEmpty()) {
+                continue;
+            }
+            int bar = k.indexOf('|');
+            String prefix = bar > 0 ? k.substring(0, bar) : k;
+            String identity = identityOf(k, "");
+            JSONObject q = byIdentity.get(identity);
+            String provName = q != null ? displayProvider(q)
+                    : SignCenter.providerTitle(prefix);
+            String who = q != null ? displayAccount(q) : identity;
+            SignCenter.account(ctx, vendorOf(prefix), provName, identity,
+                    who, outcome, creditOf(r),
+                    NativeData.str(r, "msg", ""));
+        }
+    }
+
     /** 把核心返回的 WorkBuddyCheckin[] 逐账号记进签到日志。 */
     static void logResults(Context ctx, String vendorKey, JSONArray rs) {
+        logResults(ctx, vendorKey, null, rs);
+    }
+
+    static void logResults(Context ctx, String vendorKey, String providerName,
+                           JSONArray rs) {
         if (rs == null) {
             return;
         }
@@ -145,15 +312,78 @@ final class Checkins {
             if (!day.isEmpty() && !today.equals(day)) {
                 continue;
             }
-            String who = NativeData.str(r, "name", "");
-            if (who.isEmpty()) {
-                who = NativeData.str(r, "user", "");
+            String user = NativeData.str(r, "user", "");
+            String alias = NativeData.str(r, "alias", "");
+            String pid = vendorKey != null && vendorKey.startsWith("plugin:")
+                    ? vendorKey.substring("plugin:".length()) : vendorKey;
+            AccountRename.remember(pid, user, alias);
+            String who = AccountRename.localName(pid, user);
+            if (who == null || who.trim().isEmpty()) {
+                who = !alias.isEmpty() ? alias
+                        : NativeData.str(r, "name", "");
             }
-            SignCenter.account(ctx, vendorKey, who,
+            if (who.isEmpty()) {
+                who = user;
+            }
+            String identity = identityOf(
+                    NativeData.str(r, "checkinKey",
+                            NativeData.str(r, "key",
+                                    NativeData.str(r, "account", ""))),
+                    !user.isEmpty() ? user : who);
+            SignCenter.account(ctx, vendorKey,
+                    providerName == null || providerName.isEmpty()
+                            ? SignCenter.providerTitle(vendorKey)
+                            : providerName,
+                    identity, who,
                     NativeData.str(r, "outcome", ""),
-                    NativeData.dec(r, "credit"),
+                    creditOf(r),
                     NativeData.str(r, "msg", ""));
         }
+    }
+
+    /**
+     * 从页面缓存的 quotas 里找某个账号的行（不发网络请求）。
+     * 小浣熊领取在启动早期跑，手里只有 plugin-auth 的手机号名；
+     * 靠缓存 quotas 对回核心 alias（人为重命名）和供应商名再记日志。
+     * 缓存没有就返回 null，调用方退回原名，之后 logQuotas 同步时
+     * 同一去重键不会重复记。
+     */
+    static JSONObject cachedQuotaRow(Context ctx, String providerHint,
+                                     String identity, String user) {
+        try {
+            for (String path : new String[]{"/api/usage/quotas?asked=1",
+                    "/api/usage/quotas"}) {
+                MagpieApi.Result r = MagpieApi.cached(ctx, path);
+                if (r == null || r.array() == null) {
+                    continue;
+                }
+                JSONArray arr = r.array();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject q = NativeData.at(arr, i);
+                    if (q == null) {
+                        continue;
+                    }
+                    String prov = NativeData.str(q, "provider", "");
+                    if (providerHint != null && !providerHint.isEmpty()
+                            && !vendorOf(prov).equals(vendorOf(providerHint))
+                            && !(isRaccoon(providerHint) && isRaccoon(prov))) {
+                        continue;
+                    }
+                    String id = identityOf(
+                            NativeData.str(q, "checkinKey", ""),
+                            NativeData.str(q, "user", ""));
+                    if ((identity != null && !identity.isEmpty()
+                            && identity.equals(id))
+                            || (user != null && !user.isEmpty()
+                            && (user.equals(NativeData.str(q, "user", ""))
+                            || user.equals(NativeData.str(q, "alias", ""))))) {
+                        return q;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     /**
@@ -163,9 +393,18 @@ final class Checkins {
      */
     static void syncCheckinLogs(Context ctx) {
         try {
+            // quotas 是正主（每账号 checkin+alias+供应商名），state 与
+            // 落盘记录兜底；三路同一去重键，谁先记到算谁的。
+            JSONArray quotas = null;
+            MagpieApi.Result q = MagpieApi.quotas(ctx, MagpieApi.READ_MS);
+            if (q.ok() && q.array() != null) {
+                quotas = q.array();
+                logQuotas(ctx, quotas);
+            }
             MagpieApi.Result s = MagpieApi.stateFull(ctx);
             JSONObject st = s.ok() ? s.json() : null;
             logState(ctx, st);
+            logDisk(ctx, diskRecords(ctx), quotas);
         } catch (Throwable ignored) {
         }
     }
@@ -187,10 +426,14 @@ final class Checkins {
                         continue;
                     }
                     String id = NativeData.str(p, "id", "");
-                    if (id.isEmpty() || isRaccoon(id)) {
-                        continue; // 小浣熊由 XhxClaim 自己记
+                    if (id.isEmpty()) {
+                        continue;
                     }
-                    logResults(ctx, "plugin:" + id, p.optJSONArray("checkins"));
+                    // 小浣熊也记：XhxClaim 记的是领取动作，这里补的是核心
+                    // 记录，两路同一去重键，不会重复；漏记比重复严重。
+                    logResults(ctx, "plugin:" + id,
+                            NativeData.str(p, "name", ""),
+                            p.optJSONArray("checkins"));
                 }
             }
         } catch (Throwable ignored) {
@@ -380,6 +623,16 @@ final class Checkins {
         MagpieApi.Result s = MagpieApi.stateFull(ctx);
         if (s.ok() && s.json() != null) {
             stateOut[0] = s.json();
+            logState(ctx, s.json());
+        }
+        // 接口返回数组可能为空（核心只回状态），再扫 quotas+落盘兜底，
+        // 保证这次签到的成功记录真实进日志（带供应商/重命名账号/+积分）。
+        try {
+            MagpieApi.Result q = MagpieApi.quotas(ctx, MagpieApi.READ_MS);
+            JSONArray quotas = q.ok() ? q.array() : null;
+            logQuotas(ctx, quotas);
+            logDisk(ctx, diskRecords(ctx), quotas);
+        } catch (Throwable ignored) {
         }
         return null;
     }
@@ -728,6 +981,87 @@ final class Checkins {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /**
+     * 落盘记录计数：{总账号数, 今天已签数, 今天不可签数}。
+     * 主页卡片在 quotas 行没有 checkin 字段时用它算「已签到 x/y」，
+     * 不能再用「任意一个签了就算全签」。
+     */
+    static int[] diskCounts(org.json.JSONObject recs, String providerId) {
+        int[] out = {0, 0, 0};
+        if (recs == null) {
+            return out;
+        }
+        try {
+            String today = todayBeijing();
+            java.util.Set<String> pre = diskPrefixes(providerId);
+            java.util.Iterator<String> it = recs.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                int bar = k.indexOf('|');
+                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                    continue;
+                }
+                org.json.JSONObject r = recs.optJSONObject(k);
+                if (r == null) {
+                    continue;
+                }
+                out[0]++;
+                if (!today.equals(NativeData.str(r, "day", ""))) {
+                    continue;
+                }
+                String outcome = NativeData.str(r, "outcome", "");
+                if (isDoneOutcome(outcome)) {
+                    out[1]++;
+                } else if ("inactive".equals(outcome)
+                        || "ineligible".equals(outcome)
+                        || "own-app".equals(outcome)) {
+                    out[2]++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 某个账号今天在落盘记录里的 outcome（没有/不是今天返回 null）。
+     * 按 checkinKey 身份键对，退而按 user 对；账号卡「已签到/待签到」
+     * 标签在 quotas 行缺 checkin 字段时靠它补，不漏标。
+     */
+    static String diskOutcomeFor(org.json.JSONObject recs, String providerId,
+                                 String checkinKey, String user) {
+        if (recs == null) {
+            return null;
+        }
+        try {
+            String today = todayBeijing();
+            java.util.Set<String> pre = diskPrefixes(providerId);
+            String identity = identityOf(checkinKey, user);
+            java.util.Iterator<String> it = recs.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                int bar = k.indexOf('|');
+                if (bar <= 0 || !pre.contains(k.substring(0, bar))) {
+                    continue;
+                }
+                String suffix = k.substring(bar + 1);
+                if (!suffix.equals(identity)
+                        && (user == null || !suffix.equals(user))) {
+                    continue;
+                }
+                org.json.JSONObject r = recs.optJSONObject(k);
+                if (r != null
+                        && today.equals(NativeData.str(r, "day", ""))) {
+                    String o = NativeData.str(r, "outcome", "");
+                    return o.isEmpty() ? null : o;
+                }
+                return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     /** 今天这一签的时间（磁盘记录里取）。 */
