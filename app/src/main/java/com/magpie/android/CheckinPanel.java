@@ -121,9 +121,9 @@ final class CheckinPanel {
                             }
                         }
                         // 领完重读一次 state，别拿旧快照重画
-                        MagpieApi.Result stNow = MagpieApi.stateFull(host);
-                        if (stNow.ok() && stNow.json() != null) {
-                            stateRef[0] = stNow.json();
+                        JSONObject stNow = Checkins.fetchState(host);
+                        if (stNow != null) {
+                            stateRef[0] = stNow;
                         }
                         final int fo = ok, fb = bad;
                         host.post(() -> {
@@ -156,8 +156,8 @@ final class CheckinPanel {
 
         host.bg(() -> {
             try {
-                MagpieApi.Result st = MagpieApi.stateFull(host);
-                if (!st.ok() || st.json() == null) {
+                JSONObject st = Checkins.fetchState(host);
+                if (st == null) {
                     host.post(() -> {
                         listBox.removeAllViews();
                         summaryBox.removeAllViews();
@@ -171,7 +171,7 @@ final class CheckinPanel {
                 MagpieApi.Result qr = MagpieApi.quotas(host,
                         MagpieApi.READ_MS);
                 final JSONArray quotas = qr.ok() ? qr.array() : null;
-                final JSONObject state = st.json();
+                final JSONObject state = st;
                 disk = Checkins.diskRecords(host);
                 Checkins.syncCheckinLogs(host);
                 final JSONObject prov = pr.ok() ? pr.json() : null;
@@ -247,10 +247,10 @@ final class CheckinPanel {
                 if (Checkins.isRaccoon(pid)) {
                     // 壳自己用隐藏 WebView 领，不弹网页界面
                     XhxClaim.claimSilent(host, (ok, msg) -> host.bg(() -> {
-                        MagpieApi.Result stNow = MagpieApi.stateFull(host);
+                        JSONObject stNow = Checkins.fetchState(host);
                         host.post(() -> {
-                            if (stNow.ok() && stNow.json() != null) {
-                                stateRef[0] = stNow.json();
+                            if (stNow != null) {
+                                stateRef[0] = stNow;
                             }
                             if (ok) {
                                 errs.remove(pid);

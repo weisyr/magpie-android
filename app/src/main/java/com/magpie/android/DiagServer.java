@@ -645,13 +645,12 @@ public final class DiagServer {
             o.put("type", "checkin");
             o.put("today", Checkins.todayBeijing());
             android.content.Context ctx = App.context();
-            MagpieApi.Result st = MagpieApi.stateLast(ctx);
-            if (!st.ok() || st.json() == null) {
+            JSONObject state = Checkins.fetchStateLast(ctx);
+            if (state == null) {
                 o.put("gateway", "down");
-                o.put("error", st.why() == null ? "state 读取失败" : st.why());
+                o.put("error", "state 读取失败");
                 return o;
             }
-            JSONObject state = st.json();
             JSONArray due = new JSONArray();
             JSONArray done = new JSONArray();
             JSONArray off = new JSONArray();

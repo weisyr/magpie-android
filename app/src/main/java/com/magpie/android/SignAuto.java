@@ -180,22 +180,20 @@ final class SignAuto {
      * 新出现的账号入队。中间不等待。
      */
     private static int executeDay(Activity act, String day) {
-        MagpieApi.Result st = MagpieApi.stateFull(act);
+        JSONObject state = Checkins.fetchState(act);
         MagpieApi.Result q = MagpieApi.quotas(act, MagpieApi.READ_MS);
-        if (!st.ok() || st.json() == null
-                || !q.ok() || q.array() == null) {
+        if (state == null || !q.ok() || q.array() == null) {
             AppTrace.add("checkin",
                     "自动签到队列跳过：state/quotas 没读到，下次打开再跑");
             return DAY_UNREADABLE;
         }
         JSONArray quotas = q.array();
-        JSONObject state = st.json();
         // 额度失败账号先真停（写核心账号级开关），再组队列；
         // 写完重读 state，checkinAccounts.on 才是关停后的值。
         Checkins.syncQuotaFailCheckinOff(act, quotas, state);
-        MagpieApi.Result st2 = MagpieApi.stateFull(act);
-        if (st2.ok() && st2.json() != null) {
-            state = st2.json();
+        JSONObject st2 = Checkins.fetchState(act);
+        if (st2 != null) {
+            state = st2;
         }
         List<CheckinQueue.Item> queue = buildQueue(act, state, quotas);
         AppTrace.add("checkin", "自动签到队列 " + queue.size()
@@ -269,18 +267,16 @@ final class SignAuto {
                                        JSONObject[] stateBox,
                                        JSONArray[] quotasBox,
                                        Map<String, JSONObject> rows) {
-        MagpieApi.Result st = MagpieApi.stateFull(act);
+        JSONObject state = Checkins.fetchState(act);
         MagpieApi.Result q = MagpieApi.quotas(act, MagpieApi.READ_MS);
-        if (!st.ok() || st.json() == null
-                || !q.ok() || q.array() == null) {
+        if (state == null || !q.ok() || q.array() == null) {
             return null;
         }
         JSONArray quotas = q.array();
-        JSONObject state = st.json();
         Checkins.syncQuotaFailCheckinOff(act, quotas, state);
-        MagpieApi.Result st2 = MagpieApi.stateFull(act);
-        if (st2.ok() && st2.json() != null) {
-            state = st2.json();
+        JSONObject st2 = Checkins.fetchState(act);
+        if (st2 != null) {
+            state = st2;
         }
         List<CheckinQueue.Item> planned =
                 buildQueue(act, state, quotas);
