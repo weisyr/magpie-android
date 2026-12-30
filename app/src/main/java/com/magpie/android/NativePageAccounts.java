@@ -398,6 +398,11 @@ final class NativePageAccounts extends NativePage {
         Checkins.logQuotas(host, q, checkinState);
         Checkins.logState(host, checkinState);
         Checkins.logDisk(host, Checkins.diskRecords(host), q, checkinState);
+        // 额度读取失败的账号真停自动签到（写核心账号级开关，恢复自动开回）。
+        // 只认网络新数据且额度已读完、state 在手时同步，缓存/半成品不算。
+        if (cs.ok() && cs.json() != null && !quota.reading) {
+            Checkins.syncQuotaFailCheckinOff(host, q, cs.json());
+        }
 
         // 等并行 usage 命中率最多 3s（已和额度/供应商请求重叠，基本不额外拖慢）
         try {
@@ -500,6 +505,11 @@ final class NativePageAccounts extends NativePage {
 
             Map<String, List<JSONObject>> byProvider = new LinkedHashMap<>();
             java.util.Set<String> seenAcct = new java.util.HashSet<>();
+            // 额度读取失败的账号主页一律排除（用户 2026-12-30）：整行不进
+            // 分组，计数/合计/签到进度只算剩下的；全失败的供应商整卡消失。
+            // 账号本身不动，供应商管理页照常可见，读成功自动回来。
+            int hiddenFailed = 0;
+            JSONArray shownQuotas = new JSONArray();
             for (int i = 0; i < quotas.length(); i++) {
                 JSONObject q = NativeData.at(quotas, i);
                 if (q == null) {
@@ -519,6 +529,11 @@ final class NativePageAccounts extends NativePage {
                 if (!seenAcct.add(acctKey)) {
                     continue;
                 }
+                if (Checkins.quotaFailed(q)) {
+                    hiddenFailed++;
+                    continue;
+                }
+                shownQuotas.put(q);
                 String p = NativeData.str(q, "provider", "?");
                 List<JSONObject> list = byProvider.get(p);
                 if (list == null) {
@@ -540,7 +555,9 @@ final class NativePageAccounts extends NativePage {
             // 长按卡片可拖动换位置
             content.setOnDragListener(new CardDragListener());
 
-            addSafe(content, "accounts-summary", () -> summaryBar(quotas, ordered.size()));
+            final JSONArray shownFinal = shownQuotas;
+            addSafe(content, "accounts-summary",
+                    () -> summaryBar(shownFinal, ordered.size()));
             addSafe(content, "accounts-tools", () -> expandAllBar());
             for (Map.Entry<String, List<JSONObject>> e : ordered.entrySet()) {
                 final String pid = e.getKey();
@@ -565,7 +582,10 @@ final class NativePageAccounts extends NativePage {
             // 页脚提示：居中、自动换行、50% 透明度的黑（#80000000）。
             // 注意 ui.text 的第三个参数是令牌下标，直接传 ARGB 要用 ui.textColor。
             TextView foot = ui.text(
-                    "仅展示提供用量的供应商",
+                    hiddenFailed > 0
+                            ? "仅展示提供用量的供应商 · 已隐藏 " + hiddenFailed
+                                    + " 个额度读取失败的账号"
+                            : "仅展示提供用量的供应商",
                     12, M3.ON_SURFACE_VARIANT, false);
             foot.setGravity(Gravity.CENTER_HORIZONTAL);
             foot.setSingleLine(false);
@@ -815,6 +835,14 @@ final class NativePageAccounts extends NativePage {
         order.addAll(pluginOnly);
         // 只显示具备自动签到且有有效账号登录的供应商
         order.removeIf(v -> !checkinHasLoggedAccount(v));
+        // 全部账号额度读取失败的供应商不进自动签到名单
+        java.util.Set<String> failedOnly =
+                Checkins.quotaFailedOnlyVendors(lastQuotas);
+        if (!failedOnly.isEmpty()) {
+            order.removeIf(v -> failedOnly.contains(Checkins.vendorOf(
+                    v.startsWith("plugin:")
+                            ? v.substring("plugin:".length()) : v)));
+        }
         return order;
     }
 
@@ -2493,7 +2521,8 @@ final class NativePageAccounts extends NativePage {
                 && !Checkins.isCapable(checkinState, providerId, null)) {
             signSignal = false;
         }
-        if (signSignal) {
+        // 「今日无活动」只在供应商卡头显示，账号标题下不再重复一枚
+        if (signSignal && !(signNa && "inactive".equals(signOutcome))) {
             LinearLayout tagRow = ui.row();
             TextView tag = signDone
                     ? ui.pillColor("已签到",
@@ -2502,9 +2531,6 @@ final class NativePageAccounts extends NativePage {
                     : ui.pill(signNa ? naLabel(signOutcome) : "待签到",
                             M3.SURFACE_CONTAINER_HIGH,
                             M3.ON_SURFACE_VARIANT);
-            if (signNa && "inactive".equals(signOutcome)) {
-                tag.setTextColor(ui.col(M3.OUTLINE));
-            }
             tag.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                     ui.spPx(10.5f));
             tag.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));

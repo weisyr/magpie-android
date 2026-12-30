@@ -42,6 +42,7 @@ final class CheckinPanel {
 
         final JSONObject[] stateRef = {null};
         final JSONObject[] provRef = {null};
+        final JSONArray[] quotasRef = {null};
         final Map<String, String> errs = new java.util.LinkedHashMap<>();
         final Runnable[] renderRef = new Runnable[1];
 
@@ -56,7 +57,8 @@ final class CheckinPanel {
                     listBox.addView(ui.text("读不到签到状态。", 12, M3.ON_SURFACE_VARIANT, false));
                     return;
                 }
-                List<String> pids = collectPids(state, provRef[0]);
+                List<String> pids = collectPids(state, provRef[0],
+                        quotasRef[0]);
                 int due = 0, done = 0, off = 0;
                 for (String pid : pids) {
                     String st = safeStatus(state, pid);
@@ -88,7 +90,8 @@ final class CheckinPanel {
                         int ok = 0, bad = 0;
                         List<String> duePids = new ArrayList<>();
                         JSONObject st0 = stateRef[0];
-                        for (String pid : collectPids(st0, provRef[0])) {
+                        for (String pid : collectPids(st0, provRef[0],
+                                quotasRef[0])) {
                             if (!isOff(st0, pid) && actionable(safeStatus(st0, pid))
                                     && Checkins.hasAccounts(st0, pid)) {
                                 duePids.add(pid);
@@ -164,6 +167,10 @@ final class CheckinPanel {
                     return;
                 }
                 MagpieApi.Result pr = MagpieApi.providersLast(host);
+                // 额度全失败的供应商不进签到名单（与主页同口径）
+                MagpieApi.Result qr = MagpieApi.quotas(host,
+                        MagpieApi.READ_MS);
+                final JSONArray quotas = qr.ok() ? qr.array() : null;
                 final JSONObject state = st.json();
                 disk = Checkins.diskRecords(host);
                 Checkins.syncCheckinLogs(host);
@@ -171,6 +178,7 @@ final class CheckinPanel {
                 host.post(() -> {
                     stateRef[0] = state;
                     provRef[0] = prov;
+                    quotasRef[0] = quotas;
                     renderRef[0].run();
                 });
             } catch (Throwable t) {
@@ -302,7 +310,8 @@ final class CheckinPanel {
         return ok[0];
     }
 
-    private static List<String> collectPids(JSONObject state, JSONObject prov) {
+    private static List<String> collectPids(JSONObject state, JSONObject prov,
+                                            JSONArray quotas) {
         LinkedHashSet<String> set = new LinkedHashSet<>();
         try {
             for (String[] b : Checkins.BUILTIN) {
@@ -323,9 +332,14 @@ final class CheckinPanel {
         } catch (Throwable t) {
             AppTrace.add("ui", "checkin pids !! " + t.getClass().getSimpleName());
         }
+        java.util.Set<String> failedOnly =
+                Checkins.quotaFailedOnlyVendors(quotas);
         List<String> out = new ArrayList<>();
         for (String pid : set) {
             try {
+                if (failedOnly.contains(Checkins.vendorOf(pid))) {
+                    continue;
+                }
                 if (Checkins.isCheckinVendor(state, pid)) {
                     out.add(pid);
                 }

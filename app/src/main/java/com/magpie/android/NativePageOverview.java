@@ -12,9 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 概览：今天用了多少、还剩多少。
@@ -23,27 +21,15 @@ import java.util.Map;
  * <ol>
  *   <li>今日数字：token / 请求 / 费用 / 缓存命中 —— 一张卡四列</li>
  *   <li>近 24 小时趋势：迷你柱状图</li>
- *   <li>额度卡横滑：每个账号还剩多少、什么时候重置</li>
  * </ol>
  *
- * <p>网关地址/端口那块卡片按用户要求去掉了（顶栏地址胶囊和菜单里都还能拿到），
- * 概览页只留用量和额度。
+ * <p>网关地址/端口那块卡片按用户要求去掉了（顶栏地址胶囊和菜单里都还能拿到）；
+ * 底下的「账号额度」2026-12-30 按用户要求去掉，概览页只留用量，
+ * 额度去账号页看，也不再为概览拉 quotas。
  *
- * <p>数据来源都在 magpie 的 /api/usage 与 /api/usage/quotas。
+ * <p>数据来源在 magpie 的 /api/usage。
  */
 final class NativePageOverview extends NativePage {
-
-    /** 额度要问供应商，很贵：同一份结果 20 分钟内不重复拉。 */
-    private static final long QUOTA_TTL = 20 * 60 * 1000L;
-
-    /**
-     * 还在读的时候重提不受 TTL 管。
-     *
-     * <p>原来的 bug：recheckLater 排了刷新，但刷新一看「两分钟内刚拉过」就
-     * 直接拿缓存返回，于是 magpie 还在陆续回来的那几家永远没机会被装上来 ——
-     * 页面上就永远只有第一批卡。
-     */
-    private volatile boolean quotaPending;
 
     /** 当前选的周期：今天 / 24 小时 / 7 天 / 30 天 / 全部。 */
     private String period = "today";
@@ -57,12 +43,6 @@ final class NativePageOverview extends NativePage {
     private final java.util.List<String> providerOptions = new java.util.ArrayList<>();
     private final java.util.List<String> modelOptions = new java.util.ArrayList<>();
 
-    private JSONArray cachedQuotas;
-    /** 记下这份缓存对应的 QuotaCache 版本，变了就作废。 */
-    private int cachedQuotaVersion = -1;
-    private String cachedQuotaWhy;
-    private long quotaAt;
-
     NativePageOverview(NativeHome host) {
         super(host);
     }
@@ -72,18 +52,7 @@ final class NativePageOverview extends NativePage {
         return "概览";
     }
 
-    @Override
-    protected void clearQuotaCache() {
-        cachedQuotas = null;
-        cachedQuotaWhy = null;
-        cachedQuotaVersion = -1;
-        quotaPending = false;
-        quotaAt = 0;
-    }
-
     void load() {
-        // 用量是本地日志算的，很快就回来；额度要问供应商，可能十几秒。
-        // 所以分两步画：先把数字摆上去，额度那块慢慢补，别让整页空着等。
         final String p = period;
         netArrived = false;
         final String cacheKey = "ov:" + p + ":" + providerFilter + ":" + modelFilter;
@@ -201,11 +170,6 @@ final class NativePageOverview extends NativePage {
         }
         // 趋势桶明细（按模型拆分）已在上面的 t2 里与 usage 并行拉取，直接取结果
         trendSeries = seriesBox[0];
-        boolean fresh = !quotaPending && cachedQuotas != null
-                && cachedQuotaVersion == QuotaCache.version()
-                && System.currentTimeMillis() - quotaAt < QUOTA_TTL;
-        JSONArray shown = fresh ? cachedQuotas : QuotaCache.snapshot();
-        String shownWhy = fresh ? cachedQuotaWhy : null;
 
         netArrived = true;
         host.post(() -> rebuildKeepingScroll(() -> {
@@ -218,82 +182,19 @@ final class NativePageOverview extends NativePage {
             content.removeAllViews();
             content.addView(heroCard(u));
             content.addView(trendCard(u));
-            if (shown != null && shown.length() > 0) {
-                content.addView(quotaSection(shown));
-            } else {
-                content.addView(quotaLoading(fresh));
-            }
         }));
-
-        if (fresh) {
-            host.post(this::done);
-            return;
-        }
-
-        boolean asked = askQuotaNext;
-        askQuotaNext = false;
-        MagpieApi.Result quotas = MagpieApi.quotas(host, MagpieApi.READ_SLOW_MS, asked);
-        JSONArray q = quotas.ok() ? QuotaCache.merge(quotas.array()) : QuotaCache.snapshot();
-        String why = quotas.ok() ? null : quotas.why();
-        boolean reading = quotas.ok() && quotas.reading;
-        quotaPending = reading;
-        if (quotas.ok()) {
-            cachedQuotas = QuotaCache.snapshot();
-            cachedQuotaVersion = QuotaCache.version();
-            cachedQuotaWhy = null;
-        } else {
-            cachedQuotaWhy = why;
-        }
-        quotaAt = System.currentTimeMillis();
-
-        host.post(() -> {
-            // 只换掉额度那一块，上面的数字不动，滚动位置也不会跳
-            View old = quotaBlock;
-            int index = old == null ? -1 : content.indexOfChild(old);
-            View now = q != null && q.length() > 0 ? quotaSection(q) : quotaEmpty(why);
-            if (index >= 0) {
-                content.removeViewAt(index);
-                content.addView(now, index);
-            } else {
-                content.addView(now);
-            }
-            quotaBlock = now;
-            done();
-            // 卡还在读：过一会儿自己再问一次，别让用户手动刷
-            if (reading) {
-                recheckLater();
-            } else {
-                rechecksDone();
-            }
-        });
+        host.post(this::done);
     }
-
-    /** 额度那一块当前挂着的视图，用来原地替换。 */
-    private View quotaBlock;
 
     /** 概览页顶部的「实时输出」卡：长轮询 trace，只在页面挂前台时跑。 */
     private LiveOutput liveOut;
-
-    private View quotaLoading(boolean stale) {
-        LinearLayout card = pageCard();
-        card.addView(sectionHead(R.drawable.ic_circle_user_round,
-                "账号额度", Pastel.LAVENDER, null));
-        TextView t = ui.text(stale ? "正在重新读取额度…"
-                        : "正在向各家供应商要额度，通常十几秒 —— 上面这些数字已经出来了，先看它们。",
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        t.setLayoutParams(ui.matchWrap(8));
-        t.setLineSpacing(ui.dp(2), 1f);
-        card.addView(t);
-        quotaBlock = card;
-        return card;
-    }
 
     // ------------------------------------------------------------------
     // 时间范围
     // ------------------------------------------------------------------
 
     /** 所有周期选项：值 → 显示名。跟网页那个下拉一致。 */
-    /** 缓存优先：先用上次的 usage 立刻画（额度区先 loading），等后台最新覆盖。 */
+    /** 缓存优先：先用上次的 usage 立刻画，等后台最新覆盖。 */
     private void renderCached(JSONObject u, java.util.List<String> pv, java.util.List<String> mv) {
         if (netArrived) {
             return;
@@ -309,7 +210,6 @@ final class NativePageOverview extends NativePage {
         content.addView(cacheHint);
         content.addView(heroCard(u));
         content.addView(trendCard(u));
-        content.addView(quotaLoading(false));
             });
     }
 
@@ -1345,326 +1245,6 @@ final class NativePageOverview extends NativePage {
                     12, M3.ON_SURFACE_VARIANT, false));
         }
         card.addView(foot);
-        return card;
-    }
-
-    // ------------------------------------------------------------------
-    // 额度
-    // ------------------------------------------------------------------
-
-    private View quotaSection(JSONArray quotas) {
-        LinearLayout wrap = ui.column();
-        quotaBlock = wrap;
-
-        boolean expanded = Collapse.expanded(host, "overview:quota", true);
-
-        LinearLayout head = ui.row();
-        head.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(6));
-        head.addView(sectionHead(R.drawable.ic_circle_user_round,
-                "账号额度", Pastel.LAVENDER, null), ui.weight(1));
-        head.addView(ui.text(quotas.length() + " 个账号", 12,
-                M3.ON_SURFACE_VARIANT, false));
-        TextView arrow = ui.text("", 12, M3.ON_SURFACE_VARIANT, false);
-        arrow.setGravity(android.view.Gravity.CENTER);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22));
-        alp.leftMargin = ui.dp(6);
-        head.addView(arrow, alp);
-
-        // 一张卡 = 一家供应商，卡上是这家的合计（余额去重相加 / 额度窗口按名字累加）。
-        // 账号明细缩进一级放在下面，跟账号页是同一套台阶。
-        Map<String, List<JSONObject>> byProvider = new LinkedHashMap<>();
-        for (int i = 0; i < quotas.length(); i++) {
-            JSONObject q = NativeData.at(quotas, i);
-            if (q == null) {
-                continue;
-            }
-            String p = NativeData.str(q, "provider", "?");
-            List<JSONObject> list = byProvider.get(p);
-            if (list == null) {
-                list = new ArrayList<>();
-                byProvider.put(p, list);
-            }
-            list.add(q);
-        }
-
-        LinearLayout cards = ui.column();
-        for (Map.Entry<String, List<JSONObject>> e : byProvider.entrySet()) {
-            cards.addView(providerQuotaCard(e.getKey(), e.getValue()));
-        }
-
-        Collapse.wire(host, head,
-                new Collapse.Unit(arrow, cards, null, expanded), "overview:quota");
-        wrap.addView(head);
-        wrap.addView(cards);
-        return wrap;
-    }
-
-    /**
-     * 一家供应商一张卡：卡头写这家的合计，下面缩进列出每个账号。
-     *
-     * <p>合计就是「不用点开也知道这家还剩多少」：
-     * <ul>
-     *   <li>有余额 → 余额（共享账户去重，天枢 5 个 key 只算一次 $4.18）</li>
-     *   <li>有额度窗口 → 按名字累加，优先显示叫 Total 的那个</li>
-     *   <li>都没有 → 所有窗口里最紧的那个百分比</li>
-     * </ul>
-     */
-    private View providerQuotaCard(String providerId, List<JSONObject> list) {
-        LinearLayout card = pageCard();
-
-        JSONObject first = list.get(0);
-        String name = NativeData.str(first, "name", NativeData.pretty(providerId));
-        String key = "overview:provquota:" + providerId;
-        boolean expandedNow = Collapse.expanded(host, key, list.size() <= 1);
-
-        LinearLayout head = ui.row();
-        TextView arrow = ui.text("", 12, M3.ON_SURFACE_VARIANT, false);
-        arrow.setGravity(Gravity.CENTER);
-        head.addView(arrow, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
-
-        LinearLayout titleBox = ui.column();
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = ui.dp(4);
-        head.addView(titleBox, tlp);
-
-        TextView title = ui.text(name, 14.5f, M3.ON_SURFACE, true);
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleBox.addView(title);
-
-        // 这家合计
-        TextView total = ui.text(QuotaAgg.totalLine(list), 12,
-                M3.ON_SURFACE_VARIANT, false);
-        total.setSingleLine(true);
-        total.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        total.setLayoutParams(ui.matchWrap(3));
-        titleBox.addView(total);
-
-        // 合计后面挂一条进度条：**条走剩余**（剩余越多越满），颜色按剩余分四档
-        double leftPct = QuotaAgg.headlineLeft(list);
-        card.addView(head);
-        if (leftPct >= 0) {
-            card.addView(ui.quotaBar(leftPct));
-        }
-
-        // 二级：每个账号一行，缩进
-        LinearLayout body = ui.column();
-        body.setPadding(ui.dp(6), ui.dp(8), 0, 0);
-        for (JSONObject q : list) {
-            body.addView(accountLine(q));
-        }
-        Collapse.wire(host, head,
-                new Collapse.Unit(arrow, body, null, expandedNow), key);
-        card.addView(body);
-        return card;
-    }
-
-    /** 概览页里的一个账号：一行名字 + 摘要，点开才露额度窗口。 */
-    private View accountLine(JSONObject q) {
-        String key = "acct:" + NativeData.str(q, "provider", "") + "|"
-                + NativeData.str(q, "user", "") + "|"
-                + NativeData.str(q, "alias", "");
-        boolean expanded = Collapse.expanded(host, key, false);
-
-        LinearLayout box = ui.column();
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = ui.dp(6);
-        box.setLayoutParams(blp);
-
-        String alias = NativeData.str(q, "alias", "");
-        String user = NativeData.str(q, "user", "");
-        String title = !alias.isEmpty() ? alias : !user.isEmpty() ? user : "账号";
-
-        LinearLayout row = ui.row();
-        TextView arrow = ui.text("", 10.5f, M3.ON_SURFACE_VARIANT, false);
-        arrow.setGravity(Gravity.CENTER);
-        row.addView(arrow, new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
-
-        TextView n = ui.text(title, 14.5f, M3.ON_SURFACE, true);
-        n.setSingleLine(true);
-        n.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        nlp.leftMargin = ui.dp(2);
-        row.addView(n, nlp);
-
-        String err = NativeData.str(q, "error", "");
-        if (!err.isEmpty()) {
-            row.addView(ui.text("读不到", 12, M3.ERROR, false));
-        } else {
-            String balance = NativeData.str(q, "balance", "");
-            double worst = accountTightest(q);
-            if (!balance.isEmpty()) {
-                row.addView(ui.text(balance, 12, M3.ON_SURFACE_VARIANT, false));
-            } else if (worst < 101) {
-                row.addView(ui.textColor(NativeData.percent(worst) + " 剩余", 12,
-                        ui.quotaColor(worst), true));
-            }
-        }
-        box.addView(row);
-
-        LinearLayout detail = ui.column();
-        detail.setPadding(ui.dp(20), ui.dp(4), 0, 0);
-        JSONArray windows = NativeData.arr(q, "windows");
-        for (int i = 0; i < windows.length(); i++) {
-            JSONObject win = NativeData.at(windows, i);
-            if (win != null) {
-                detail.addView(windowBlock(win));
-            }
-        }
-        if (!err.isEmpty()) {
-            TextView e = ui.text(err, 12, M3.ERROR, false);
-            e.setLayoutParams(ui.matchWrap(6));
-            detail.addView(e);
-        }
-
-        Collapse.wire(host, row, new Collapse.Unit(arrow, detail, null, expanded), key);
-        box.addView(detail);
-        return box;
-    }
-
-    /** 一个账号最紧的那个窗口还剩多少（0..100），没有窗口返回 101。 */
-    private double accountTightest(JSONObject q) {
-        double worst = 101;
-        JSONArray windows = NativeData.arr(q, "windows");
-        for (int i = 0; i < windows.length(); i++) {
-            JSONObject w = NativeData.at(windows, i);
-            if (w == null || NativeData.flag(w, "unlimited")) {
-                continue;
-            }
-            double left = 100 - Math.max(0, Math.min(100, NativeData.dec(w, "used")));
-            if (left < worst) {
-                worst = left;
-            }
-        }
-        return worst;
-    }
-
-    private View windowBlock(JSONObject win) {
-        LinearLayout box = ui.column();
-        box.setLayoutParams(ui.matchWrap(10));
-
-        String name = Zh.of(NativeData.str(win, "name", "额度"));
-        String display = NativeData.str(win, "display", "");
-        boolean unlimited = NativeData.flag(win, "unlimited");
-        boolean text = NativeData.flag(win, "text");
-        double used = NativeData.dec(win, "used");
-        // magpie 的 remaining 字段几乎不出现在 JSON 里（它不 omitempty 但多数
-        // 卡片不填）：真正的口径是 used 百分比，剩下 = 100 - used。
-        double remaining = 100 - Math.max(0, Math.min(100, used));
-        double amount = NativeData.dec(win, "amount");
-        double limit = NativeData.dec(win, "limit");
-        String unit = Zh.of(NativeData.str(win, "unit", ""));
-        String reset = NativeData.str(win, "resetsAt", "");
-        String runsOut = NativeData.str(win, "runsOutAt", "");
-
-        LinearLayout head = ui.row();
-        head.addView(ui.text(name, 14.5f, M3.ON_SURFACE, true), ui.weight(1));
-        String right;
-        int color;
-        if (unlimited) {
-            right = "无限";
-            color = ui.col(M3.TERTIARY);
-        } else if (limit > 0) {
-            // 与账号页一致：写「剩余 / 总额度」，条画已用。
-            boolean showUnit = !unit.isEmpty() && !name.contains(unit);
-            right = shortCount(Math.max(0, limit - amount)) + " / " + shortCount(limit)
-                    + (showUnit ? " " + unit : "");
-            color = ui.quotaColor(remaining);
-        } else if (!display.isEmpty()) {
-            right = display;
-            color = ui.quotaColor(remaining);
-        } else {
-            right = NativeData.percent(remaining) + " 剩余";
-            color = ui.quotaColor(remaining);
-        }
-        TextView r = ui.textColor(right, 12.5f, color, true);
-        r.setSingleLine(true);
-        // 名字在前占位，数字太长就省略号，不硬撑破卡片
-        r.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        head.addView(r);
-        box.addView(head);
-
-        if (!unlimited) {
-            double usedPct = limit > 0
-                    ? Math.max(0, Math.min(100, amount * 100.0 / limit))
-                    : Math.max(0, Math.min(100, used));
-            // 条走剩余：剩余越多越满，0 时缩成红点
-            // 明细里的积分条更细（原高度的 0.5），圆角按高度算，两端依旧是圆的
-            box.addView(ui.quotaBar(remaining, remaining, 4.5f));
-        }
-
-        StringBuilder sub = new StringBuilder();
-        if (!reset.isEmpty()) {
-            String u = NativeData.until(reset);
-            if (!u.isEmpty()) {
-                sub.append(u).append("重置");
-            }
-        }
-        if (!runsOut.isEmpty()) {
-            String u = NativeData.until(runsOut);
-            if (!u.isEmpty()) {
-                if (sub.length() > 0) {
-                    sub.append(" · ");
-                }
-                sub.append("最晚的额度 ").append(u).append("过期");
-            }
-        }
-        if (sub.length() > 0) {
-            TextView s = ui.text(sub.toString(), 12, M3.ON_SURFACE_VARIANT, false);
-            s.setLayoutParams(ui.matchWrap(4));
-            box.addView(s);
-        }
-        return box;
-    }
-
-    private String count(double v) {
-        if (v == Math.rint(v)) {
-            return String.valueOf((long) v);
-        }
-        return trim2(v);
-    }
-
-    /** 大数缩写：200000000 → 200M（窄卡里必须缩，否则数字把标题顶没）。 */
-    private String shortCount(double v) {
-        long n = Math.round(v);
-        if (n < 100_000) {
-            return count(v);
-        }
-        return NativeData.tokens(n);
-    }
-
-    private static String trim2(double v) {
-        String s = String.format(java.util.Locale.US, "%.2f", v);
-        while (s.endsWith("0")) {
-            s = s.substring(0, s.length() - 1);
-        }
-        if (s.endsWith(".")) {
-            s = s.substring(0, s.length() - 1);
-        }
-        return s;
-    }
-
-
-
-    private View quotaEmpty(String why) {
-        LinearLayout card = pageCard();
-        quotaBlock = card;
-        card.addView(ui.text("账号额度", 15.5f, M3.ON_SURFACE, true));
-        TextView t = ui.text(why == null
-                        ? "还没有登录任何账号，或者这个账号类型不给额度。"
-                        : "额度读不到：" + why,
-                12.5f, M3.ON_SURFACE_VARIANT, false);
-        t.setLayoutParams(ui.matchWrap(8));
-        t.setLineSpacing(ui.dp(2), 1f);
-        card.addView(t);
-        // 主操作满宽渐变按钮（v3；原来是 PRIMARY_CONTAINER 软底胶囊）
-        TextView go = primaryButton("去账号页看看");
-        go.setLayoutParams(ui.matchWrap(10));
-        go.setOnClickListener(v -> host.selectTab(NativeHome.TAB_ACCOUNTS, true));
-        card.addView(go);
         return card;
     }
 

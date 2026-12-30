@@ -147,6 +147,19 @@ public final class Prefs {
         sp(ctx).edit().putString("providerOrder", order == null ? "" : order).apply();
     }
 
+    /**
+     * 因额度读取失败被壳自动关掉自动签到的账号 checkinKey（换行分隔）。
+     * 只记壳自己关的：额度恢复后只把这些重新打开，用户手动关的绝不碰。
+     */
+    public static String quotaFailCheckinOff(Context ctx) {
+        return sp(ctx).getString("quotaFailCheckinOff", "");
+    }
+
+    public static void setQuotaFailCheckinOff(Context ctx, String keys) {
+        sp(ctx).edit().putString("quotaFailCheckinOff",
+                keys == null ? "" : keys).apply();
+    }
+
     /** 1 美元 = 多少人民币（默认 7.2；CNY 原生计费的用户可设 1.0）。 */
     public static double cnyPerUsd(Context ctx) {
         return sp(ctx).getFloat(CNY_PER_USD, 7.2f);

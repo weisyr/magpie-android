@@ -1120,6 +1120,122 @@ final class Checkins {
         }
     }
 
+    /** 额度读取失败：quotas 行带 error（403/超时/读不到都算）。 */
+    static boolean quotaFailed(JSONObject q) {
+        return q != null && !NativeData.str(q, "error", "").isEmpty();
+    }
+
+    /**
+     * 全部账号额度都读取失败的供应商集合（vendorOf 归一 + 原 provider id）。
+     * 自动签到名单用它整家排除；有一家账号读成功就不在集合里。
+     */
+    static java.util.Set<String> quotaFailedOnlyVendors(JSONArray quotas) {
+        java.util.Map<String, Boolean> anyOk = new java.util.HashMap<>();
+        if (quotas != null) {
+            for (int i = 0; i < quotas.length(); i++) {
+                JSONObject q = NativeData.at(quotas, i);
+                if (q == null) {
+                    continue;
+                }
+                String v = vendorOf(NativeData.str(q, "provider", ""));
+                Boolean ok = anyOk.get(v);
+                anyOk.put(v, Boolean.TRUE.equals(ok) || !quotaFailed(q));
+            }
+        }
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (java.util.Map.Entry<String, Boolean> e : anyOk.entrySet()) {
+            if (!Boolean.TRUE.equals(e.getValue())) {
+                out.add(e.getKey());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 额度读取失败的账号真停自动签到：往核心写账号级关闭
+     * （POST /api/settings/checkin-account {key,on}），额度恢复后
+     * 把壳自己关的重新打开。用户手动关的（已在 checkinOff 且不是
+     * 壳关的）绝不碰。state 读不到时不调用（分不清谁关的）。
+     * 在后台线程跑，失败静默（下次刷新重试）。
+     */
+    static void syncQuotaFailCheckinOff(Context ctx, JSONArray quotas,
+                                        JSONObject state) {
+        try {
+            if (quotas == null || state == null) {
+                return;
+            }
+            java.util.Set<String> offNow = new java.util.HashSet<>();
+            JSONObject st = state.optJSONObject("settings");
+            JSONArray off = st == null ? null : st.optJSONArray("checkinOff");
+            if (off != null) {
+                for (int i = 0; i < off.length(); i++) {
+                    String k = off.optString(i, "");
+                    if (!k.isEmpty()) {
+                        offNow.add(k);
+                    }
+                }
+            }
+            java.util.Set<String> ours = new java.util.LinkedHashSet<>();
+            for (String k : Prefs.quotaFailCheckinOff(ctx).split("\n")) {
+                if (!k.trim().isEmpty()) {
+                    ours.add(k.trim());
+                }
+            }
+            java.util.Set<String> failed = new java.util.HashSet<>();
+            java.util.Set<String> healthy = new java.util.HashSet<>();
+            for (int i = 0; i < quotas.length(); i++) {
+                JSONObject q = NativeData.at(quotas, i);
+                if (q == null) {
+                    continue;
+                }
+                String key = NativeData.str(q, "checkinKey", "");
+                if (key.isEmpty()) {
+                    continue;
+                }
+                (quotaFailed(q) ? failed : healthy).add(key);
+            }
+            boolean changed = false;
+            for (String key : failed) {
+                if (offNow.contains(key)) {
+                    continue;
+                }
+                String err = postCheckinSwitch(ctx,
+                        "/api/settings/checkin-account",
+                        new JSONObject().put("key", key)
+                                .put("on", false).toString());
+                if (err == null) {
+                    ours.add(key);
+                    changed = true;
+                }
+            }
+            for (String key : new java.util.ArrayList<>(ours)) {
+                if (!healthy.contains(key)) {
+                    continue;
+                }
+                String err = postCheckinSwitch(ctx,
+                        "/api/settings/checkin-account",
+                        new JSONObject().put("key", key)
+                                .put("on", true).toString());
+                if (err == null) {
+                    ours.remove(key);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                StringBuilder sb = new StringBuilder();
+                for (String k : ours) {
+                    if (sb.length() > 0) {
+                        sb.append('\n');
+                    }
+                    sb.append(k);
+                }
+                Prefs.setQuotaFailCheckinOff(ctx, sb.toString());
+            }
+        } catch (Throwable ignored) {
+            // 写不上就下次刷新再试，不打扰用户
+        }
+    }
+
     /** 设自动签到开关。返回 null=成功。内置四家会两层（供应商级+插件层）一起写。 */
     static String setSwitch(Context ctx, String vendor, boolean on, JSONObject[] stateOut) {
         try {
