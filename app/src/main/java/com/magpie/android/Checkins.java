@@ -29,9 +29,10 @@ import java.util.TimeZone;
  *       POST /api/settings/plugin-checkin {provider, on}</li>
  *   <li>立即签：POST /api/usage/&lt;vendor&gt;-checkin；插件型
  *       POST /api/usage/plugin-checkin {provider}，返回 WorkBuddyCheckin[]</li>
- *   <li>今日状态：/api/state 的 workbuddyCheckins / traeCheckins /
- *       minimaxCheckins / qoderCheckins（outcome claimed|done=已签）与
- *       checkinPlugins[i].checkins</li>
+ *   <li>今日状态：GET /api/settings 顶层的 workbuddyCheckins /
+ *       traeCheckins / minimaxCheckins / qoderCheckins（outcome
+ *       claimed|done=已签）与 checkinPlugins[i].checkins；
+ *       /api/state 里没有这些数组（见 fetchState）</li>
  * </ul>
  *
  * <p>「今天」按北京时间算（上游的 Beijing day）：供应商的签到日以
@@ -54,6 +55,92 @@ final class Checkins {
     };
 
     private Checkins() {
+    }
+
+    /**
+     * 签到声明数组只在 GET /api/settings 的响应里（settingsJSON 顶层），
+     * /api/state 里没有：stateJSON 只有 settings（文件设置，含
+     * pluginCheckins 开关），checkinPlugins / checkinRelays /
+     * checkinAccounts 与内置四家的 *Checkins 都不在其中。壳以前只读
+     * /api/state 又按顶层找这些数组，恒读空——普通插件（声明了
+     * auth.checkin 的，如明珠Ai）永远进不了自动签到抽屉，只有内置
+     * 四家、小浣熊、继承变体靠特判进来（2026-12-31 真机实测）。
+     * 所以凡是读签到状态，一律走 fetchState：state 打底（settings
+     * 嵌套形状不变），再把 /api/settings 的声明数组并到顶层。
+     */
+    private static final String[] CHECKIN_DECL_FIELDS = {
+            "checkinPlugins", "checkinRelays", "checkinAccounts",
+            "workbuddyCheckins", "traeCheckins",
+            "minimaxCheckins", "qoderCheckins",
+    };
+
+    /** 把 /api/settings 响应里的签到声明数组并进一份 state（原地改，返回它）。 */
+    static JSONObject mergeCheckinDecl(JSONObject state,
+                                       JSONObject settingsJson) {
+        if (state == null || settingsJson == null) {
+            return state;
+        }
+        try {
+            for (String f : CHECKIN_DECL_FIELDS) {
+                JSONArray a = settingsJson.optJSONArray(f);
+                if (a != null) {
+                    state.put(f, a);
+                }
+            }
+            // settingsJSON 把文件设置摊平在顶层（pluginCheckins 等）；
+            // state.settings 缺失/缺键时用它补齐，已有的不覆盖。
+            JSONObject st = state.optJSONObject("settings");
+            for (String f : new String[]{"pluginCheckins", "relayCheckins",
+                    "checkinOff", "workbuddyCheckin", "traeCheckin",
+                    "minimaxCheckin", "qoderCheckin"}) {
+                if (!settingsJson.has(f)) {
+                    continue;
+                }
+                if (st == null) {
+                    st = new JSONObject();
+                    state.put("settings", st);
+                }
+                if (!st.has(f)) {
+                    st.put(f, settingsJson.opt(f));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return state;
+    }
+
+    /** 现算的签到状态：/api/state + /api/settings 声明数组合并。读不到 state 返回 null。 */
+    static JSONObject fetchState(Context ctx) {
+        return fetchState(ctx, MagpieApi.READ_MS);
+    }
+
+    static JSONObject fetchState(Context ctx, int readMs) {
+        MagpieApi.Result s = MagpieApi.stateFull(ctx, readMs);
+        if (!s.ok() || s.json() == null) {
+            return null;
+        }
+        JSONObject state = s.json();
+        MagpieApi.Result g = MagpieApi.get(ctx, "/api/settings",
+                MagpieApi.CONNECT_MS, readMs);
+        if (g.ok()) {
+            mergeCheckinDecl(state, g.json());
+        }
+        return state;
+    }
+
+    /** 快照版（?last=1 秒回）+ 声明数组合并，开关写后重读/诊断用。 */
+    static JSONObject fetchStateLast(Context ctx) {
+        MagpieApi.Result s = MagpieApi.stateLast(ctx);
+        if (!s.ok() || s.json() == null) {
+            return null;
+        }
+        JSONObject state = s.json();
+        MagpieApi.Result g = MagpieApi.get(ctx, "/api/settings",
+                MagpieApi.CONNECT_MS, MagpieApi.READ_MS);
+        if (g.ok()) {
+            mergeCheckinDecl(state, g.json());
+        }
+        return state;
     }
 
     /** 供应商 id（provider id 或 by）→ 它属于哪家签到（内置 vendor 名或 "plugin:<id>"）。 */
@@ -955,8 +1042,7 @@ final class Checkins {
         try {
             // quotas 是正主（每账号 checkin+alias+供应商名），state 与
             // 落盘记录兜底；三路同一去重键，谁先记到算谁的。
-            MagpieApi.Result s = MagpieApi.stateFull(ctx);
-            JSONObject st = s.ok() ? s.json() : null;
+            JSONObject st = fetchState(ctx);
             JSONArray quotas = null;
             MagpieApi.Result q = MagpieApi.quotas(ctx, MagpieApi.READ_MS);
             if (q.ok() && q.array() != null) {
@@ -1187,10 +1273,10 @@ final class Checkins {
         // 逐账号记签到日志（所有供应商通用；同结果一天只记一次）
         logResults(ctx, vendorOf(providerId), r.array());
         // 签完重读 state（?last=1 是旧快照，要用现算的）
-        MagpieApi.Result s = MagpieApi.stateFull(ctx);
-        if (s.ok() && s.json() != null) {
-            stateOut[0] = s.json();
-            logState(ctx, s.json());
+        JSONObject fresh = fetchState(ctx);
+        if (fresh != null) {
+            stateOut[0] = fresh;
+            logState(ctx, fresh);
         }
         // 接口返回数组可能为空（核心只回状态），再扫 quotas+落盘兜底，
         // 保证这次签到的成功记录真实进日志（带供应商/重命名账号/+积分）。
@@ -1596,10 +1682,10 @@ final class Checkins {
             if (err != null) {
                 return err;
             }
-            // 以 /api/state?last=1 为准重读
-            MagpieApi.Result s = MagpieApi.stateLast(ctx);
-            if (s.ok() && s.json() != null) {
-                stateOut[0] = s.json();
+            // 重读开关状态（声明数组在 /api/settings，见 fetchState）
+            JSONObject fresh = fetchStateLast(ctx);
+            if (fresh != null) {
+                stateOut[0] = fresh;
             }
             return null;
         } catch (Exception e) {

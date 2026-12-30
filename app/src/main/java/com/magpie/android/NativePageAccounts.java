@@ -228,6 +228,14 @@ final class NativePageAccounts extends NativePage {
                 }
                 MagpieApi.Result ccs = MagpieApi.cached(host, "/api/state?last=1");
                 final JSONObject cCheck = (ccs != null) ? ccs.json() : null;
+                if (cCheck != null) {
+                    // 签到声明数组不在 /api/state 里（见 Checkins.fetchState），
+                    // 缓存的 /api/settings 有就并进来，首绘抽屉才不缺插件型
+                    MagpieApi.Result cgs = MagpieApi.cached(host, "/api/settings");
+                    if (cgs != null) {
+                        Checkins.mergeCheckinDecl(cCheck, cgs.json());
+                    }
+                }
                 host.post(() -> {
                     if (netArrived) {
                         return;
@@ -254,7 +262,7 @@ final class NativePageAccounts extends NativePage {
         final int qTimeout = hasCache ? 9000 : MagpieApi.READ_SLOW_MS;
         final int psTimeout = hasCache ? 6000 : MagpieApi.READ_MS;
         final MagpieApi.Result[] provRef = new MagpieApi.Result[1];
-        final MagpieApi.Result[] stateRef = new MagpieApi.Result[1];
+        final JSONObject[] stateRef = new JSONObject[1];
         Thread psThread = new Thread(() -> {
             try {
                 // 先用 ?last=1（内核内存快照，秒回）：账号卡片由 asked=1 的额度接口
@@ -267,7 +275,7 @@ final class NativePageAccounts extends NativePage {
                 }
                 provRef[0] = pr;
                 // 现算状态：?last=1 的签到结果是旧快照，签到后看不到今天的结果
-                stateRef[0] = MagpieApi.stateFull(host, psTimeout);
+                stateRef[0] = Checkins.fetchState(host, psTimeout);
             } catch (Throwable ignored) {
             }
         }, "magpie-acct-ps");
@@ -388,9 +396,9 @@ final class NativePageAccounts extends NativePage {
         }
 
         // 签到状态：读不到不影响本页（额度照画，签到按钮不出现）
-        MagpieApi.Result cs = stateRef[0] != null ? stateRef[0] : new MagpieApi.Result();
-        if (cs.ok() && cs.json() != null) {
-            checkinState = cs.json();
+        JSONObject cs = stateRef[0];
+        if (cs != null) {
+            checkinState = cs;
         }
         // 把今日签到结果补进签到日志：quotas 每账号 checkin 是正主
         // （state 的签到数组内核不下发，只扫 state 插件成功记录会漏），
@@ -400,8 +408,8 @@ final class NativePageAccounts extends NativePage {
         Checkins.logDisk(host, Checkins.diskRecords(host), q, checkinState);
         // 额度读取失败的账号真停自动签到（写核心账号级开关，恢复自动开回）。
         // 只认网络新数据且额度已读完、state 在手时同步，缓存/半成品不算。
-        if (cs.ok() && cs.json() != null && !quota.reading) {
-            Checkins.syncQuotaFailCheckinOff(host, q, cs.json());
+        if (cs != null && !quota.reading) {
+            Checkins.syncQuotaFailCheckinOff(host, q, cs);
         }
 
         // 等并行 usage 命中率最多 3s（已和额度/供应商请求重叠，基本不额外拖慢）
