@@ -252,6 +252,12 @@ final class Ui {
         return c[M3.SURFACE_CONTAINER_HIGH];
     }
 
+    /** 卡片填充色（cardBg 的底色）：浅色纯白、深色 containerHigh。 */
+    int cardFill() {
+        return M3.dark(ctx) ? c[M3.SURFACE_CONTAINER_HIGH]
+                : c[M3.SURFACE_CONTAINER_LOWEST];
+    }
+
     // ------------------------------------------------------------------
     // 沉浸状态栏（独立整页用）
     // ------------------------------------------------------------------
@@ -574,8 +580,7 @@ final class Ui {
         // 卡片填充：浅色主题比页面亮一档（页面 SURFACE_CONTAINER_LOW、卡片 LOWEST
         // = 纯白），深色主题比页面亮一档（页面 SURFACE、卡片 CONTAINER_HIGH）。
         // 这样层次来自明度而不是描边，一屏十几张卡片也不会糊成一片线框。
-        int fill = M3.dark(ctx) ? c[M3.SURFACE_CONTAINER_HIGH]
-                : c[M3.SURFACE_CONTAINER_LOWEST];
+        int fill = cardFill();
         // 仪器盘：面板是一块「机加工过的边」——上下渐变 #222322→#191A19，
         // 1dp 白 9% 发丝边，无阴影。厚薄全靠那道边，而不是投影。
         if (style.console) {

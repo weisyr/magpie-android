@@ -4,6 +4,36 @@ package com.magpie.android;
 final class WebLayout {
     private WebLayout() {}
 
+    /**
+     * 手势返回时问网页：最上面有弹窗/菜单/对话框就只关它并返回 true，
+     * 没有返回 false，壳子才回原生页。层判定与核心 webback.js 的
+     * layers() 同一套标记（菜单/选单、dialog[open]、#modal），但只取
+     * 弹窗层，不碰子页与上一页——页面级返回仍是直接回壳子。
+     * 关闭走核心自己的 Escape/cancel 路径，未保存确认照常弹。
+     */
+    static String backScript() {
+        return "(function(){try{"
+                + "var esc=function(){document.body.dispatchEvent(new KeyboardEvent('keydown',"
+                + "{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));};"
+                // 菜单/选单盖在弹窗之上，先关它（核心 webback 也是把这层排在最上）
+                + "var menu=false;try{menu=!!((typeof agentModels!=='undefined'&&agentModels)"
+                + "||(typeof agentMenu!=='undefined'&&agentMenu)"
+                + "||(typeof protoMenu!=='undefined'&&protoMenu)"
+                + "||(typeof pick!=='undefined'&&pick));}catch(_){}"
+                + "if(menu||document.querySelector('.proto-menu')){esc();return true;}"
+                + "var ds=document.querySelectorAll('dialog[open]');"
+                + "if(ds.length){var d=ds[ds.length-1];"
+                + "if(d.dispatchEvent(new Event('cancel',{cancelable:true})))d.close();"
+                + "return true;}"
+                + "var m=document.getElementById('modal');"
+                + "if(m&&!m.hidden&&!m.classList.contains('out')){esc();return true;}"
+                + "var pd=document.querySelector('#profiles .pd-close');"
+                + "if(pd&&pd.getClientRects().length&&!pd.disabled){pd.click();return true;}"
+                + "var imp=document.querySelector('.rt-gimportbtn[aria-expanded=\"true\"]');"
+                + "if(imp&&imp.getClientRects().length&&!imp.disabled){imp.click();return true;}"
+                + "return false;}catch(_){return false;}})();";
+    }
+
     // Keep the script here (rather than a new asset): the local APK builder deliberately
     // packages only selected assets. No gateway/kernel update is needed for this fix.
     static String script() {

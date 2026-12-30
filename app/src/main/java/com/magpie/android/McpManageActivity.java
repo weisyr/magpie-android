@@ -1174,7 +1174,8 @@ public class McpManageActivity extends Activity {
             // 但把 webKey/网关 key 拼进去就是把钥匙贴墙上。
             String addr = "http://" + Prefs.browserHost(this) + ":"
                     + GatewayService.gatewayPort(this) + hubPath;
-            card.addView(addrBar(addr, "mcp-hub", "已复制 MCP 路由地址"));
+            card.addView(addrBar(addr, "mcp-hub", "已复制 MCP 路由地址",
+                    ui.pageBg()));
             String hubName = str(lib, "hubName");
             if (!hubName.isEmpty()) {
                 TextView n = ui.text("路由自称：" + hubName
@@ -2110,14 +2111,12 @@ public class McpManageActivity extends Activity {
         head.addView(all);
         card.addView(head);
         // 联网搜索不在这张卡里（在下面「联网搜索设置」卡）。
-        // 前五行分三类，底色区分：看图 / 生视频+生图 / 语音转文字+文字转语音。
+        // 前五行分三类：看图 / 生视频+生图 / 语音转文字+文字转语音。
+        // 三块分组底色统一用页面底色，不再彩色区分（用户 2026-12-30）。
         int[][] groups = {{0}, {1, 2}, {3, 4}};
-        int[] groupBg = M3.dark(this)
-                ? new int[]{0xFF2E2A3D, 0xFF3D2A32, 0xFF24382E}
-                : new int[]{0xFFEFEAFD, 0xFFFDEEF2, 0xFFE6F5EE};
         for (int g = 0; g < groups.length; g++) {
             LinearLayout box = ui.column();
-            box.setBackground(ui.round(groupBg[g], 16));
+            box.setBackground(ui.round(ui.pageBg(), 16));
             box.setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(2));
             LinearLayout.LayoutParams blp = ui.matchWrap(12);
             box.setLayoutParams(blp);
@@ -2125,19 +2124,25 @@ public class McpManageActivity extends Activity {
                 if (j > 0) {
                     box.addView(ui.thinDivider());
                 }
-                box.addView(modelKindRow(MODEL_KINDS[groups[g][j]]));
+                // 分组块是页面底色，里面的地址框用大卡片色（白）
+                box.addView(modelKindRow(MODEL_KINDS[groups[g][j]],
+                        ui.cardFill()));
             }
             card.addView(box);
         }
         return card;
     }
 
-    /** MCP 地址栏：输入框样式底栏，复制图标在框内右端。 */
-    private View addrBar(String addr, String label, String toast) {
+    /**
+     * MCP 地址栏：输入框样式底栏，复制图标在框内右端。
+     * fill 由调用方定：分组块（页面底色）里用大卡片色，
+     * 白卡上（联网搜索 / MCP 路由）用页面底色。
+     */
+    private View addrBar(String addr, String label, String toast,
+                         int fill) {
         LinearLayout bar = ui.row();
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        // 底色跟外围卡片一致：透明填充只留描边
-        bar.setBackground(ui.roundStroke(0, 12,
+        bar.setBackground(ui.roundStroke(fill, 12,
                 ui.col(M3.OUTLINE_VARIANT), 1));
         bar.setPadding(ui.dp(12), ui.dp(3), ui.dp(6), ui.dp(3));
         bar.setLayoutParams(ui.matchWrap(6));
@@ -2156,7 +2161,7 @@ public class McpManageActivity extends Activity {
         return bar;
     }
 
-    private View modelKindRow(String[] kind) {
+    private View modelKindRow(String[] kind, int addrFill) {
         LinearLayout box = ui.column();
         box.setPadding(0, ui.dp(10), 0, ui.dp(10));
         LinearLayout row = ui.row();
@@ -2215,7 +2220,8 @@ public class McpManageActivity extends Activity {
         if (!kind[9].isEmpty()) {
             String addr = "http://" + Prefs.browserHost(this) + ":"
                     + GatewayService.gatewayPort(this) + kind[9];
-            box.addView(addrBar(addr, "mcp-tool", "已复制 MCP 工具地址"));
+            box.addView(addrBar(addr, "mcp-tool", "已复制 MCP 工具地址",
+                    addrFill));
         }
         return box;
     }
@@ -2646,7 +2652,9 @@ public class McpManageActivity extends Activity {
                 "搜索模型、优先顺序和搜索 API 都在这张卡里"));
         // 搜索模型选择行（自动/关闭/候选+推理档位）+ 快速检测，
         // 结果逐个搜索 API 一行显示（pipeResultView）
-        card.addView(modelKindRow(MODEL_KINDS[MODEL_KINDS.length - 1]));
+        // 联网搜索地址框在白卡上，底色用页面底色
+        card.addView(modelKindRow(MODEL_KINDS[MODEL_KINDS.length - 1],
+                ui.pageBg()));
         card.addView(ui.thinDivider());
         // 优先顺序 searchFirst：""=供应商模型先搜，"api"=搜索 API 先查
         String first = str(settings, "searchFirst");

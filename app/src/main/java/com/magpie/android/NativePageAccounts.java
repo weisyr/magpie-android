@@ -2136,6 +2136,23 @@ final class NativePageAccounts extends NativePage {
         return "今日无签到";
     }
 
+    /** 卡片头签到胶囊比通用 pill 小一号：字 13→11.5、内边距 16/8→11/5。 */
+    private TextView shrinkCheckinPill(TextView pill) {
+        pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                ui.spPx(11.5f));
+        pill.setPadding(ui.dp(11), ui.dp(5), ui.dp(11), ui.dp(5));
+        return pill;
+    }
+
+    /** 「今日无活动」这类无事状态胶囊再小一号：字 10.5、内边距 8/3、去字体内边距。 */
+    private TextView tinyNaPill(TextView pill) {
+        pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                ui.spPx(10.5f));
+        pill.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3));
+        pill.setIncludeFontPadding(false);
+        return pill;
+    }
+
     private void addCheckinButton(LinearLayout header, String providerId,
                                   List<JSONObject> list) {
         // 签到状态的正主：/api/usage/quotas 每个账号的 checkin 字段。
@@ -2225,8 +2242,11 @@ final class NativePageAccounts extends NativePage {
             if (total <= 0) {
                 return;
             }
-            TextView na = ui.pill(naLabel(naOutcome),
-                    M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
+            // 「今日无活动」是无事状态，字色再淡一档（OUTLINE），整体再小一号，不抢眼
+            TextView na = tinyNaPill(ui.pill(naLabel(naOutcome),
+                    M3.SURFACE_CONTAINER_HIGH,
+                    "inactive".equals(naOutcome)
+                            ? M3.OUTLINE : M3.ON_SURFACE_VARIANT));
             LinearLayout.LayoutParams nlp = ui.wrap();
             nlp.rightMargin = ui.dp(4);
             header.addView(na, nlp);
@@ -2236,7 +2256,8 @@ final class NativePageAccounts extends NativePage {
         final int fTotal = need;
         final int fDone = Math.min(doneCount, need);
         if (checkinBusy.contains(providerId)) {
-            TextView busy = ui.pill("签到中…", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
+            TextView busy = shrinkCheckinPill(ui.pill("签到中…",
+                    M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT));
             LinearLayout.LayoutParams blp = ui.wrap();
             blp.rightMargin = ui.dp(4);
             header.addView(busy, blp);
@@ -2246,8 +2267,9 @@ final class NativePageAccounts extends NativePage {
             // 已签到：灰胶囊
             String doneLabel = fTotal > 0
                     ? ("已签到" + fDone + "/" + fTotal) : "已签到";
-            TextView done = ui.pillColor(doneLabel,
-                    Pastel.fill(host, Pastel.MINT, 0x1E), Pastel.fg(host, Pastel.MINT));
+            TextView done = shrinkCheckinPill(ui.pillColor(doneLabel,
+                    Pastel.fill(host, Pastel.MINT, 0x1E),
+                    Pastel.fg(host, Pastel.MINT)));
             done.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams dlp = ui.wrap();
             dlp.rightMargin = ui.dp(4);
@@ -2258,8 +2280,9 @@ final class NativePageAccounts extends NativePage {
         // 不再用主色蓝——现在全站是粉彩体系，一块蓝色很突兀。
         String signLabel = (fTotal > 0 && fDone > 0)
                 ? ("已签到" + fDone + "/" + fTotal + " · 签到") : "签到";
-        TextView btn = ui.pillColor(signLabel,
-                Pastel.fill(host, Pastel.MINT, 0x4A), Pastel.fg(host, Pastel.MINT));
+        TextView btn = shrinkCheckinPill(ui.pillColor(signLabel,
+                Pastel.fill(host, Pastel.MINT, 0x4A),
+                Pastel.fg(host, Pastel.MINT)));
         LinearLayout.LayoutParams lp = ui.wrap();
         lp.rightMargin = ui.dp(4);
         btn.setOnClickListener(v -> {
@@ -2479,6 +2502,9 @@ final class NativePageAccounts extends NativePage {
                     : ui.pill(signNa ? naLabel(signOutcome) : "待签到",
                             M3.SURFACE_CONTAINER_HIGH,
                             M3.ON_SURFACE_VARIANT);
+            if (signNa && "inactive".equals(signOutcome)) {
+                tag.setTextColor(ui.col(M3.OUTLINE));
+            }
             tag.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                     ui.spPx(10.5f));
             tag.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));

@@ -118,6 +118,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     private long lastSeenHealAt;
     /** 已为「登录页」自动重载过几次；最多两次，避免死循环。 */
     private int signInRetries;
+    /** 手势返回正在问网页有没有弹窗：答复回来前挡住连划，别重复关层或误退。 */
+    private boolean backAsking;
+    /** 每次询问的序号：超时作废后，迟到的答复不再算数。 */
+    private int backAskSeq;
     /** Activity 不可见后，按设置延迟释放 WebView；不碰 GatewayService。 */
     private boolean appInBackground;
     private boolean webReleased;
@@ -747,11 +751,66 @@ public class MainActivity extends Activity implements MenuSheet.Host {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK && web != null && web.canGoBack()) {
-            web.goBack();
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            handleWebBack();
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 有些系统的手势返回不走 KEYCODE_BACK、直接到这里；两条路汇到同一处。
+        // onKeyDown 已消费按键时不会再进这里，不会一次返回处理两遍。
+        handleWebBack();
+    }
+
+    /**
+     * 网页容器里的手势返回：有弹窗/菜单/对话框开着就只关最上面那层，
+     * 不回壳子；没有才退出回原生页（页面级不逐层退，保持原样）。
+     * 问网页是异步的，先把这次返回吃掉，答复回来再决定退不退。
+     */
+    private void handleWebBack() {
+        if (web == null) {
+            finish();
+            return;
+        }
+        if (!lastInternal || !isInternal(web.getUrl())) {
+            if (web.canGoBack()) {
+                web.goBack();
+            } else {
+                finish();
+            }
+            return;
+        }
+        if (backAsking) {
+            return;
+        }
+        backAsking = true;
+        final int seq = ++backAskSeq;
+        try {
+            web.evaluateJavascript(WebLayout.backScript(), value -> {
+                if (seq != backAskSeq) {
+                    return;
+                }
+                backAsking = false;
+                if (!"true".equals(value)) {
+                    finish();
+                }
+            });
+        } catch (Exception e) {
+            backAsking = false;
+            finish();
+            return;
+        }
+        // 网页卡死不答复时别把人困在容器里：超时按没弹窗处理，迟到的答复作废
+        ui.postDelayed(() -> {
+            if (backAsking && seq == backAskSeq) {
+                backAskSeq++;
+                backAsking = false;
+                finish();
+            }
+        }, 1500);
     }
 
     @Override
