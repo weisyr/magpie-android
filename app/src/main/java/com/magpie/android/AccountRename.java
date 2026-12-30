@@ -14,7 +14,40 @@ final class AccountRename {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     static String localName(String providerId, String account) {
+        if (providerId == null || account == null) {
+            return null;
+        }
         return LOCAL.get(providerId + "|" + account);
+    }
+
+    /**
+     * 每次从核心 quotas 读到 alias 就回填本地缓存：壳重启后 LOCAL 是空的，
+     * 靠这一轮 quotas 把「人为重命名的账号名」重新对齐回来，签到日志、
+     * 账号卡都优先用这个名字，不用等用户再长按改一次。
+     */
+    static void remember(String providerId, String account, String alias) {
+        if (providerId == null || providerId.isEmpty()
+                || account == null || account.isEmpty()
+                || alias == null || alias.trim().isEmpty()) {
+            return;
+        }
+        LOCAL.put(providerId + "|" + account, alias.trim());
+    }
+
+    /** 按多个可能的 provider id / 账号标识查本地重命名，查到第一个算数。 */
+    static String localNameAny(String[] providerIds, String[] accounts) {
+        if (providerIds == null || accounts == null) {
+            return null;
+        }
+        for (String p : providerIds) {
+            for (String a : accounts) {
+                String n = localName(p, a);
+                if (n != null && !n.trim().isEmpty()) {
+                    return n;
+                }
+            }
+        }
+        return null;
     }
 
     private AccountRename() {

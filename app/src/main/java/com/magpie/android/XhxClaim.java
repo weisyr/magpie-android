@@ -522,41 +522,93 @@ final class XhxClaim {
         }
     }
 
-    /** 领取成功响应里的到账积分（granted_points / points），拿不到返回 0。 */
+    /** 领取成功响应里的到账积分，拿不到返回 0（不编数）。 */
     private static double claimedCredit(String body) {
         try {
             org.json.JSONObject j = new org.json.JSONObject(body);
+            double g = creditIn(j);
+            if (g > 0) {
+                return g;
+            }
             org.json.JSONObject d = j.optJSONObject("data");
             if (d != null) {
-                double g = d.optDouble("granted_points", Double.NaN);
-                if (!Double.isNaN(g)) {
+                g = creditIn(d);
+                if (g > 0) {
                     return g;
                 }
-                g = d.optDouble("points", Double.NaN);
-                if (!Double.isNaN(g)) {
-                    return g;
+                // 再往里一层（data.result / data.claim 之类）
+                java.util.Iterator<String> it = d.keys();
+                while (it.hasNext()) {
+                    org.json.JSONObject inner = d.optJSONObject(it.next());
+                    if (inner != null) {
+                        g = creditIn(inner);
+                        if (g > 0) {
+                            return g;
+                        }
+                    }
                 }
             }
+            return Checkins.creditOf(j);
         } catch (Exception ignored) {
         }
         return 0;
     }
 
-    /** 领完一个账号记一条账号级日志（账号名 + 状态）。 */
+    private static double creditIn(org.json.JSONObject o) {
+        for (String k : new String[]{"granted_points", "grantedPoints",
+                "points", "credit", "reward_points", "reward",
+                "amount", "daily_points", "claim_points"}) {
+            double g = o.optDouble(k, Double.NaN);
+            if (!Double.isNaN(g) && g > 0) {
+                return g;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 领完一个账号记一条账号级日志：
+     * 「商汤小浣熊 · 重命名账号名 · 签到成功，+N 积分」。
+     * 账号名先按 plugin-auth 键/手机号去缓存 quotas 对核心 alias，
+     * 对不上才退回手机号；去重按账号键，之后 quotas 同步不重复记。
+     */
     private static void logOutcome(Activity act, Acct acct, String stage,
                                    int bodyCode, boolean ok, String body) {
+        String identity = acct.key == null || acct.key.isEmpty()
+                ? acct.name : acct.key;
+        String provName = "商汤小浣熊";
+        String who = acct.name;
+        org.json.JSONObject row = Checkins.cachedQuotaRow(act, "raccoon",
+                identity, acct.name);
+        if (row != null) {
+            provName = Checkins.displayProvider(row);
+            who = Checkins.displayAccount(row);
+            // 身份键与 logQuotas 完全一致，同一成功不记两条
+            identity = Checkins.identityOf(
+                    NativeData.str(row, "checkinKey", ""),
+                    NativeData.str(row, "user", ""));
+        } else {
+            String local = AccountRename.localNameAny(
+                    new String[]{"raccoon", "xiaohuanxiong", "sensenova"},
+                    new String[]{acct.name, identity});
+            if (local != null) {
+                who = local;
+            }
+        }
         if ("already".equals(stage) || bodyCode == 1000204) {
-            SignCenter.account(act, "plugin:raccoon", acct.name, "done", 0, "");
+            SignCenter.account(act, "plugin:raccoon", provName, identity,
+                    who, "done", claimedCredit(body), "");
             return;
         }
         if (ok) {
-            SignCenter.account(act, "plugin:raccoon", acct.name, "claimed",
-                    claimedCredit(body), "");
+            SignCenter.account(act, "plugin:raccoon", provName, identity,
+                    who, "claimed", claimedCredit(body), "");
             return;
         }
         String why = (stage == null ? "" : stage)
                 + (body == null || body.isEmpty() ? "" : " " + brief(body));
-        SignCenter.account(act, "plugin:raccoon", acct.name, "failed", 0, why);
+        SignCenter.account(act, "plugin:raccoon", provName, identity,
+                who, "failed", 0, why);
     }
 
     /**

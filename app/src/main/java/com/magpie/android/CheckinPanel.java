@@ -166,7 +166,7 @@ final class CheckinPanel {
                 MagpieApi.Result pr = MagpieApi.providersLast(host);
                 final JSONObject state = st.json();
                 disk = Checkins.diskRecords(host);
-                Checkins.logState(host, st.json());
+                Checkins.syncCheckinLogs(host);
                 final JSONObject prov = pr.ok() ? pr.json() : null;
                 host.post(() -> {
                     stateRef[0] = state;

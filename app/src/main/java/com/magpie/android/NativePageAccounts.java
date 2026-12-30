@@ -70,6 +70,13 @@ final class NativePageAccounts extends NativePage {
     /** 最近一次渲染时的全部 provider key 和账号 key，用于「再点一次 tab 全部收起」。 */
     private final List<String> lastProviderKeys = new ArrayList<>();
     private final List<String> lastAccountKeys = new ArrayList<>();
+    /**
+     * 本次渲染的折叠单元登记表（key → Unit）。拖动排序收起/恢复展开
+     * 直接操作 Unit，不再按视图层级猜 body 在第几个子 view——供应商卡
+     * 结构改成 wrap>header>body 后旧猜法失效，拖动时根本没收起。
+     */
+    private final Map<String, Collapse.Unit> collapseUnits =
+            new LinkedHashMap<>();
 
     NativePageAccounts(NativeHome host) {
         super(host);
@@ -385,8 +392,12 @@ final class NativePageAccounts extends NativePage {
         if (cs.ok() && cs.json() != null) {
             checkinState = cs.json();
         }
-        // 把核心状态的今日签到结果补进签到日志（同结果一天只记一次）
+        // 把今日签到结果补进签到日志：quotas 每账号 checkin 是正主
+        // （state 的签到数组内核不下发，只扫 state 插件成功记录会漏），
+        // state + 落盘记录兜底；同账号同结果一天只记一次。
+        Checkins.logQuotas(host, q, checkinState);
         Checkins.logState(host, checkinState);
+        Checkins.logDisk(host, Checkins.diskRecords(host), q, checkinState);
 
         // 等并行 usage 命中率最多 3s（已和额度/供应商请求重叠，基本不额外拖慢）
         try {
@@ -473,6 +484,7 @@ final class NativePageAccounts extends NativePage {
             } catch (Throwable ignored) {
             }
             content.removeAllViews();
+            collapseUnits.clear();
 
             if (quotas == null || quotas.length() == 0) {
                 addSafe(content, "accounts-empty", () -> {
@@ -501,10 +513,10 @@ final class NativePageAccounts extends NativePage {
                                         + "|" + NativeData.str(q, "balance", "")
                                         + "|" + NativeData.arr(q, "windows")
                                                 .toString());
-                String sigKey = NativeData.str(q, "provider", "") + "|sig|"
-                        + NativeData.str(q, "balance", "") + "|"
-                        + NativeData.arr(q, "windows").toString();
-                if (!seenAcct.add(acctKey) || !seenAcct.add(sigKey)) {
+                // 只按账号身份去重。以前还按「余额+窗口签名」去重，
+                // 多账号同余额同窗口（小浣熊每号都是 300/天）时第二个
+                // 账号整行被丢，签到计数和状态跟着漏。
+                if (!seenAcct.add(acctKey)) {
                     continue;
                 }
                 String p = NativeData.str(q, "provider", "?");
@@ -533,7 +545,9 @@ final class NativePageAccounts extends NativePage {
             for (Map.Entry<String, List<JSONObject>> e : ordered.entrySet()) {
                 final String pid = e.getKey();
                 final List<JSONObject> list = e.getValue();
-                if (!hasUsageData(list)) {
+                if (!hasUsageData(list) && !hasCheckinSignal(list)
+                        && !checkinCapableFromState(pid)
+                        && Checkins.diskCounts(diskCheckinRecs, pid)[0] == 0) {
                     continue;
                 }
                 addSafe(content, "accounts-pg " + pid, () -> providerGroup(pid, list));
@@ -1477,6 +1491,18 @@ final class NativePageAccounts extends NativePage {
         draggingProvider = id;
         v.setPressed(false);
         saveAndCollapseAll();                 // 记住展开状态并就地全部收起
+        // 收起后立刻按新高度量一次，影子才是收起态的卡片（不是展开态大卡）
+        try {
+            int w = card.getWidth();
+            if (w > 0) {
+                card.measure(
+                        View.MeasureSpec.makeMeasureSpec(w,
+                                View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0,
+                                View.MeasureSpec.UNSPECIFIED));
+            }
+        } catch (Throwable ignored) {
+        }
         card.setAlpha(0.28f);                 // 原位留一个浅色占位，表示「这张被提起来了」
         card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         try {
@@ -1487,6 +1513,8 @@ final class NativePageAccounts extends NativePage {
             card.startDragAndDrop(data, shadow, null, 0);
         } catch (Throwable t) {
             draggingProvider = null;
+            card.setAlpha(1f);
+            card.setLayerType(View.LAYER_TYPE_NONE, null);
             restoreExpand();
         }
     }
@@ -1501,8 +1529,12 @@ final class NativePageAccounts extends NativePage {
         HalfCardShadow(View v) {
             super(v);
             src = v;
-            w = Math.max(1, Math.round(v.getWidth() * 0.5f));
-            h = Math.max(1, Math.round(v.getHeight() * 0.5f));
+            int vw = v.getMeasuredWidth() > 0
+                    ? v.getMeasuredWidth() : v.getWidth();
+            int vh = v.getMeasuredHeight() > 0
+                    ? v.getMeasuredHeight() : v.getHeight();
+            w = Math.max(1, Math.round(vw * 0.5f));
+            h = Math.max(1, Math.round(vh * 0.5f));
         }
         @Override
         public void onProvideShadowMetrics(Point shadowSize, Point shadowTouchPoint) {
@@ -1523,108 +1555,50 @@ final class NativePageAccounts extends NativePage {
         }
     }
 
-    /** 拖动前记住所有展开状态，然后就地收起所有 provider / 账号卡（不 rebuild，避免闪烁）。 */
+    /**
+     * 拖动前记住所有展开状态，然后就地收起所有 provider / 账号卡。
+     * 直接操作渲染时登记的 Collapse.Unit（箭头+body+teaser 一起切），
+     * 不按视图层级猜结构；Prefs 里的展开状态不动，松手恢复。
+     */
     private void saveAndCollapseAll() {
         dragSavedExpand.clear();
-        for (String k : lastProviderKeys) {
-            boolean on = Collapse.expanded(host, k, false);
-            dragSavedExpand.put(k, on);
+        for (java.util.Map.Entry<String, Collapse.Unit> e
+                : collapseUnits.entrySet()) {
+            boolean on = e.getValue().expanded;
+            dragSavedExpand.put(e.getKey(), on);
             if (on) {
-                setBodyCollapsed(findCardByKey(k), true, false);
+                e.getValue().set(false);
+            }
+        }
+        // 登记表之外的 key（理论上没有）也按 Prefs 记一份，恢复时写回
+        for (String k : lastProviderKeys) {
+            if (!dragSavedExpand.containsKey(k)) {
+                dragSavedExpand.put(k, Collapse.expanded(host, k, false));
             }
         }
         for (String k : lastAccountKeys) {
-            boolean on = Collapse.expanded(host, k, false);
-            dragSavedExpand.put(k, on);
-            if (on) {
-                setBodyCollapsed(findCardByKey(k), true, true);
+            if (!dragSavedExpand.containsKey(k)) {
+                dragSavedExpand.put(k, Collapse.expanded(host, k, false));
             }
         }
+        content.requestLayout();
     }
 
-    /** 松手后把展开状态恢复回去（就地展开 + 写回 Prefs）。 */
+    /** 松手后把拖动前展开的卡片全部恢复展开（就地展开 + 写回 Prefs）。 */
     private void restoreExpand() {
-        for (java.util.Map.Entry<String, Boolean> e : dragSavedExpand.entrySet()) {
+        for (java.util.Map.Entry<String, Boolean> e
+                : dragSavedExpand.entrySet()) {
             if (!e.getValue()) {
                 continue;
             }
-            View card = findCardByKey(e.getKey());
-            setBodyCollapsed(card, false, e.getKey().startsWith("acct:"));
+            Collapse.Unit unit = collapseUnits.get(e.getKey());
+            if (unit != null) {
+                unit.set(true);
+            }
             Collapse.setExpanded(host, e.getKey(), true);
         }
         dragSavedExpand.clear();
-    }
-
-    /** 就地展开/收起一张卡的 body，并同步箭头；account 卡还要同步 teaser。 */
-    private void setBodyCollapsed(View card, boolean collapse, boolean isAccount) {
-        if (!(card instanceof LinearLayout) || ((LinearLayout) card).getChildCount() < 2) {
-            return;
-        }
-        LinearLayout c = (LinearLayout) card;
-        View body = c.getChildAt(1);
-        body.setVisibility(collapse ? View.GONE : View.VISIBLE);
-        // provider 卡的 child0 是 header（column），header 里的 headerRow 第一个是 arrow；
-        // account 卡的 child0 是 head（row），第一个也是 arrow。
-        View head = c.getChildAt(0);
-        if (head instanceof LinearLayout) {
-            LinearLayout hh = (LinearLayout) head;
-            // provider 的 arrow 在 header 里的 headerRow 中，再往里一层
-            View arrowOwner = hh;
-            if (!isAccount && hh.getChildCount() > 0 && hh.getChildAt(0) instanceof LinearLayout) {
-                arrowOwner = hh.getChildAt(0);
-            }
-            for (int i = 0; i < ((LinearLayout) arrowOwner).getChildCount(); i++) {
-                View ch = ((LinearLayout) arrowOwner).getChildAt(i);
-                if (ch instanceof TextView) {
-                    String tx = ((TextView) ch).getText().toString();
-                    if (tx.equals("\u25BE") || tx.equals("\u25B8")) {
-                        ((TextView) ch).setText(collapse ? "\u25B8" : "\u25BE");
-                        break;
-                    }
-                }
-            }
-        }
-        // account 卡收起时显示 teaser（摘要行），展开时隐藏
-        if (isAccount) {
-            View headRow = c.getChildAt(0);
-            if (headRow instanceof LinearLayout) {
-                // teaser 在 titleBox 里，简单起见用整体 alpha 不变，交给下次重建统一修正
-            }
-        }
-    }
-
-    /** 按折叠 key 找卡片（prov:xxx 或 acct:xxx|yyy）。 */
-    private View findCardByKey(String key) {
-        if (key.startsWith("prov:")) {
-            return cardById(key.substring(5));
-        }
-        for (int i = 0; i < content.getChildCount(); i++) {
-            View c = content.getChildAt(i);
-            Object tag = c.getTag();
-            if (tag instanceof String && ((String) tag).startsWith("prov:")) {
-                View found = deepFind((ViewGroup) c, key);
-                if (found != null) {
-                    return found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private View deepFind(ViewGroup g, String tag) {
-        for (int i = 0; i < g.getChildCount(); i++) {
-            View c = g.getChildAt(i);
-            if (tag.equals(c.getTag())) {
-                return c;
-            }
-            if (c instanceof ViewGroup) {
-                View f = deepFind((ViewGroup) c, tag);
-                if (f != null) {
-                    return f;
-                }
-            }
-        }
-        return null;
+        content.requestLayout();
     }
 
     /** 拖动中被提起的那张卡片（provider id）。 */
@@ -1636,13 +1610,120 @@ final class NativePageAccounts extends NativePage {
     private boolean swapAnimating;
     private ValueAnimator swapAnim;
     private View swapA, swapB;
+    /** 手指在 content 坐标系里的 Y（DragEvent.getY），边缘滚动要用。 */
+    private float lastDragY;
+    private boolean dragEdgeRunning;
+    /**
+     * 边缘自动滚动：手指拖到屏幕上/下沿时列表自己滚，手指不动也
+     * 继续把上面的卡片逐个挤下来。以前没有这个，下面的卡最多只能
+     * 拖到当前屏幕最上面那张的位置，再往上就没卡可换了。
+     */
+    private final Runnable dragEdgeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (draggingProvider == null) {
+                dragEdgeRunning = false;
+                return;
+            }
+            int viewportH = scroll.getHeight();
+            if (viewportH > 0) {
+                float fingerViewport = lastDragY - scroll.getScrollY();
+                int edge = ui.dp(84);
+                // 底栏是悬浮胶囊盖在内容上，scroll 视口铺到屏幕底边：
+                // 手指能到的可见下沿在底栏上方约 bottomInset 处，
+                // 下边缘区必须把这段算进去，否则往下拖永远触发不了
+                // 自动滚动（往上拖没这个问题）。真机反馈：下拖遗漏。
+                int edgeBottom = edge + NativeHome.bottomInset(ui);
+                int dy = 0;
+                if (fingerViewport < edge && scroll.getScrollY() > 0) {
+                    float f = Math.max(0f,
+                            Math.min(1f, (edge - fingerViewport) / edge));
+                    dy = -Math.max(ui.dp(4), Math.round(ui.dp(16) * f));
+                } else if (fingerViewport > viewportH - edgeBottom) {
+                    float f = Math.max(0f, Math.min(1f,
+                            (fingerViewport - (viewportH - edgeBottom))
+                                    / edgeBottom));
+                    dy = Math.max(ui.dp(4), Math.round(ui.dp(16) * f));
+                }
+                if (dy != 0) {
+                    int before = scroll.getScrollY();
+                    scroll.scrollBy(0, dy);
+                    // 手指屏幕位置没变，content 坐标随滚动量平移
+                    lastDragY += scroll.getScrollY() - before;
+                }
+            }
+            trySwapAt(lastDragY);
+            scroll.postDelayed(this, 16);
+        }
+    };
+
+    private void startDragEdge() {
+        if (!dragEdgeRunning) {
+            dragEdgeRunning = true;
+            scroll.postDelayed(dragEdgeTick, 16);
+        }
+    }
+
+    private void stopDragEdge() {
+        dragEdgeRunning = false;
+        scroll.removeCallbacks(dragEdgeTick);
+    }
 
     /**
-     * 长按供应商卡片 → 拖着换位置。
+     * 手指在 y 处时该不该换位：只和相邻那张卡换（逐个挤），
+     * 且手指要越过相邻卡的中线才换，避免来回抖。换完动画结束
+     * 会再拿 lastDragY 评估一次，手指停在上沿也能一张张往上走。
+     */
+    private void trySwapAt(float y) {
+        if (draggingProvider == null || swapAnimating) {
+            return;
+        }
+        View mine = cardById(draggingProvider);
+        if (mine == null) {
+            return;
+        }
+        int mineIdx = content.indexOfChild(mine);
+        View hit = cardAt(y);
+        int dir;
+        if (hit != null && hit != mine) {
+            dir = content.indexOfChild(hit) > mineIdx ? 1 : -1;
+        } else if (hit == mine) {
+            return;
+        } else {
+            float center = (mine.getTop() + mine.getBottom()) / 2f;
+            if (y == center) {
+                return;
+            }
+            dir = y > center ? 1 : -1;
+        }
+        View target = null;
+        for (int i = mineIdx + dir; i >= 0
+                && i < content.getChildCount(); i += dir) {
+            Object tag = content.getChildAt(i).getTag();
+            if (tag instanceof String
+                    && ((String) tag).startsWith("prov:")) {
+                target = content.getChildAt(i);
+                break;
+            }
+        }
+        if (target == null) {
+            return;
+        }
+        float targetCenter = (target.getTop() + target.getBottom()) / 2f;
+        if (dir < 0 && y > targetCenter) {
+            return;
+        }
+        if (dir > 0 && y < targetCenter) {
+            return;
+        }
+        swapViewsAnimated(mine, target);
+    }
+
+    /**
+     * 按住拖动手柄 → 拖着换位置。
      *
-     * <p>只交换「供应商卡片」彼此的位置，summary / 工具条 / 页脚不动：
-     * 判断 child 的 tag 是不是 "prov:" 开头。松手后把当前顺序存进 Prefs，
-     * 下次进页面（以及刷新）都按这个顺序画。
+     * <p>只交换「供应商卡片」彼此的位置，summary / 工具条 / 页脚不动。
+     * 松手后把当前顺序存进 Prefs，并恢复拖动前的展开状态。
      */
     private final class CardDragListener implements View.OnDragListener {
         @Override
@@ -1654,31 +1735,21 @@ final class NativePageAccounts extends NativePage {
                     if (draggingProvider == null) {
                         return true;
                     }
-                    View hit = cardAt(e.getY());
-                    if (hit == null) {
-                        return true;
-                    }
-                    Object tag = hit.getTag();
-                    String hitId = (tag instanceof String && ((String) tag).startsWith("prov:"))
-                            ? ((String) tag).substring(5) : null;
-                    if (hitId == null || hitId.equals(draggingProvider)) {
-                        return true;
-                    }
-                    View mine = cardById(draggingProvider);
-                    if (mine == null) {
-                        return true;
-                    }
-                    swapViewsAnimated(mine, hit);
+                    lastDragY = e.getY();
+                    startDragEdge();
+                    trySwapAt(lastDragY);
                     return true;
                 }
                 case android.view.DragEvent.ACTION_DRAG_ENDED: {
-                    View mine = draggingProvider == null ? null : cardById(draggingProvider);
+                    stopDragEdge();
+                    View mine = draggingProvider == null
+                            ? null : cardById(draggingProvider);
                     if (mine != null) {
                         mine.setAlpha(1f);
                         mine.setLayerType(View.LAYER_TYPE_NONE, null);
                     }
                     draggingProvider = null;
-                    // 收尾正在进行的换位动画：若还没提交，立刻落定，保证顺序与视觉一致
+                    // 收尾正在进行的换位动画：立刻落定，顺序与视觉一致
                     commitSwap();
                     restoreExpand();
                     saveCurrentOrder();
@@ -1736,7 +1807,7 @@ final class NativePageAccounts extends NativePage {
         swapB = b;
         swapAnimating = true;
         // 被提起的卡片保持半透明浮动，让位动画由下方这两张真实 view 完成
-        swapAnim = ValueAnimator.ofFloat(0f, 1f).setDuration(180);
+        swapAnim = ValueAnimator.ofFloat(0f, 1f).setDuration(150);
         swapAnim.addUpdateListener(an -> {
             float f = (float) an.getAnimatedValue();
             a.setTranslationY(da * f);
@@ -1772,6 +1843,10 @@ final class NativePageAccounts extends NativePage {
             swapB = null;
         }
         swapAnimating = false;
+        // 还在拖：拿手指当前位置再评估一次，逐个把卡片挤下去/顶上来
+        if (draggingProvider != null) {
+            content.post(() -> trySwapAt(lastDragY));
+        }
     }
 
     /** 交换两个 view 在父容器里的位置（ViewGroup 没有现成的 swap）。 */
@@ -1803,6 +1878,21 @@ final class NativePageAccounts extends NativePage {
         if (sb.length() > 0) {
             Prefs.setProviderOrder(host, sb.toString());
         }
+    }
+
+    /** 这家有没有签到信号（checkin 记录 / checkinBy / checkinKey）。 */
+    private static boolean hasCheckinSignal(List<JSONObject> list) {
+        if (list == null) {
+            return false;
+        }
+        for (JSONObject q : list) {
+            if (q != null && (q.optJSONObject("checkin") != null
+                    || !NativeData.str(q, "checkinBy", "").isEmpty()
+                    || !NativeData.str(q, "checkinKey", "").isEmpty())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 插件提供用量接口（有 balance 或 windows）才在壳子上显示。 */
@@ -1897,7 +1987,10 @@ final class NativePageAccounts extends NativePage {
             addSafe(body, "accounts-row " + accountKey(q), () -> accountRow(q, onlyOne));
         }
 
-        Collapse.wire(host, headerRow, new Collapse.Unit(arrow, body, null, expanded), key);
+        Collapse.Unit provUnit = new Collapse.Unit(arrow, body, null,
+                draggingProvider != null ? false : expanded);
+        collapseUnits.put(key, provUnit);
+        Collapse.wire(host, headerRow, provUnit, key);
 
         // 拖动手柄（右侧 ≡）：只有按住它才能拖动卡片排序。
         //
@@ -1968,92 +2061,180 @@ final class NativePageAccounts extends NativePage {
      * （插件型 /api/usage/plugin-checkin）。结果 toast：成功带签到结果条数，
      * 失败带原因（captcha/own-app 这些特殊情况上游在 msg 里说）。
      */
+    /** JSONObject 里有没有这个键（大小写不敏感：ZCode/zcode 是同一家）。 */
+    private static boolean hasKeyIgnoreCase(JSONObject o, String key) {
+        if (o == null || key == null) {
+            return false;
+        }
+        if (o.has(key)) {
+            return true;
+        }
+        java.util.Iterator<String> it = o.keys();
+        while (it.hasNext()) {
+            if (key.equalsIgnoreCase(it.next())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** state 里有没有这家签到能力的证据（插件声明/账号清单/内置数组）。 */
+    private boolean checkinCapableFromState(String providerId) {
+        if (checkinState == null) {
+            return false;
+        }
+        String vendor = Checkins.vendorOf(providerId);
+        if (vendor.startsWith("plugin:")) {
+            return Checkins.isCheckinVendor(checkinState, providerId);
+        }
+        // 内置四家：不能见 vendor 就算有（WorkBuddy AI 这类变体没有
+        // 自己的签到插件时会继承误报），要 state 里真有它的账号/记录，
+        // 或插件层开关里有这个确切 provider id。
+        JSONObject st = checkinState.optJSONObject("settings");
+        JSONObject pc = st == null ? null
+                : st.optJSONObject("pluginCheckins");
+        if (pc != null && hasKeyIgnoreCase(pc, providerId)) {
+            return true;
+        }
+        JSONArray arr = checkinState.optJSONArray("checkinAccounts");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject a = NativeData.at(arr, i);
+                if (a == null) {
+                    continue;
+                }
+                String by = NativeData.str(a, "by", "");
+                if (providerId.equalsIgnoreCase(by)
+                        || vendor.equalsIgnoreCase(by)
+                        || ("workbuddy".equals(vendor) && by.isEmpty()
+                        && "workbuddy".equals(providerId))) {
+                    return true;
+                }
+            }
+        }
+        for (String[] b : Checkins.BUILTIN) {
+            if (b[0].equals(vendor)) {
+                JSONArray recs = checkinState.optJSONArray(b[1]);
+                return recs != null && recs.length() > 0
+                        && providerId.equals(vendor);
+            }
+        }
+        return false;
+    }
+
+    /** 不可签状态的人话标签（供应商卡胶囊与账号卡标签共用）。 */
+    private static String naLabel(String outcome) {
+        if ("inactive".equals(outcome)) {
+            return "今日无活动";
+        }
+        if ("ineligible".equals(outcome)) {
+            return "不满足条件";
+        }
+        if ("own-app".equals(outcome)) {
+            return "需官方App签到";
+        }
+        return "今日无签到";
+    }
+
     private void addCheckinButton(LinearLayout header, String providerId,
                                   List<JSONObject> list) {
-        if (checkinState == null) {
-            return;
-        }
-        // 签到状态的正主：/api/usage/quotas 每个账号的 checkin 字段
-        // （网页供应商详情里那句「今日已签到 +100，连续 28 天」就是它）。
-        // /api/state 的 workbuddyCheckins 之类的数组内核根本不下发，
-        // 落盘 plugin-checkin.json 只作兜底。
+        // 签到状态的正主：/api/usage/quotas 每个账号的 checkin 字段。
+        // checkinState 没读到（慢/失败）时也不能整排胶囊消失——以前
+        // 这里直接 return，state 一慢所有供应商的签到状态全漏。
+        // 能力判定四路任一命中就算能签：quotas 行信号、state 插件
+        // 声明/账号清单、落盘 plugin-checkin.json 记录。
         String today = Checkins.todayBeijing();
         int total = 0;
         int doneCount = 0;
         int notApplicable = 0;
-        boolean anyRecord = false;
+        String naOutcome = "";
+        boolean capable = checkinCapableFromState(providerId);
         if (list != null) {
             for (JSONObject q : list) {
                 if (q == null) {
                     continue;
                 }
                 JSONObject c = q.optJSONObject("checkin");
-                if (c == null) {
+                boolean signal = c != null
+                        || !NativeData.str(q, "checkinBy", "").isEmpty()
+                        || !NativeData.str(q, "checkinKey", "").isEmpty();
+                if (!signal) {
                     continue;
                 }
-                anyRecord = true;
+                capable = true;
                 total++;
-                String day = NativeData.str(c, "day", "");
-                String outcome = NativeData.str(c, "outcome", "");
-                // 不可签的状态：这些不是「今天还没签」，而是这家根本没有可签的活动。
-                // 例：ZCode 的 outcome=inactive + msg「no ZCode gift plan to claim」。
-                if (isNotCheckinable(outcome)
+                String outcome = c == null ? ""
+                        : NativeData.str(c, "outcome", "");
+                String day = c == null ? ""
+                        : NativeData.str(c, "day", "");
+                if (!today.equals(day)) {
+                    // quotas 行是昨天的记录/还没记录：落盘里今天的结果补上
+                    String diskOutcome = Checkins.diskOutcomeFor(
+                            diskCheckinRecs, providerId,
+                            NativeData.str(q, "checkinKey", ""),
+                            NativeData.str(q, "user", ""));
+                    if (diskOutcome != null) {
+                        outcome = diskOutcome;
+                        day = today;
+                    }
+                }
+                if (today.equals(day) && isNotCheckinable(outcome)
                         && !"captcha".equals(outcome)) {
                     notApplicable++;
+                    if (naOutcome.isEmpty()) {
+                        naOutcome = outcome;
+                    }
                     continue;
                 }
-                // 已签判定：day 是今天 且 outcome 是 claimed/done。
-                // **不看 again** —— again 只说「上游口径不确定、稍后再问」，
-                // 不代表没签。Loomy 就是 outcome=done + again=true + msg
-                //「每日赠送积分已刷新」，按旧逻辑会被判成未签。
-                // captcha（小浣熊每日积分待领取）不是已签——要显示「签到」按钮
-                // 让用户点，不能谎报「已签到」。
+                // 已签判定：day 是今天 且 outcome claimed/done，不看 again。
+                // captcha 不是已签，要显示「签到」让用户点。
                 if (today.equals(day) && Checkins.isDoneOutcome(outcome)) {
                     doneCount++;
                 }
             }
         }
-        // 这家到底有没有签到能力：以 quotas 里的 checkinBy / checkinKey 为准。
-        // WorkBuddy AI 这类供应商虽然 vendorOf 归到 workbuddy，但它自己没有
-        // 签到插件，不该显示签到按钮（否则会继承 workbuddy 的记录误报已签）。
-        boolean capable = false;
-        if (list != null) {
-            for (JSONObject q : list) {
-                if (q == null) {
-                    continue;
-                }
-                if (!NativeData.str(q, "checkinBy", "").isEmpty()
-                        || !NativeData.str(q, "checkinKey", "").isEmpty()) {
-                    capable = true;
-                    break;
-                }
+        int[] disk = Checkins.diskCounts(diskCheckinRecs, providerId);
+        if (disk[0] > 0) {
+            capable = true;
+        }
+        // state 已读到且这家没声明签到能力（CloudBase/Muse 这类）：
+        // quotas 行带 checkin 字段也不显示签到状态。
+        if (checkinState != null
+                && !Checkins.isCapable(checkinState, providerId, null)) {
+            return;
+        }
+        if (!capable) {
+            return;
+        }
+        if (total == 0) {
+            // 能签但 quotas 行还没带 checkin 字段（插件今天还没跑过）：
+            // 以落盘计数为准，没有落盘就按账号数显示「签到」待办，
+            // 不能因为没记录就把状态藏起来。
+            if (disk[0] > 0) {
+                total = disk[0];
+                doneCount = disk[1];
+                notApplicable = disk[2];
+            } else {
+                total = list == null ? 0 : list.size();
             }
         }
-        // 小浣熊这类插件账号没有 checkinBy/checkinKey，但 quotas 里有
-        // checkin 记录且账号已签到，同样算能签到，卡头要显示进度。
-        if (!capable && !anyRecord) {
-            return;
-        }
-        // 有记录但全部是「不可签」（inactive/ineligible/captcha/own-app）→ 不显示按钮，
-        // 点了也不会成功，显示个可点的「签到」只会误导。
-        if (anyRecord && notApplicable >= total) {
-            return;
-        }
-        String status;
-        if (anyRecord) {
-            int need = total - notApplicable;
-            status = (need > 0 && doneCount >= need) ? "done" : "due";
-        } else {
-            status = Checkins.diskStatus(diskCheckinRecs, providerId);
-            if (status == null) {
-                status = Checkins.statusOf(checkinState, providerId);
+        int need = total - notApplicable;
+        if (need <= 0) {
+            // 全部账号今日无签到活动/不满足条件：不给可点按钮，
+            // 但状态胶囊要显示——藏起来就是「签到状态遗漏」。
+            if (total <= 0) {
+                return;
             }
-        }
-        if ("none".equals(status)) {
+            TextView na = ui.pill(naLabel(naOutcome),
+                    M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
+            LinearLayout.LayoutParams nlp = ui.wrap();
+            nlp.rightMargin = ui.dp(4);
+            header.addView(na, nlp);
             return;
         }
-        final int fTotal = total;
-        final int fDone = doneCount;
+        String status = doneCount >= need ? "done" : "due";
+        final int fTotal = need;
+        final int fDone = Math.min(doneCount, need);
         if (checkinBusy.contains(providerId)) {
             TextView busy = ui.pill("签到中…", M3.SURFACE_CONTAINER_HIGH, M3.ON_SURFACE_VARIANT);
             LinearLayout.LayoutParams blp = ui.wrap();
@@ -2256,15 +2437,48 @@ final class NativePageAccounts extends NativePage {
 
         titleBox.addView(nameRow);
 
-        // 真实成功签到的账号：名字下面打「已签到」标签
+        // 签到状态标签：已签到 / 待签到。quotas 行缺 checkin 字段时
+        // 查落盘记录补，不让带签到的插件账号在卡上没状态。
         JSONObject ck = q.optJSONObject("checkin");
-        if (ck != null && Checkins.todayBeijing()
-                .equals(NativeData.str(ck, "day", ""))
-                && Checkins.isDoneOutcome(NativeData.str(ck, "outcome", ""))) {
+        boolean signSignal = ck != null
+                || !NativeData.str(q, "checkinBy", "").isEmpty()
+                || !NativeData.str(q, "checkinKey", "").isEmpty();
+        String signOutcome = ck == null ? ""
+                : NativeData.str(ck, "outcome", "");
+        boolean signToday = ck != null && Checkins.todayBeijing()
+                .equals(NativeData.str(ck, "day", ""));
+        if (!signToday) {
+            String diskOutcome = Checkins.diskOutcomeFor(diskCheckinRecs,
+                    providerId, NativeData.str(q, "checkinKey", ""), user);
+            if (diskOutcome != null) {
+                signSignal = true;
+                signOutcome = diskOutcome;
+                signToday = true;
+            }
+        }
+        boolean signDone = signToday
+                && Checkins.isDoneOutcome(signOutcome);
+        boolean signNa = signToday && isNotCheckinable(signOutcome)
+                && !"captcha".equals(signOutcome);
+        // 这家能签（state/落盘有证据）但这行 quotas 没带 checkin 字段的
+        // 账号也要有标签，不能只标带信号的那几行。
+        if (!signSignal && (checkinCapableFromState(providerId)
+                || Checkins.diskCounts(diskCheckinRecs, providerId)[0] > 0)) {
+            signSignal = true;
+        }
+        if (checkinState != null
+                && !Checkins.isCapable(checkinState, providerId, null)) {
+            signSignal = false;
+        }
+        if (signSignal) {
             LinearLayout tagRow = ui.row();
-            TextView tag = ui.pillColor("已签到",
-                    Pastel.fill(host, Pastel.MINT, 0x1E),
-                    Pastel.fg(host, Pastel.MINT));
+            TextView tag = signDone
+                    ? ui.pillColor("已签到",
+                            Pastel.fill(host, Pastel.MINT, 0x1E),
+                            Pastel.fg(host, Pastel.MINT))
+                    : ui.pill(signNa ? naLabel(signOutcome) : "待签到",
+                            M3.SURFACE_CONTAINER_HIGH,
+                            M3.ON_SURFACE_VARIANT);
             tag.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                     ui.spPx(10.5f));
             tag.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
@@ -2325,7 +2539,10 @@ final class NativePageAccounts extends NativePage {
         detail.addView(detailActionBar(providerId, user, q, kind, !hideToggle, firstBtn));
         buildDetail(q, detail);
 
-        Collapse.wire(host, head, new Collapse.Unit(arrow, detail, teaser, expanded), key);
+        Collapse.Unit acctUnit = new Collapse.Unit(arrow, detail, teaser,
+                draggingProvider != null ? false : expanded);
+        collapseUnits.put(key, acctUnit);
+        Collapse.wire(host, head, acctUnit, key);
         card.addView(detail);
         return AccountUi.wrapPreferred(host, ui, card, preferred);
     }

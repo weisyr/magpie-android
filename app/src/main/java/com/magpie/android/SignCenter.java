@@ -472,9 +472,14 @@ final class SignCenter {
             row.addView(ui.text(fmtTime(e.optLong("ts")), 12,
                     M3.ON_SURFACE_VARIANT, false));
             String kind = e.optString("kind", "");
-            int color = "ok".equals(kind) ? M3.ON_SURFACE
+            String entryText = e.optString("text", "");
+            // 有 +积分 的记录整行淡绿色（旧条目按文本识别，同样上色）
+            boolean creditEntry = "credit".equals(kind)
+                    || entryText.matches("(?s).*\\+\\s*\\d.*积分.*");
+            int color = creditEntry ? M3.TERTIARY
+                    : "ok".equals(kind) ? M3.ON_SURFACE
                     : "fail".equals(kind) ? M3.ERROR : M3.PRIMARY;
-            TextView text = ui.text(e.optString("text", ""), 13, color, false);
+            TextView text = ui.text(entryText, 13, color, false);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.leftMargin = ui.dp(10);
@@ -560,18 +565,61 @@ final class SignCenter {
         }
     }
 
-    /**
-     * 账号级签到记录：一条一行，带账号名和结果。
-     * 例：「蚊子 签到成功，+300 积分」「徐姐 已签过，无需重试」。
-     *
-     * <p>同一天、同一供应商、同一账号、同一结果只记一次（反复点签到、
-     * 反复刷新状态不刷屏）。所有供应商的内置/插件账号都走这里。
-     *
-     * @param outcome core 的 WorkBuddyCheckin.outcome 或壳自己的 claimed/done/failed
-     * @param credit  领取到的积分（不知道传 0）
-     * @param msg     失败/备注文案（可空）
-     */
+    /** vendorKey → 日志里显示的供应商名。 */
+    static String providerTitle(String vendorKey) {
+        String v = vendorKey == null ? "" : vendorKey;
+        if (v.startsWith("plugin:")) {
+            v = v.substring("plugin:".length());
+        }
+        // 一个插件承载多个供应商时显示具体供应商，不显示插件名：
+        // workbuddy-ai 是 WorkBuddy AI，不是 WorkBuddy。
+        switch (v.toLowerCase(Locale.US)) {
+            case "workbuddy":
+                return "WorkBuddy";
+            case "workbuddy-ai":
+                return "WorkBuddy AI";
+            case "trae":
+                return "Trae";
+            case "trae-cn":
+                return "Trae CN";
+            case "minimax":
+            case "minimax-code":
+                return "MiniMax Code";
+            case "minimax-code-global":
+                return "MiniMax Code Global";
+            case "qoder":
+                return "Qoder";
+            case "qoder-cn":
+                return "Qoder CN";
+            case "raccoon":
+            case "xiaohuanxiong":
+            case "sensenova":
+                return "商汤小浣熊";
+            default:
+                return NativeData.pretty(v);
+        }
+    }
+
     static void account(Context ctx, String vendorKey, String user,
+                        String outcome, double credit, String msg) {
+        account(ctx, vendorKey, providerTitle(vendorKey), user, user,
+                outcome, credit, msg);
+    }
+
+    /**
+     * 账号级签到记录：一条一行，「供应商名 · 账号名 · 动作/状态」。
+     * 例：「商汤小浣熊 · 蚊子 · 签到成功，+300 积分」。
+     *
+     * <p>账号名由调用方按「人为重命名（alias）优先」解析好再传进来；
+     * 去重按账号身份键（accountKey，如 checkinKey 后半段）而不是显示名，
+     * 改名或重启后重新对名都不会把同一条成功记录记第二遍。
+     * claimed 与 done 是同一件事（今天签到了），合并去重：先记到的
+     * 那条（通常带 +积分）留下，后来的「已签过」不再刷一条。
+     *
+     * @param credit 领取到的积分（不知道传 0，绝不编数）
+     */
+    static void account(Context ctx, String vendorKey, String providerName,
+                        String accountKey, String user,
                         String outcome, double credit, String msg) {
         if (ctx == null || outcome == null || outcome.isEmpty()) {
             return;
@@ -580,52 +628,175 @@ final class SignCenter {
         if (who.isEmpty()) {
             who = "账号";
         }
+        String prov = providerName == null || providerName.trim().isEmpty()
+                ? providerTitle(vendorKey) : providerName.trim();
+        String identity = accountKey == null || accountKey.trim().isEmpty()
+                ? who : accountKey.trim();
+        String bucket = ("claimed".equals(outcome) || "done".equals(outcome))
+                ? "done" : outcome;
+        // 去重键大小写不敏感：ZCode/zcode 两种写法同一账号只记一条
         String key = Checkins.todayBeijing() + "|"
-                + (vendorKey == null ? "" : vendorKey) + "|" + who + "|" + outcome;
-        if (seenToday(ctx, key)) {
-            return;
-        }
+                + Checkins.vendorOf(vendorKey == null ? ""
+                        : vendorKey.startsWith("plugin:")
+                                ? vendorKey.substring("plugin:".length())
+                                : vendorKey).toLowerCase(Locale.US)
+                + "|" + identity.toLowerCase(Locale.US) + "|" + bucket;
+        boolean seen = seenToday(ctx, key);
+        // 账号名与供应商名/供应商 id 重复时不写两遍（omniai · omniai）
+        String vendorId = vendorKey == null ? ""
+                : vendorKey.startsWith("plugin:")
+                        ? vendorKey.substring("plugin:".length())
+                        : vendorKey;
+        boolean dupWho = who.equalsIgnoreCase(prov)
+                || who.equalsIgnoreCase(vendorId)
+                || who.equalsIgnoreCase(
+                        Checkins.vendorOf(vendorId));
+        String prefix = dupWho ? prov + " · " : prov + " · " + who + " · ";
         String kind = "info";
         String text;
         switch (outcome) {
             case "claimed":
-                kind = "ok";
-                text = who + " 签到成功"
+                kind = credit > 0 ? "credit" : "ok";
+                text = prefix + "签到成功"
                         + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
             case "done":
-                kind = "ok";
-                text = who + " 已签过，无需重试";
+                kind = credit > 0 ? "credit" : "ok";
+                text = prefix + "已签到"
+                        + (credit > 0 ? "，+" + numPoints(credit) + " 积分" : "");
                 break;
             case "captcha":
                 kind = "fail";
-                text = who + " 需要验证码，未领取";
+                text = prefix + "需要验证码，未领取";
                 break;
             case "action_required":
                 kind = "fail";
-                text = who + " 需要手动处理"
+                text = prefix + "需要手动处理"
                         + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
                 break;
             case "own-app":
                 kind = "fail";
-                text = who + " 需在官方 App 签到";
+                text = prefix + "需在官方 App 签到";
                 break;
             case "failed":
                 kind = "fail";
-                text = who + " 签到失败"
+                text = prefix + "签到失败"
                         + (msg == null || msg.isEmpty() ? "" : "：" + brief(msg));
                 break;
             case "inactive":
-                text = who + " 今日无签到活动";
+                text = prefix + "今日无签到活动";
                 break;
             case "ineligible":
-                text = who + " 不满足签到条件";
+                text = prefix + "不满足签到条件";
                 break;
             default:
-                text = who + " 签到状态：" + outcome;
+                text = prefix + "签到状态：" + outcome;
                 break;
         }
-        log(ctx, kind, text, -1);
+        if (seen) {
+            // 今天已记过：不重复记，但把旧条目的名字原地修正
+            // （内部键 → 重命名账号名、插件名 → 具体供应商名）。
+            upgradeEntry(ctx, key, identity, who, kind, text);
+            return;
+        }
+        log(ctx, kind, text, -1, key);
+    }
+
+    /**
+     * 原地修正今天已有的同一条记录：按去重键找，旧条目没存键的
+     * 按身份键/账号名出现在文本里找。只改文本和颜色，时间不动。
+     */
+    private static void upgradeEntry(Context ctx, String key,
+                                     String identity, String who,
+                                     String kind, String text) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREF,
+                    Context.MODE_PRIVATE);
+            JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+            String today = Checkins.todayBeijing();
+            for (int i = 0; i < log.length(); i++) {
+                JSONObject e = log.optJSONObject(i);
+                if (e == null) {
+                    continue;
+                }
+                String ek = e.optString("key", "");
+                boolean match = key.equals(ek);
+                if (!match && ek.isEmpty()) {
+                    // 旧条目：今天的、文本里带身份键或账号名
+                    String et = e.optString("text", "");
+                    java.text.SimpleDateFormat f =
+                            new java.text.SimpleDateFormat(
+                                    "yyyy-MM-dd", Locale.US);
+                    f.setTimeZone(java.util.TimeZone
+                            .getTimeZone("Asia/Shanghai"));
+                    boolean isToday = today.equals(
+                            f.format(new java.util.Date(e.optLong("ts"))));
+                    match = isToday && ((identity.length() >= 3
+                            && et.contains(identity))
+                            || et.contains(" · " + who + " · "));
+                }
+                if (match) {
+                    if (!text.equals(e.optString("text", ""))) {
+                        e.put("text", text);
+                        e.put("kind", kind);
+                    }
+                    e.put("key", key);
+                    p.edit().putString(KEY_LOG, log.toString()).apply();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 删掉今天误记的条目（插件根本没提供签到能力却被记了成功/无活动）。
+     * 按供应商显示名前缀匹配，只删今天的。
+     */
+    static void purgeTodayByProvider(Context ctx,
+                                     java.util.Set<String> provNames) {
+        if (ctx == null || provNames == null || provNames.isEmpty()) {
+            return;
+        }
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREF,
+                    Context.MODE_PRIVATE);
+            JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+            JSONArray out = new JSONArray();
+            String today = Checkins.todayBeijing();
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
+            boolean changed = false;
+            for (int i = 0; i < log.length(); i++) {
+                JSONObject e = log.optJSONObject(i);
+                if (e == null) {
+                    continue;
+                }
+                boolean isToday = today.equals(
+                        f.format(new java.util.Date(e.optLong("ts"))));
+                String et = e.optString("text", "");
+                boolean drop = false;
+                if (isToday) {
+                    for (String name : provNames) {
+                        if (!name.isEmpty()
+                                && et.startsWith(name + " · ")) {
+                            drop = true;
+                            break;
+                        }
+                    }
+                }
+                if (drop) {
+                    changed = true;
+                } else {
+                    out.put(e);
+                }
+            }
+            if (changed) {
+                p.edit().putString(KEY_LOG, out.toString()).apply();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private static String brief(String s) {
@@ -634,8 +805,13 @@ final class SignCenter {
         return m.length() > 80 ? m.substring(0, 80) + "…" : m;
     }
 
-    /** 记一条日志。kind: ok/fail/info，ms 耗时（-1 不显示）。 */
     static void log(Context ctx, String kind, String text, long ms) {
+        log(ctx, kind, text, ms, null);
+    }
+
+    /** 记一条日志。kind: ok/fail/info/credit，key 为签到去重键（可空）。 */
+    static void log(Context ctx, String kind, String text, long ms,
+                    String key) {
         try {
             SharedPreferences p = ctx.getSharedPreferences(PREF,
                     Context.MODE_PRIVATE);
@@ -646,6 +822,9 @@ final class SignCenter {
             e.put("kind", kind);
             e.put("text", text);
             e.put("ms", ms);
+            if (key != null) {
+                e.put("key", key);
+            }
             out.put(e);
             long cutoff = System.currentTimeMillis()
                     - p.getInt(KEY_KEEP_DAYS, 7) * 24L * 3600 * 1000;

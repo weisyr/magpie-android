@@ -33,6 +33,8 @@ final class SignAuto {
 
     private static boolean running;
     private static long lastTry;
+    /** 本进程有没有同步过签到日志（重启壳子后重新对账号名+补成功记录）。 */
+    private static boolean logSynced;
     /** 上次在 quotas 里匹配到的小浣熊 provider id（成功后让核心重读签到记录用）。 */
     private static String xhxProvider;
 
@@ -70,11 +72,15 @@ final class SignAuto {
             ed.apply();
             lastTry = 0;
         } else if (today.equals(p.getString("auto_done_day", ""))) {
+            // 今天不用再领，但重启壳子后仍要同步一次：把核心 alias
+            // 重新对回账号名，并把各插件今天的成功记录补进日志。
+            syncLogsOnce(act);
             return;
         }
         long now = System.currentTimeMillis();
         long last = Math.max(lastTry, p.getLong("auto_last_try", 0));
         if (now - last < RETRY_MS) {
+            syncLogsOnce(act);
             return;
         }
         lastTry = now;
@@ -85,6 +91,7 @@ final class SignAuto {
             if (xhxDoneToday(act)) {
                 running = false;
                 p.edit().putString("auto_done_day", today).apply();
+                syncLogsOnce(act);
                 return;
             }
             act.runOnUiThread(() -> XhxClaim.claimSilent(act, (ok, msg) -> {
@@ -92,13 +99,23 @@ final class SignAuto {
                 if (ok) {
                     p.edit().putString("auto_done_day", today).apply();
                 }
-                // 每个账号的结果 XhxClaim 已经逐条写进签到日志；这里补个收尾，
-                // 再把核心自己按点签的其它供应商结果也扫一遍补进日志。
-                SignCenter.log(act, "info", "本次签到完成", -1);
+                // 每个账号的结果 XhxClaim 已经逐条写进签到日志；再把核心
+                // 自己按点签的其它供应商结果扫一遍补进日志。不再记
+                // 「本次签到完成」这种没供应商没账号的空条目。
+                logSynced = true;
                 new Thread(() -> Checkins.syncCheckinLogs(act),
                         "magpie-sign-log-sync").start();
             }));
         }, "magpie-sign-auto").start();
+    }
+
+    private static void syncLogsOnce(final Activity act) {
+        if (logSynced) {
+            return;
+        }
+        logSynced = true;
+        new Thread(() -> Checkins.syncCheckinLogs(act),
+                "magpie-sign-log-sync").start();
     }
 
     private static boolean xhxDoneToday(Activity act) {
