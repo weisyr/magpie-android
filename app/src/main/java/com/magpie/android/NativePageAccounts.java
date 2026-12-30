@@ -811,25 +811,30 @@ final class NativePageAccounts extends NativePage {
         for (int i = 0; i < Checkins.BUILTIN.length; i++) {
             order.add(Checkins.BUILTIN[i][0]);
         }
+        // 只列核心声明了签到能力的：checkinPlugins + checkinRelays。
+        // 以前按 settings.pluginCheckins 的键列，没声明签到的插件
+        // （CloudBase、Muse）也混进自动签到抽屉。
         java.util.List<String> pluginOnly = new java.util.ArrayList<>();
-        JSONObject st = checkinState.optJSONObject("settings");
-        JSONObject pcMap = st == null ? null : st.optJSONObject("pluginCheckins");
-        if (pcMap != null) {
-            java.util.Iterator<String> it = pcMap.keys();
-            while (it.hasNext()) {
-                String id = it.next();
-                String key = "plugin:" + id;
-                // 内置四家对应的插件层 id 不重复列（它们已由供应商级那行代表）
-                if (!isInheritedPluginId(id) && !order.contains(key)) {
+        for (String[] src : new String[][]{
+                {"checkinPlugins", "plugin:"},
+                {"checkinRelays", "relay:"}}) {
+            JSONArray arr = checkinState.optJSONArray(src[0]);
+            if (arr == null) {
+                continue;
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = NativeData.at(arr, i);
+                if (o == null) {
+                    continue;
+                }
+                String id = NativeData.str(o, "id", "");
+                String key = src[1] + id;
+                // 内置四家对应的插件层 id 不重复列（供应商级那行代表）
+                if (!id.isEmpty() && !isInheritedPluginId(id)
+                        && !order.contains(key)
+                        && !pluginOnly.contains(key)) {
                     pluginOnly.add(key);
                 }
-            }
-        }
-        for (String k : sw.keySet()) {
-            if (k.startsWith("plugin:") && !order.contains(k)
-                    && !pluginOnly.contains(k)
-                    && !isInheritedPluginId(k.substring("plugin:".length()))) {
-                pluginOnly.add(k);
             }
         }
         order.addAll(pluginOnly);
@@ -840,8 +845,7 @@ final class NativePageAccounts extends NativePage {
                 Checkins.quotaFailedOnlyVendors(lastQuotas);
         if (!failedOnly.isEmpty()) {
             order.removeIf(v -> failedOnly.contains(Checkins.vendorOf(
-                    v.startsWith("plugin:")
-                            ? v.substring("plugin:".length()) : v)));
+                    Checkins.normalizeCheckinId(v))));
         }
         return order;
     }
@@ -879,8 +883,7 @@ final class NativePageAccounts extends NativePage {
         if (arr == null) {
             return false;
         }
-        String vendor = vendorKey.startsWith("plugin:")
-                ? vendorKey.substring("plugin:".length()) : vendorKey;
+        String vendor = Checkins.normalizeCheckinId(vendorKey);
         for (int i = 0; i < arr.length(); i++) {
             JSONObject a = NativeData.at(arr, i);
             if (a == null) {
@@ -903,8 +906,7 @@ final class NativePageAccounts extends NativePage {
 
     /** 显示名与供应商名字对应（providers 快照/额度行 name 优先）。 */
     private String checkinDisplayName(String vendorKey) {
-        String pid = vendorKey.startsWith("plugin:")
-                ? vendorKey.substring("plugin:".length()) : vendorKey;
+        String pid = Checkins.normalizeCheckinId(vendorKey);
         JSONObject p = providersById.get(pid);
         if (p != null) {
             String n = NativeData.str(p, "name", "");
@@ -922,6 +924,7 @@ final class NativePageAccounts extends NativePage {
             }
         }
         return vendorKey.startsWith("plugin:")
+                || vendorKey.startsWith("relay:")
                 ? NativeData.pretty(pid) : vendorTitle(vendorKey);
     }
 
@@ -933,8 +936,10 @@ final class NativePageAccounts extends NativePage {
         if (l != null) {
             return l;
         }
-        if (vendorKey.startsWith("plugin:")) {
-            return quotaByProvider.get(vendorKey.substring("plugin:".length()));
+        if (vendorKey.startsWith("plugin:")
+                || vendorKey.startsWith("relay:")) {
+            return quotaByProvider.get(
+                    Checkins.normalizeCheckinId(vendorKey));
         }
         return null;
     }
@@ -951,8 +956,8 @@ final class NativePageAccounts extends NativePage {
      */
     private View checkinIcon(String vendor, String name) {
         String[] candidates;
-        if (vendor.startsWith("plugin:")) {
-            candidates = new String[]{vendor.substring("plugin:".length())};
+        if (vendor.startsWith("plugin:") || vendor.startsWith("relay:")) {
+            candidates = new String[]{Checkins.normalizeCheckinId(vendor)};
         } else {
             switch (vendor) {
                 case "workbuddy":
@@ -2090,64 +2095,33 @@ final class NativePageAccounts extends NativePage {
      * 失败带原因（captcha/own-app 这些特殊情况上游在 msg 里说）。
      */
     /** JSONObject 里有没有这个键（大小写不敏感：ZCode/zcode 是同一家）。 */
-    private static boolean hasKeyIgnoreCase(JSONObject o, String key) {
-        if (o == null || key == null) {
-            return false;
-        }
-        if (o.has(key)) {
-            return true;
-        }
-        java.util.Iterator<String> it = o.keys();
-        while (it.hasNext()) {
-            if (key.equalsIgnoreCase(it.next())) {
-                return true;
-            }
-        }
-        return false;
+    /**
+     * 这家有没有签到能力：只认核心声明（checkinPlugins/checkinRelays）
+     * + 内置四家 + 小浣熊，与日志侧 isCapable 同一口径。以前还拿
+     * pluginCheckins 开关键、checkinAccounts 清单当证据，没声明签到
+     * 的插件也混进来，主页和日志两边对不上。
+     */
+    private boolean checkinCapableFromState(String providerId) {
+        return checkinState != null
+                && Checkins.isCapable(checkinState, providerId, null);
     }
 
-    /** state 里有没有这家签到能力的证据（插件声明/账号清单/内置数组）。 */
-    private boolean checkinCapableFromState(String providerId) {
-        if (checkinState == null) {
-            return false;
+    /**
+     * 待签到标签带上今天的失败状态：需验证码/失败要让用户一眼看到，
+     * 不能只显示「待签到」装作什么都没发生（2026-12-31 实测：
+     * 徐姐 captcha 后 timeout，卡上只有待签到）。
+     */
+    private static String pendingLabel(String outcome, boolean today) {
+        if (today && "captcha".equals(outcome)) {
+            return "待签到·需验证码";
         }
-        String vendor = Checkins.vendorOf(providerId);
-        if (vendor.startsWith("plugin:")) {
-            return Checkins.isCheckinVendor(checkinState, providerId);
+        if (today && "failed".equals(outcome)) {
+            return "待签到·失败";
         }
-        // 内置四家：不能见 vendor 就算有（WorkBuddy AI 这类变体没有
-        // 自己的签到插件时会继承误报），要 state 里真有它的账号/记录，
-        // 或插件层开关里有这个确切 provider id。
-        JSONObject st = checkinState.optJSONObject("settings");
-        JSONObject pc = st == null ? null
-                : st.optJSONObject("pluginCheckins");
-        if (pc != null && hasKeyIgnoreCase(pc, providerId)) {
-            return true;
+        if (today && "action_required".equals(outcome)) {
+            return "待签到·需手动";
         }
-        JSONArray arr = checkinState.optJSONArray("checkinAccounts");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject a = NativeData.at(arr, i);
-                if (a == null) {
-                    continue;
-                }
-                String by = NativeData.str(a, "by", "");
-                if (providerId.equalsIgnoreCase(by)
-                        || vendor.equalsIgnoreCase(by)
-                        || ("workbuddy".equals(vendor) && by.isEmpty()
-                        && "workbuddy".equals(providerId))) {
-                    return true;
-                }
-            }
-        }
-        for (String[] b : Checkins.BUILTIN) {
-            if (b[0].equals(vendor)) {
-                JSONArray recs = checkinState.optJSONArray(b[1]);
-                return recs != null && recs.length() > 0
-                        && providerId.equals(vendor);
-            }
-        }
-        return false;
+        return "待签到";
     }
 
     /** 不可签状态的人话标签（供应商卡胶囊与账号卡标签共用）。 */
@@ -2214,10 +2188,12 @@ final class NativePageAccounts extends NativePage {
                         : NativeData.str(c, "day", "");
                 if (!today.equals(day)) {
                     // quotas 行是昨天的记录/还没记录：落盘里今天的结果补上
-                    String diskOutcome = Checkins.diskOutcomeFor(
+                    Checkins.harvestQuota(host, q);
+                    String diskOutcome = Checkins.diskOutcomeFor(host,
                             diskCheckinRecs, providerId,
                             NativeData.str(q, "checkinKey", ""),
-                            NativeData.str(q, "user", ""));
+                            NativeData.str(q, "user", ""),
+                            Checkins.quotaVariants(q));
                     if (diskOutcome != null) {
                         outcome = diskOutcome;
                         day = today;
@@ -2498,10 +2474,18 @@ final class NativePageAccounts extends NativePage {
                 : NativeData.str(ck, "outcome", "");
         boolean signToday = ck != null && Checkins.todayBeijing()
                 .equals(NativeData.str(ck, "day", ""));
-        if (!signToday) {
-            String diskOutcome = Checkins.diskOutcomeFor(diskCheckinRecs,
-                    providerId, NativeData.str(q, "checkinKey", ""), user);
-            if (diskOutcome != null) {
+        // 落盘记录和 quotas 行都可能有今天的结果（核心记 captcha、
+        // 壳子领取后补 done 这类），按最终状态等级取胜出的那个，
+        // 和签到日志同一口径，不让卡上停在旧状态。
+        {
+            Checkins.harvestQuota(host, q);
+            String diskOutcome = Checkins.diskOutcomeFor(host,
+                    diskCheckinRecs, providerId,
+                    NativeData.str(q, "checkinKey", ""), user,
+                    Checkins.quotaVariants(q));
+            if (diskOutcome != null && (!signToday
+                    || CheckinMerge.rank(diskOutcome)
+                            > CheckinMerge.rank(signOutcome))) {
                 signSignal = true;
                 signOutcome = diskOutcome;
                 signToday = true;
@@ -2528,7 +2512,8 @@ final class NativePageAccounts extends NativePage {
                     ? ui.pillColor("已签到",
                             Pastel.fill(host, Pastel.MINT, 0x1E),
                             Pastel.fg(host, Pastel.MINT))
-                    : ui.pill(signNa ? naLabel(signOutcome) : "待签到",
+                    : ui.pill(signNa ? naLabel(signOutcome)
+                            : pendingLabel(signOutcome, signToday),
                             M3.SURFACE_CONTAINER_HIGH,
                             M3.ON_SURFACE_VARIANT);
             tag.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,

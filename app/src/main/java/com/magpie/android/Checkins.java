@@ -90,41 +90,31 @@ final class Checkins {
         return out.toArray(new String[0]);
     }
 
-    /** 这家供应商有没有签到能力（内置四家，或插件层里出现过）。 */
-    static boolean isCheckinVendor(JSONObject state, String providerId) {
-        String vendor = vendorOf(providerId);
-        if (builtinApi(vendor) != null) {
-            return true;
+    /**
+     * 归一签到 id：剥掉 plugin:/relay: 前缀、小写。日志侧传的 by 形如
+     * plugin:&lt;id&gt;，主页传的是裸 provider id，两边归一后必须一致，
+     * 不然同一家在日志里算能签、主页上没胶囊（2026-12-31 实测）。
+     */
+    static String normalizeCheckinId(String id) {
+        String v = id == null ? "" : id.trim().toLowerCase(Locale.US);
+        if (v.startsWith("plugin:")) {
+            v = v.substring("plugin:".length());
+        } else if (v.startsWith("relay:")) {
+            v = v.substring("relay:".length());
         }
-        JSONObject st = state.optJSONObject("settings");
-        JSONObject pc = st == null ? null : st.optJSONObject("pluginCheckins");
-        String pid = vendor.substring("plugin:".length());
-        if (pc != null) {
-            java.util.Iterator<String> it = pc.keys();
-            while (it.hasNext()) {
-                if (pid.equalsIgnoreCase(it.next())) {
-                    return true;
-                }
-            }
-        }
-        JSONArray ps = state.optJSONArray("checkinPlugins");
-        if (ps != null) {
-            for (int i = 0; i < ps.length(); i++) {
-                JSONObject p = NativeData.at(ps, i);
-                if (p != null && pid.equalsIgnoreCase(
-                        NativeData.str(p, "id", ""))) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return v;
     }
 
     /**
-     * state 里声明了签到能力的 id 集合（小写）：checkinPlugins 声明、
-     * pluginCheckins 开关键、checkinAccounts 的 by。插件没声明签到
-     * 能力（如 CloudBase、Muse），哪怕 quotas 行带 checkin 字段、
-     * 落盘里有记录，也不是签到，不能记进签到日志、不能显示状态。
+     * state 里声明了签到能力的 id 集合（归一后小写）。
+     *
+     * <p>唯一权威是核心的声明数组：checkinPlugins（插件声明了
+     * auth.checkin 才进）+ checkinRelays（中转签到）。以前还把
+     * settings.pluginCheckins 的开关键、checkinAccounts 的 by 当
+     * 能力证据——那两个只是开关状态/账号清单，没声明签到的插件
+     * （CloudBase、Muse）也混在里面，门控形同虚设，假签到记录
+     * 照样进日志。插件没声明签到能力，哪怕 quotas 行带 checkin
+     * 字段、落盘里有记录，也不是签到：不记日志、不显示状态。
      */
     static java.util.Set<String> capableIds(JSONObject state) {
         java.util.Set<String> out = new java.util.HashSet<>();
@@ -132,34 +122,19 @@ final class Checkins {
             return out;
         }
         try {
-            JSONArray ps = state.optJSONArray("checkinPlugins");
-            if (ps != null) {
+            for (String field : new String[]{"checkinPlugins",
+                    "checkinRelays"}) {
+                JSONArray ps = state.optJSONArray(field);
+                if (ps == null) {
+                    continue;
+                }
                 for (int i = 0; i < ps.length(); i++) {
                     JSONObject o = NativeData.at(ps, i);
                     String id = o == null ? ""
-                            : NativeData.str(o, "id", "");
+                            : normalizeCheckinId(
+                                    NativeData.str(o, "id", ""));
                     if (!id.isEmpty()) {
-                        out.add(id.toLowerCase(Locale.US));
-                    }
-                }
-            }
-            JSONObject st = state.optJSONObject("settings");
-            JSONObject pc = st == null ? null
-                    : st.optJSONObject("pluginCheckins");
-            if (pc != null) {
-                java.util.Iterator<String> it = pc.keys();
-                while (it.hasNext()) {
-                    out.add(it.next().toLowerCase(Locale.US));
-                }
-            }
-            JSONArray arr = state.optJSONArray("checkinAccounts");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject a = NativeData.at(arr, i);
-                    String by = a == null ? ""
-                            : NativeData.str(a, "by", "");
-                    if (!by.isEmpty()) {
-                        out.add(by.toLowerCase(Locale.US));
+                        out.add(id);
                     }
                 }
             }
@@ -168,14 +143,26 @@ final class Checkins {
         return out;
     }
 
-    /** 这家到底有没有签到能力（内置四家/小浣熊壳领/state 声明）。 */
+    /** 这家供应商有没有签到能力（内置四家，或核心声明数组里有它）。 */
+    static boolean isCheckinVendor(JSONObject state, String providerId) {
+        if (builtinApi(vendorOf(providerId)) != null) {
+            return true;
+        }
+        if (state == null) {
+            return false;
+        }
+        return capableIds(state).contains(
+                normalizeCheckinId(providerId));
+    }
+
+    /** 这家到底有没有签到能力（内置四家/小浣熊壳领/核心声明）。 */
     static boolean isCapable(JSONObject state, String providerId,
                              String by) {
         if (isRaccoon(providerId) || isRaccoon(by)) {
             return true;
         }
-        if (builtinApi(vendorOf(providerId)) != null
-                || builtinApi(vendorOf(by)) != null) {
+        if (builtinApi(vendorOf(normalizeCheckinId(providerId))) != null
+                || builtinApi(vendorOf(normalizeCheckinId(by))) != null) {
             return true;
         }
         if (state == null) {
@@ -183,10 +170,8 @@ final class Checkins {
             return false;
         }
         java.util.Set<String> ids = capableIds(state);
-        return (providerId != null
-                && ids.contains(providerId.toLowerCase(Locale.US)))
-                || (by != null && !by.isEmpty()
-                && ids.contains(by.toLowerCase(Locale.US)));
+        return ids.contains(normalizeCheckinId(providerId))
+                || ids.contains(normalizeCheckinId(by));
     }
 
     /** 内置 vendor 的 API 名（workbuddy/trae/minimax/qoder → 同名；plugin 型返回 null）。 */
@@ -219,6 +204,100 @@ final class Checkins {
         return user == null ? "" : user.trim();
     }
 
+    /**
+     * 账号名变体的家族键：同一家供应商的几种 provider id / by
+     * 写法归一到一家（workbuddy-ai 与 plugin:workbuddy-ai 同
+     * 家族，小浣熊各种写法同家族），变体只在家族内匹配。
+     */
+    static String familyOf(String providerOrBy) {
+        String id = normalizeCheckinId(providerOrBy);
+        if (isRaccoon(id)) {
+            return "raccoon";
+        }
+        return vendorOf(id).toLowerCase(Locale.US);
+    }
+
+    private static void addVariant(java.util.List<String> out,
+                                   String v) {
+        if (v != null && !v.trim().isEmpty()
+                && !out.contains(v.trim())) {
+            out.add(v.trim());
+        }
+    }
+
+    /** quotas 一行能读到的全部账号名字变体。 */
+    static java.util.List<String> quotaVariants(JSONObject q) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (q == null) {
+            return out;
+        }
+        String provider = NativeData.str(q, "provider", "");
+        String user = NativeData.str(q, "user", "");
+        String key = NativeData.str(q, "checkinKey", "");
+        addVariant(out, provider);
+        addVariant(out, NativeData.str(q, "name", ""));
+        addVariant(out, user);
+        addVariant(out, NativeData.str(q, "alias", ""));
+        addVariant(out, NativeData.str(q, "seat", ""));
+        addVariant(out, key);
+        addVariant(out, identityOf(key, user));
+        addVariant(out, NativeData.str(q, "key", ""));
+        addVariant(out, NativeData.str(q, "account", ""));
+        addVariant(out, AccountRename.localName(provider, user));
+        JSONObject c = q.optJSONObject("checkin");
+        if (c != null) {
+            addVariant(out, NativeData.str(c, "user", ""));
+            addVariant(out, NativeData.str(c, "name", ""));
+        }
+        return out;
+    }
+
+    /**
+     * 登记 quotas 一行的全部名字变体，返回 canonical 身份。
+     * 队列 id、日志去重、落盘匹配都用这个身份，读名不对称
+     * 也认同一个账号。
+     */
+    static String harvestQuota(Context ctx, JSONObject q) {
+        String provider = NativeData.str(q, "provider", "");
+        String by = NativeData.str(q, "checkinBy", "");
+        String key = NativeData.str(q, "checkinKey", "");
+        String user = NativeData.str(q, "user", "");
+        String exact = identityOf(key, user);
+        return AccountRename.harvestNames(ctx,
+                familyOf(by.isEmpty() ? provider : by), exact,
+                quotaVariants(q), !key.isEmpty());
+    }
+
+    /** 登记 state checkinAccounts 里每个账号的全部名字变体。 */
+    static void harvestState(Context ctx, JSONObject state) {
+        if (ctx == null || state == null) {
+            return;
+        }
+        JSONArray accounts = state.optJSONArray("checkinAccounts");
+        if (accounts == null) {
+            return;
+        }
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject a = NativeData.at(accounts, i);
+            if (a == null) {
+                continue;
+            }
+            String by = NativeData.str(a, "by", "");
+            String key = NativeData.str(a, "key", "");
+            String user = NativeData.str(a, "user", "");
+            java.util.List<String> vars = new java.util.ArrayList<>();
+            addVariant(vars, key);
+            addVariant(vars, identityOf(key, user));
+            addVariant(vars, user);
+            addVariant(vars, NativeData.str(a, "name", ""));
+            addVariant(vars, by);
+            addVariant(vars, normalizeCheckinId(by));
+            AccountRename.harvestNames(ctx,
+                    familyOf(by.isEmpty() ? "workbuddy" : by),
+                    identityOf(key, user), vars, !key.isEmpty());
+        }
+    }
+
     /** 从签到对象里读真实到账积分：credit/points/granted_points，或 msg 里的「+100」。 */
     static double creditOf(JSONObject c) {
         if (c == null) {
@@ -237,6 +316,41 @@ final class Checkins {
         if (m.find()) {
             try {
                 return Double.parseDouble(m.group(1));
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 签到记录的真实发生时间（核心 WorkBuddyCheckin.at，RFC3339）。
+     * 日志时间用它，不用壳子同步到这条记录的时刻——以前一轮签到
+     * 8 条全打同步那一秒，看着精确其实是假的。解析不到返回 0。
+     */
+    static long atMs(JSONObject c) {
+        if (c == null) {
+            return 0;
+        }
+        long epoch = c.optLong("at", 0);
+        if (epoch > 0) {
+            return epoch < 100000000000L ? epoch * 1000 : epoch;
+        }
+        String at = NativeData.str(c, "at", "");
+        if (at.isEmpty()) {
+            return 0;
+        }
+        for (String pat : new String[]{
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd HH:mm:ss"}) {
+            try {
+                java.text.SimpleDateFormat f =
+                        new java.text.SimpleDateFormat(pat, Locale.US);
+                f.setTimeZone(java.util.TimeZone.getTimeZone(
+                        pat.endsWith("'Z'") ? "UTC" : "Asia/Shanghai"));
+                return f.parse(at).getTime();
             } catch (Exception ignored) {
             }
         }
@@ -303,12 +417,21 @@ final class Checkins {
             return;
         }
         String today = todayBeijing();
+        harvestState(ctx, state);
+        // 先把每行能读到的几种名字全部登记，共用名先标歧义，
+        // 再逐行记日志，读名不对称也认同一个账号。
+        for (int i = 0; i < quotas.length(); i++) {
+            JSONObject q = NativeData.at(quotas, i);
+            if (q != null) {
+                displayAccount(q);
+                harvestQuota(ctx, q);
+            }
+        }
         for (int i = 0; i < quotas.length(); i++) {
             JSONObject q = NativeData.at(quotas, i);
             if (q == null) {
                 continue;
             }
-            // 先对名（哪怕这行没签到信息，alias 也要回填）
             String who = displayAccount(q);
             JSONObject c = q.optJSONObject("checkin");
             if (c == null) {
@@ -337,10 +460,9 @@ final class Checkins {
             }
             String vendorKey = !by.isEmpty() ? by : vendorOf(provider);
             SignCenter.account(ctx, vendorKey, displayProvider(q),
-                    identityOf(NativeData.str(q, "checkinKey", ""),
-                            NativeData.str(q, "user", "")),
+                    harvestQuota(ctx, q),
                     who, outcome, creditOf(c),
-                    NativeData.str(c, "msg", ""));
+                    NativeData.str(c, "msg", ""), atMs(c));
         }
     }
 
@@ -361,16 +483,19 @@ final class Checkins {
         }
         String today = todayBeijing();
         java.util.List<JSONObject> rows = new java.util.ArrayList<>();
+        harvestState(ctx, state);
         if (quotas != null) {
             for (int i = 0; i < quotas.length(); i++) {
                 JSONObject q = NativeData.at(quotas, i);
                 if (q != null) {
                     rows.add(q);
                     displayAccount(q); // alias 回填，重启后重新对名
+                    harvestQuota(ctx, q);
                 }
             }
         }
         java.util.Map<String, String> authNames = authNames(ctx);
+        harvestAuth(ctx);
         // 多账号同家族配对：raccoon#hash 与 quotas 行字段对不上时，
         // 家族内落盘账号数与 quotas 行数相等就按顺序配对
         // （落盘按 plugin-auth 账号顺序，quotas 按核心账号顺序），
@@ -454,8 +579,17 @@ final class Checkins {
                 continue;
             }
             String authName = authNames.get(identity);
-            JSONObject q = matchQuotaRow(rows, prefix, identity, outcome,
-                    authName, today);
+            java.util.List<String> diskVars =
+                    new java.util.ArrayList<>();
+            addVariant(diskVars, k);
+            addVariant(diskVars, identity);
+            addVariant(diskVars, authName);
+            addVariant(diskVars, prefix);
+            String diskCanonical = AccountRename.harvestNames(ctx,
+                    familyOf(prefix), identity, diskVars,
+                    identity.contains("#") || identity.contains("|"));
+            JSONObject q = matchQuotaRow(ctx, rows, prefix, identity,
+                    outcome, authName, today);
             if (q == null) {
                 q = pairMap.get(identity);
             }
@@ -468,11 +602,9 @@ final class Checkins {
                 // 去重身份与 logQuotas 一致，同一成功不记两条。
                 provName = displayProvider(q);
                 who = displayAccount(q);
-                dedupeId = identityOf(
-                        NativeData.str(q, "checkinKey", ""),
-                        NativeData.str(q, "user", ""));
+                dedupeId = harvestQuota(ctx, q);
                 if (dedupeId.isEmpty()) {
-                    dedupeId = identity;
+                    dedupeId = diskCanonical;
                 }
                 vendorKey = vendorOf(NativeData.str(q, "provider", prefix));
             } else {
@@ -483,15 +615,20 @@ final class Checkins {
                         : SignCenter.providerTitle(identity);
                 who = authName != null && !authName.isEmpty()
                         ? authName : identity;
+                dedupeId = diskCanonical;
             }
             double credit = creditOf(r);
             if (credit <= 0 && q != null) {
                 // 落盘记录没带积分时，从 quotas 行 checkin 读真实值
                 credit = creditOf(q.optJSONObject("checkin"));
             }
+            long at = atMs(r);
+            if (at <= 0 && q != null) {
+                at = atMs(q.optJSONObject("checkin"));
+            }
             SignCenter.account(ctx, vendorKey, provName, dedupeId,
                     who, outcome, credit,
-                    NativeData.str(r, "msg", ""));
+                    NativeData.str(r, "msg", ""), at);
         }
     }
 
@@ -503,10 +640,25 @@ final class Checkins {
      * 身份/字段精确 → plugin-auth 手机号链 → 供应商单行 →
      * 同家族且 outcome 唯一。
      */
-    private static JSONObject matchQuotaRow(java.util.List<JSONObject> rows,
+    private static JSONObject matchQuotaRow(Context ctx,
+                                            java.util.List<JSONObject> rows,
                                             String prefix, String identity,
                                             String outcome, String authName,
                                             String today) {
+        // 变体表先对：落盘身份/手机号名任一变体命中某行账号
+        // 的 canonical，就是那一行（读名不对称也对得上）。
+        java.util.List<String> probe = new java.util.ArrayList<>();
+        addVariant(probe, identity);
+        addVariant(probe, authName);
+        String canonical = AccountRename.lookupNames(ctx,
+                familyOf(prefix), probe);
+        if (canonical != null) {
+            for (JSONObject q : rows) {
+                if (canonical.equals(harvestQuota(ctx, q))) {
+                    return q;
+                }
+            }
+        }
         for (JSONObject q : rows) {
             String[] fields = {
                     identityOf(NativeData.str(q, "checkinKey", ""),
@@ -625,6 +777,58 @@ final class Checkins {
         return out;
     }
 
+    /**
+     * plugin-auth.json 里每个账号能读到的全部名字变体全部登记
+     * （键、cardName、name、user、phone、accountId），不碰
+     * token/access 内容。之后落盘 hash、quotas alias、手机号
+     * 任一读法都对得回同一个账号。
+     */
+    static void harvestAuth(Context ctx) {
+        try {
+            java.io.File f = new java.io.File(
+                    GatewayService.dataDir(ctx), "plugin-auth.json");
+            if (!f.isFile() || f.length() == 0) {
+                return;
+            }
+            byte[] buf = new byte[(int) Math.min(f.length(),
+                    4L * 1024 * 1024)];
+            int off = 0;
+            try (java.io.FileInputStream in =
+                         new java.io.FileInputStream(f)) {
+                while (off < buf.length) {
+                    int n = in.read(buf, off, buf.length - off);
+                    if (n <= 0) {
+                        break;
+                    }
+                    off += n;
+                }
+            }
+            JSONObject all = new JSONObject(
+                    new String(buf, 0, off, "UTF-8"));
+            java.util.Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                JSONObject a = all.optJSONObject(k);
+                if (a == null) {
+                    continue;
+                }
+                java.util.List<String> vars =
+                        new java.util.ArrayList<>();
+                addVariant(vars, k);
+                for (String field : new String[]{"cardName", "name",
+                        "user", "phone", "accountId", "account",
+                        "alias", "seat"}) {
+                    addVariant(vars, a.optString(field, ""));
+                }
+                int hash = k.indexOf('#');
+                String fam = hash > 0 ? k.substring(0, hash) : k;
+                AccountRename.harvestNames(ctx, familyOf(fam), k,
+                        vars, true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 把核心返回的 WorkBuddyCheckin[] 逐账号记进签到日志。 */
     static void logResults(Context ctx, String vendorKey, JSONArray rs) {
         logResults(ctx, vendorKey, null, rs);
@@ -658,11 +862,21 @@ final class Checkins {
             if (who.isEmpty()) {
                 who = user;
             }
-            String identity = identityOf(
-                    NativeData.str(r, "checkinKey",
-                            NativeData.str(r, "key",
-                                    NativeData.str(r, "account", ""))),
+            String rawKey = NativeData.str(r, "checkinKey",
+                    NativeData.str(r, "key",
+                            NativeData.str(r, "account", "")));
+            String identity = identityOf(rawKey,
                     !user.isEmpty() ? user : who);
+            java.util.List<String> vars = new java.util.ArrayList<>();
+            addVariant(vars, rawKey);
+            addVariant(vars, identity);
+            addVariant(vars, user);
+            addVariant(vars, alias);
+            addVariant(vars, NativeData.str(r, "name", ""));
+            addVariant(vars, who);
+            identity = AccountRename.harvestNames(ctx,
+                    familyOf(vendorKey), identity, vars,
+                    !rawKey.isEmpty());
             SignCenter.account(ctx, vendorKey,
                     providerName == null || providerName.isEmpty()
                             ? SignCenter.providerTitle(vendorKey)
@@ -670,7 +884,7 @@ final class Checkins {
                     identity, who,
                     NativeData.str(r, "outcome", ""),
                     creditOf(r),
-                    NativeData.str(r, "msg", ""));
+                    NativeData.str(r, "msg", ""), atMs(r));
         }
     }
 
@@ -712,6 +926,18 @@ final class Checkins {
                             || user.equals(NativeData.str(q, "alias", ""))))) {
                         return q;
                     }
+                    // 变体表对名：identity/user 任一变体与这行
+                    // 账号同 canonical，就是这行。
+                    java.util.List<String> probe =
+                            new java.util.ArrayList<>();
+                    addVariant(probe, identity);
+                    addVariant(probe, user);
+                    String canonical = AccountRename.lookupNames(ctx,
+                            familyOf(prov), probe);
+                    if (canonical != null
+                            && canonical.equals(harvestQuota(ctx, q))) {
+                        return q;
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -751,8 +977,16 @@ final class Checkins {
             for (String[] b : BUILTIN) {
                 logResults(ctx, b[0], st.optJSONArray(b[1]));
             }
-            JSONArray ps = st.optJSONArray("checkinPlugins");
-            if (ps != null) {
+            // 插件与中转都是核心声明的签到能力，两路都记；
+            // 小浣熊也记：XhxClaim 记的是领取动作，这里补的是核心
+            // 记录，归并后同一账号一天只留最终状态一条。
+            for (String[] src : new String[][]{
+                    {"checkinPlugins", "plugin:"},
+                    {"checkinRelays", "relay:"}}) {
+                JSONArray ps = st.optJSONArray(src[0]);
+                if (ps == null) {
+                    continue;
+                }
                 for (int i = 0; i < ps.length(); i++) {
                     JSONObject p = NativeData.at(ps, i);
                     if (p == null) {
@@ -762,9 +996,7 @@ final class Checkins {
                     if (id.isEmpty()) {
                         continue;
                     }
-                    // 小浣熊也记：XhxClaim 记的是领取动作，这里补的是核心
-                    // 记录，两路同一去重键，不会重复；漏记比重复严重。
-                    logResults(ctx, "plugin:" + id,
+                    logResults(ctx, src[1] + id,
                             NativeData.str(p, "name", ""),
                             p.optJSONArray("checkins"));
                 }
@@ -1018,17 +1250,21 @@ final class Checkins {
                     out.put("plugin:" + id, on);
                 }
             }
-            // 补：pluginCheckins 里有、但 checkinPlugins 数组里没出现过的。
-            // 上游 PluginCheckins() 会跳过「没声明 auth.checkin」和「正在移动
-            // （插件更新中）」的 provider，那些插件就不在数组里。可是用户在
-            // 网页里明明把它的开关打开了——不补这一段，壳就只能显示成关。
-            if (pc != null) {
-                java.util.Iterator<String> it = pc.keys();
-                while (it.hasNext()) {
-                    String id = it.next();
-                    String key = "plugin:" + id;
-                    if (!out.containsKey(key)) {
-                        out.put(key, pc.optBoolean(id, false));
+            // 中转签到：只列核心声明的 checkinRelays，开关值读声明里的 on
+            // （settings.relayCheckins 的有效值核心已经算好）。
+            // 不再补 pluginCheckins 里有、声明数组里没有的插件：没声明
+            // auth.checkin 的插件核心根本不会签它，列个开关只会误导
+            // （CloudBase/Muse 就是这么混进自动签到名单的）。
+            JSONArray rs = state.optJSONArray("checkinRelays");
+            if (rs != null) {
+                for (int i = 0; i < rs.length(); i++) {
+                    JSONObject r = NativeData.at(rs, i);
+                    if (r == null) {
+                        continue;
+                    }
+                    String id = NativeData.str(r, "id", "");
+                    if (!id.isEmpty()) {
+                        out.put("relay:" + id, r.optBoolean("on", false));
                     }
                 }
             }
@@ -1156,7 +1392,8 @@ final class Checkins {
      * （POST /api/settings/checkin-account {key,on}），额度恢复后
      * 把壳自己关的重新打开。用户手动关的（已在 checkinOff 且不是
      * 壳关的）绝不碰。state 读不到时不调用（分不清谁关的）。
-     * 在后台线程跑，失败静默（下次刷新重试）。
+     * 在后台线程跑；写失败记 AppTrace（诊断包能看到），下次同步重试。
+     * 注意：这只能停掉之后的轮次，核心已经跑完的那一轮拦不回来。
      */
     static void syncQuotaFailCheckinOff(Context ctx, JSONArray quotas,
                                         JSONObject state) {
@@ -1206,6 +1443,9 @@ final class Checkins {
                 if (err == null) {
                     ours.add(key);
                     changed = true;
+                } else {
+                    AppTrace.add("checkin", "额度失败关停自动签到失败 "
+                            + key + ": " + err);
                 }
             }
             for (String key : new java.util.ArrayList<>(ours)) {
@@ -1219,6 +1459,9 @@ final class Checkins {
                 if (err == null) {
                     ours.remove(key);
                     changed = true;
+                } else {
+                    AppTrace.add("checkin", "额度恢复重开自动签到失败 "
+                            + key + ": " + err);
                 }
             }
             if (changed) {
@@ -1231,8 +1474,9 @@ final class Checkins {
                 }
                 Prefs.setQuotaFailCheckinOff(ctx, sb.toString());
             }
-        } catch (Throwable ignored) {
-            // 写不上就下次刷新再试，不打扰用户
+        } catch (Throwable t) {
+            // 写不上就下次同步再试；记轨迹，不再静默吞掉
+            AppTrace.add("checkin", "syncQuotaFailCheckinOff !! " + t);
         }
     }
 
@@ -1244,6 +1488,11 @@ final class Checkins {
                 err = postCheckinSwitch(ctx, "/api/settings/plugin-checkin",
                         new JSONObject()
                                 .put("provider", vendor.substring("plugin:".length()))
+                                .put("on", on).toString());
+            } else if (vendor.startsWith("relay:")) {
+                err = postCheckinSwitch(ctx, "/api/settings/relay-checkin",
+                        new JSONObject()
+                                .put("provider", vendor.substring("relay:".length()))
                                 .put("on", on).toString());
             } else {
                 // 供应商级
@@ -1329,8 +1578,10 @@ final class Checkins {
         if (builtinApi(vendor) != null) {
             return true;
         }
-        // 插件型：落盘里有这家的记录 → 它确实有可签账号
-        return diskHasVendor(diskRecs, vendor);
+        // 插件型：核心声明了签到能力、且落盘里有这家的记录 → 有可签账号。
+        // 没声明的插件落盘里有旧记录也不算（那是误记，不是能力）。
+        return isCapable(state, providerId, null)
+                && diskHasVendor(diskRecs, vendor);
     }
 
     /** 落盘记录里有没有这家 vendor 的任意一条。 */
@@ -1498,6 +1749,19 @@ final class Checkins {
      */
     static String diskOutcomeFor(org.json.JSONObject recs, String providerId,
                                  String checkinKey, String user) {
+        return diskOutcomeFor(null, recs, providerId, checkinKey,
+                user, null);
+    }
+
+    /**
+     * 带变体表的落盘匹配：落盘身份与账号任一名字变体同
+     * canonical 就算对上，读名不对称不漏标。
+     */
+    static String diskOutcomeFor(Context ctx,
+                                 org.json.JSONObject recs,
+                                 String providerId,
+                                 String checkinKey, String user,
+                                 java.util.Collection<String> variants) {
         if (recs == null) {
             return null;
         }
@@ -1513,8 +1777,29 @@ final class Checkins {
                     continue;
                 }
                 String suffix = k.substring(bar + 1);
-                if (!suffix.equals(identity)
-                        && (user == null || !suffix.equals(user))) {
+                boolean match = suffix.equals(identity)
+                        || (user != null && suffix.equals(user));
+                if (!match && ctx != null) {
+                    java.util.List<String> probe =
+                            new java.util.ArrayList<>();
+                    addVariant(probe, identity);
+                    addVariant(probe, user);
+                    if (variants != null) {
+                        probe.addAll(variants);
+                    }
+                    String canonical = AccountRename.lookupNames(ctx,
+                            familyOf(providerId), probe);
+                    java.util.List<String> suffixProbe =
+                            new java.util.ArrayList<>();
+                    addVariant(suffixProbe, suffix);
+                    String suffixCanonical =
+                            AccountRename.lookupNames(ctx,
+                                    familyOf(k.substring(0, bar)),
+                                    suffixProbe);
+                    match = canonical != null
+                            && canonical.equals(suffixCanonical);
+                }
+                if (!match) {
                     continue;
                 }
                 org.json.JSONObject r = recs.optJSONObject(k);

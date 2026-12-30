@@ -1,6 +1,8 @@
 package com.magpie.android;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.widget.EditText;
 import android.widget.Toast;
 
@@ -53,6 +55,79 @@ final class AccountRename {
     private AccountRename() {
     }
 
+    // ---- 账号名变体登记表（AccountNames）持久化 ----
+    // 同一个账号几种名字全部记进去：quotas 的 alias、落盘的
+    // hash、plugin-auth 的手机号、state 的 name，任一命中都
+    // 认同一个账号。重启后从 prefs 恢复，不靠重新读名对齐。
+
+    private static final String NAMES_PREF = "account_names";
+    private static final String NAMES_KEY = "variants_v1";
+    private static boolean namesLoaded;
+
+    private static synchronized void ensureNamesLoaded(Context ctx) {
+        if (namesLoaded || ctx == null) {
+            return;
+        }
+        namesLoaded = true;
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(
+                    NAMES_PREF, Context.MODE_PRIVATE);
+            AccountNames.deserialize(p.getString(NAMES_KEY, ""));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static synchronized void saveNames(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            ctx.getSharedPreferences(NAMES_PREF,
+                    Context.MODE_PRIVATE).edit()
+                    .putString(NAMES_KEY, AccountNames.serialize())
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+        for (String line : AccountNames.drainAmbiguityLog()) {
+            AppTrace.add("names", line);
+        }
+    }
+
+    /**
+     * 登记一个账号的全部可读名字，返回 canonical 身份并持久化。
+     * exactIsKey 表示 exact 是账号键，新键不靠共用名合并。
+     */
+    static String harvestNames(Context ctx, String family,
+                               String exact,
+                               java.util.Collection<String> variants,
+                               boolean exactIsKey) {
+        ensureNamesLoaded(ctx);
+        String canonical = AccountNames.harvest(family, exact,
+                variants, exactIsKey);
+        saveNames(ctx);
+        return canonical;
+    }
+
+    /** 只查：任一变体命中唯一账号返回 canonical，否则 null。 */
+    static String lookupNames(Context ctx, String family,
+                              java.util.Collection<String> variants) {
+        ensureNamesLoaded(ctx);
+        return AccountNames.lookup(family, variants);
+    }
+
+    static java.util.Set<String> nameVariants(Context ctx,
+                                              String family,
+                                              String canonical) {
+        ensureNamesLoaded(ctx);
+        return AccountNames.variantsOf(family, canonical);
+    }
+
+    static boolean sameAccount(Context ctx, String family,
+                               String a, String b) {
+        ensureNamesLoaded(ctx);
+        return AccountNames.sameAccount(family, a, b);
+    }
+
     static void show(Activity act, Ui ui, String providerId, String account,
                      String current,
                      java.util.function.Consumer<String> onDone) {
@@ -75,6 +150,14 @@ final class AccountRename {
                         LOCAL.remove(providerId + "|" + account);
                     } else {
                         LOCAL.put(providerId + "|" + account, alias);
+                        // 新名字记进变体表，之后哪边读到它都对得上
+                        java.util.List<String> vars =
+                                new java.util.ArrayList<>();
+                        vars.add(account);
+                        vars.add(alias);
+                        harvestNames(act,
+                                Checkins.familyOf(providerId),
+                                account, vars, false);
                     }
                     if (onDone != null) {
                         onDone.accept(alias);

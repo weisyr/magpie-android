@@ -57,11 +57,20 @@ final class XhxClaim {
         final String key;
         final String name;
         final String token;
+        /** 这个账号能读到的全部名字变体（键/cardName/name/
+         *  user/phone/accountId），对账号时任一命中算同一个。 */
+        final java.util.List<String> variants;
 
         Acct(String key, String name, String token) {
+            this(key, name, token, new ArrayList<>());
+        }
+
+        Acct(String key, String name, String token,
+             java.util.List<String> variants) {
             this.key = key;
             this.name = name;
             this.token = token;
+            this.variants = variants;
         }
     }
 
@@ -160,6 +169,11 @@ final class XhxClaim {
             }
         } catch (Throwable ignored) {
         }
+        for (Acct a : out) {
+            AccountRename.harvestNames(act, "raccoon",
+                    a.key.isEmpty() ? a.name : a.key, a.variants,
+                    !a.key.isEmpty());
+        }
         if (out.isEmpty()) {
             String ck = tokenFromCookie();
             if (!ck.isEmpty()) {
@@ -193,7 +207,21 @@ final class XhxClaim {
         if (name.isEmpty()) {
             name = "小浣熊";
         }
-        out.add(new Acct(key, name, tok));
+        // 几种名字全部记进去，读名不对称也对得上同一个账号
+        java.util.List<String> vars = new ArrayList<>();
+        vars.add(key);
+        for (String field : new String[]{"cardName", "name",
+                "user", "phone", "accountId", "account", "alias",
+                "seat"}) {
+            String v = a.optString(field, "").trim();
+            if (!v.isEmpty() && !vars.contains(v)) {
+                vars.add(v);
+            }
+        }
+        if (!vars.contains(name)) {
+            vars.add(name);
+        }
+        out.add(new Acct(key, name, tok, vars));
     }
 
     /** WebView 里登录过的话，Cookie 里也有 xhx_token / raccoon_token。 */
@@ -286,6 +314,64 @@ final class XhxClaim {
                 new ArrayList<String>(), done);
     }
 
+    /**
+     * 只领一个账号（自动签到队列逐个执行用）。按账号键/账号名
+     * 在 plugin-auth 里对上那条凭据；今天已领到的算成功跳过
+     * （claimSilentAt 内部判定）。返回 false = 没启动起来
+     * （正忙或没对上凭据），done 不会回调，调用方自己记失败；
+     * 返回 true = 已启动，结果经 done 回调，逐账号日志照常记。
+     */
+    static boolean claimOne(final Activity act, String identity,
+                            String nameHint, final Done done) {
+        if (busy) {
+            return false;
+        }
+        Acct target = null;
+        java.util.List<String> probe = new ArrayList<>();
+        if (identity != null && !identity.isEmpty()) {
+            probe.add(identity);
+        }
+        if (nameHint != null && !nameHint.isEmpty()) {
+            probe.add(nameHint);
+        }
+        String canonical = AccountRename.lookupNames(act,
+                "raccoon", probe);
+        for (Acct a : findAccounts(act)) {
+            boolean hit = a.key.equals(identity)
+                    || a.name.equals(identity)
+                    || (nameHint != null && !nameHint.isEmpty()
+                            && a.name.equals(nameHint));
+            if (!hit) {
+                for (String v : a.variants) {
+                    if (v.equalsIgnoreCase(identity)
+                            || (nameHint != null
+                                    && v.equalsIgnoreCase(nameHint))) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (!hit && canonical != null) {
+                String mine = AccountRename.lookupNames(act,
+                        "raccoon", a.variants);
+                hit = canonical.equals(mine);
+            }
+            if (hit) {
+                target = a;
+                break;
+            }
+        }
+        if (target == null) {
+            return false;
+        }
+        busy = true;
+        List<Acct> one = new ArrayList<>();
+        one.add(target);
+        claimSilentAt(act, one, 0, new int[]{0},
+                new ArrayList<String>(), new ArrayList<String>(), done);
+        return true;
+    }
+
     private static void claimSilentAt(final Activity act, final List<Acct> accts,
                                       final int idx, final int[] okCount,
                                       final List<String> fails,
@@ -306,6 +392,16 @@ final class XhxClaim {
             }, "magpie-xhx-state").start();
             return;
         }
+        // 今天已经领到的账号直接跳过、算成功，不再跑滑块。
+        // 以前整轮重试时已签账号跟着重领，跑出 timeout 还记一条
+        // 失败日志（2026-12-31 实测：蚊子已 +300，20 分钟后又
+        // timeout）。跳过的不写新日志、不刷新落盘时间。
+        if (alreadyDoneToday(act, accts.get(idx))) {
+            okCount[0]++;
+            claimSilentAt(act, accts, idx + 1, okCount, fails, okKeys,
+                    done);
+            return;
+        }
         claimSilentOne(act, accts.get(idx), (ok, msg) -> {
             if (ok) {
                 okCount[0]++;
@@ -315,6 +411,75 @@ final class XhxClaim {
             }
             claimSilentAt(act, accts, idx + 1, okCount, fails, okKeys, done);
         });
+    }
+
+    /**
+     * 这个账号今天是不是已经领到了：落盘记录（核心写的或壳子领取后
+     * markPluginCheckinDone 补的）或缓存 quotas 行 outcome 是
+     * claimed/done 且 day 是今天，就算已签。
+     */
+    private static boolean alreadyDoneToday(Activity act, Acct acct) {
+        try {
+            String today = Checkins.todayBeijing();
+            JSONObject recs = Checkins.diskRecords(act);
+            if (recs != null) {
+                java.util.Iterator<String> it = recs.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    int bar = k.indexOf('|');
+                    if (bar <= 0
+                            || !Checkins.isRaccoon(k.substring(0, bar))) {
+                        continue;
+                    }
+                    String suffix = k.substring(bar + 1);
+                    boolean hit = suffix.equals(acct.key)
+                            || suffix.equals(acct.name);
+                    if (!hit) {
+                        for (String v : acct.variants) {
+                            if (v.equalsIgnoreCase(suffix)) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hit) {
+                        java.util.List<String> probe =
+                                new ArrayList<>();
+                        probe.add(suffix);
+                        String suffixCanonical =
+                                AccountRename.lookupNames(act,
+                                        "raccoon", probe);
+                        String mine = AccountRename.lookupNames(act,
+                                "raccoon", acct.variants);
+                        hit = suffixCanonical != null
+                                && suffixCanonical.equals(mine);
+                    }
+                    if (!hit) {
+                        continue;
+                    }
+                    JSONObject r = recs.optJSONObject(k);
+                    if (r != null && today.equals(
+                            NativeData.str(r, "day", ""))
+                            && Checkins.isDoneOutcome(
+                                    NativeData.str(r, "outcome", ""))) {
+                        return true;
+                    }
+                }
+            }
+            JSONObject row = Checkins.cachedQuotaRow(act, "raccoon",
+                    acct.key, acct.name);
+            if (row != null) {
+                JSONObject c = row.optJSONObject("checkin");
+                if (c != null && today.equals(
+                        NativeData.str(c, "day", ""))
+                        && Checkins.isDoneOutcome(
+                                NativeData.str(c, "outcome", ""))) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     /** 单个账号的静默领取（一个隐藏 WebView）。 */
@@ -583,11 +748,20 @@ final class XhxClaim {
         if (row != null) {
             provName = Checkins.displayProvider(row);
             who = Checkins.displayAccount(row);
-            // 身份键与 logQuotas 完全一致，同一成功不记两条
-            identity = Checkins.identityOf(
-                    NativeData.str(row, "checkinKey", ""),
-                    NativeData.str(row, "user", ""));
+            // 全部名字变体登记后统一 canonical，与 logQuotas
+            // 同一去重身份，同一成功不记两条
+            java.util.List<String> vars =
+                    Checkins.quotaVariants(row);
+            vars.addAll(acct.variants);
+            identity = AccountRename.harvestNames(act, "raccoon",
+                    Checkins.identityOf(
+                            NativeData.str(row, "checkinKey", ""),
+                            NativeData.str(row, "user", "")),
+                    vars, true);
         } else {
+            identity = AccountRename.harvestNames(act, "raccoon",
+                    identity, acct.variants,
+                    acct.key != null && !acct.key.isEmpty());
             String local = AccountRename.localNameAny(
                     new String[]{"raccoon", "xiaohuanxiong", "sensenova"},
                     new String[]{acct.name, identity});
