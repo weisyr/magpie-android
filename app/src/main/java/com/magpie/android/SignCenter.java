@@ -641,9 +641,7 @@ final class SignCenter {
                                 ? vendorKey.substring("plugin:".length())
                                 : vendorKey).toLowerCase(Locale.US)
                 + "|" + identity.toLowerCase(Locale.US) + "|" + bucket;
-        if (seenToday(ctx, key)) {
-            return;
-        }
+        boolean seen = seenToday(ctx, key);
         // 账号名与供应商名/供应商 id 重复时不写两遍（omniai · omniai）
         String vendorId = vendorKey == null ? ""
                 : vendorKey.startsWith("plugin:")
@@ -695,7 +693,110 @@ final class SignCenter {
                 text = prefix + "签到状态：" + outcome;
                 break;
         }
-        log(ctx, kind, text, -1);
+        if (seen) {
+            // 今天已记过：不重复记，但把旧条目的名字原地修正
+            // （内部键 → 重命名账号名、插件名 → 具体供应商名）。
+            upgradeEntry(ctx, key, identity, who, kind, text);
+            return;
+        }
+        log(ctx, kind, text, -1, key);
+    }
+
+    /**
+     * 原地修正今天已有的同一条记录：按去重键找，旧条目没存键的
+     * 按身份键/账号名出现在文本里找。只改文本和颜色，时间不动。
+     */
+    private static void upgradeEntry(Context ctx, String key,
+                                     String identity, String who,
+                                     String kind, String text) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREF,
+                    Context.MODE_PRIVATE);
+            JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+            String today = Checkins.todayBeijing();
+            for (int i = 0; i < log.length(); i++) {
+                JSONObject e = log.optJSONObject(i);
+                if (e == null) {
+                    continue;
+                }
+                String ek = e.optString("key", "");
+                boolean match = key.equals(ek);
+                if (!match && ek.isEmpty()) {
+                    // 旧条目：今天的、文本里带身份键或账号名
+                    String et = e.optString("text", "");
+                    java.text.SimpleDateFormat f =
+                            new java.text.SimpleDateFormat(
+                                    "yyyy-MM-dd", Locale.US);
+                    f.setTimeZone(java.util.TimeZone
+                            .getTimeZone("Asia/Shanghai"));
+                    boolean isToday = today.equals(
+                            f.format(new java.util.Date(e.optLong("ts"))));
+                    match = isToday && ((identity.length() >= 3
+                            && et.contains(identity))
+                            || et.contains(" · " + who + " · "));
+                }
+                if (match) {
+                    if (!text.equals(e.optString("text", ""))) {
+                        e.put("text", text);
+                        e.put("kind", kind);
+                    }
+                    e.put("key", key);
+                    p.edit().putString(KEY_LOG, log.toString()).apply();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 删掉今天误记的条目（插件根本没提供签到能力却被记了成功/无活动）。
+     * 按供应商显示名前缀匹配，只删今天的。
+     */
+    static void purgeTodayByProvider(Context ctx,
+                                     java.util.Set<String> provNames) {
+        if (ctx == null || provNames == null || provNames.isEmpty()) {
+            return;
+        }
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREF,
+                    Context.MODE_PRIVATE);
+            JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+            JSONArray out = new JSONArray();
+            String today = Checkins.todayBeijing();
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
+            boolean changed = false;
+            for (int i = 0; i < log.length(); i++) {
+                JSONObject e = log.optJSONObject(i);
+                if (e == null) {
+                    continue;
+                }
+                boolean isToday = today.equals(
+                        f.format(new java.util.Date(e.optLong("ts"))));
+                String et = e.optString("text", "");
+                boolean drop = false;
+                if (isToday) {
+                    for (String name : provNames) {
+                        if (!name.isEmpty()
+                                && et.startsWith(name + " · ")) {
+                            drop = true;
+                            break;
+                        }
+                    }
+                }
+                if (drop) {
+                    changed = true;
+                } else {
+                    out.put(e);
+                }
+            }
+            if (changed) {
+                p.edit().putString(KEY_LOG, out.toString()).apply();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private static String brief(String s) {
@@ -704,8 +805,13 @@ final class SignCenter {
         return m.length() > 80 ? m.substring(0, 80) + "…" : m;
     }
 
-    /** 记一条日志。kind: ok/fail/info，ms 耗时（-1 不显示）。 */
     static void log(Context ctx, String kind, String text, long ms) {
+        log(ctx, kind, text, ms, null);
+    }
+
+    /** 记一条日志。kind: ok/fail/info/credit，key 为签到去重键（可空）。 */
+    static void log(Context ctx, String kind, String text, long ms,
+                    String key) {
         try {
             SharedPreferences p = ctx.getSharedPreferences(PREF,
                     Context.MODE_PRIVATE);
@@ -716,6 +822,9 @@ final class SignCenter {
             e.put("kind", kind);
             e.put("text", text);
             e.put("ms", ms);
+            if (key != null) {
+                e.put("key", key);
+            }
             out.put(e);
             long cutoff = System.currentTimeMillis()
                     - p.getInt(KEY_KEEP_DAYS, 7) * 24L * 3600 * 1000;

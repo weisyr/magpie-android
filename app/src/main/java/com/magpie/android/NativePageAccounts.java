@@ -395,9 +395,9 @@ final class NativePageAccounts extends NativePage {
         // 把今日签到结果补进签到日志：quotas 每账号 checkin 是正主
         // （state 的签到数组内核不下发，只扫 state 插件成功记录会漏），
         // state + 落盘记录兜底；同账号同结果一天只记一次。
-        Checkins.logQuotas(host, q);
+        Checkins.logQuotas(host, q, checkinState);
         Checkins.logState(host, checkinState);
-        Checkins.logDisk(host, Checkins.diskRecords(host), q);
+        Checkins.logDisk(host, Checkins.diskRecords(host), q, checkinState);
 
         // 等并行 usage 命中率最多 3s（已和额度/供应商请求重叠，基本不额外拖慢）
         try {
@@ -2197,6 +2197,12 @@ final class NativePageAccounts extends NativePage {
         if (disk[0] > 0) {
             capable = true;
         }
+        // state 已读到且这家没声明签到能力（CloudBase/Muse 这类）：
+        // quotas 行带 checkin 字段也不显示签到状态。
+        if (checkinState != null
+                && !Checkins.isCapable(checkinState, providerId, null)) {
+            return;
+        }
         if (!capable) {
             return;
         }
@@ -2459,6 +2465,10 @@ final class NativePageAccounts extends NativePage {
         if (!signSignal && (checkinCapableFromState(providerId)
                 || Checkins.diskCounts(diskCheckinRecs, providerId)[0] > 0)) {
             signSignal = true;
+        }
+        if (checkinState != null
+                && !Checkins.isCapable(checkinState, providerId, null)) {
+            signSignal = false;
         }
         if (signSignal) {
             LinearLayout tagRow = ui.row();
