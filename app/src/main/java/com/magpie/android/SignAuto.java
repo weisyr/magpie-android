@@ -24,8 +24,9 @@ import java.util.concurrent.TimeUnit;
  * 接口（POST /api/usage/checkin-account），小浣熊走壳子滑块
  * 领取，同一条队列。超时/失败的先记录、放一边，循环到最后
  * 一个再返回对失败账号继续执行，一遍又一遍，当天一直执行
- * 到成功为止。中间不按时间算：没有重试间隔、没有暂停，
- * 只有请求本身的耗时。captcha/需手动/今日无活动是当天终局
+ * 到成功为止。重试遍之间退避 30 秒，最多跑 10 遍；当天到上限
+ * 后停到回前台或 0 点再试，不会无间隔死循环请求。
+ * captcha/需手动/今日无活动是当天终局
  * （小浣熊领取失败除外，继续循环）。已经成功签到的账号
  * 当天不再入队、永不重触发。每天的成功记录到 0 点清除
  * （新的一天成功状态重新算，日志历史保留），新的一轮自动
@@ -111,6 +112,20 @@ final class SignAuto {
     private static final int DAY_UNREADABLE = 1;
     private static final int DAY_DESTROYED = 2;
     private static final int DAY_CHANGED = 3;
+
+    /** 重试遍之间的最小退避（毫秒）与当天最多遍数，防失败账号死循环请求。 */
+    private static final long PASS_RETRY_GAP_MS = 30_000L;
+    private static final int MAX_PASSES = 10;
+
+    private static boolean waitPassGap() {
+        try {
+            Thread.sleep(PASS_RETRY_GAP_MS);
+        } catch (InterruptedException e) {
+            return false;
+        }
+        Activity cur = currentAct;
+        return cur != null && !cur.isFinishing() && !cur.isDestroyed();
+    }
 
     /**
      * 连续执行主循环：当天队列一遍又一遍执行到每个账号都成功
@@ -217,8 +232,23 @@ final class SignAuto {
             }
             act = cur;
             if (run.pass() != lastPass) {
-                // 新的一遍：重读状态，出队/入队按最新条件
+                // 新的一遍：先退避（别把一直失败的账号打成死循环
+                // 请求），到上限今天先停，回前台/0 点后再试。
                 lastPass = run.pass();
+                if (run.pass() > MAX_PASSES) {
+                    AppTrace.add("checkin", "自动签到重试到第 "
+                            + run.pass()
+                            + " 遍仍未成功，今天先停，回前台或 0 点后再试");
+                    return DAY_DONE;
+                }
+                if (!waitPassGap()) {
+                    AppTrace.add("checkin", "自动签到队列中断：页面已关闭");
+                    return DAY_DESTROYED;
+                }
+                if (!day.equals(Checkins.todayBeijing())) {
+                    return DAY_CHANGED;
+                }
+                // 重读状态，出队/入队按最新条件
                 JSONObject[] stateBox = {state};
                 JSONArray[] quotasBox = {quotas};
                 Set<String> plannedIds = refreshPass(act, run,

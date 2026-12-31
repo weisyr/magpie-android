@@ -591,8 +591,13 @@ final class Checkins {
             // 一行都不该有。不看 row 有没有 checkin 字段——旧版本按
             // 宽松口径写进去的当天日志（可能来自落盘/state 路径）
             // 也要按供应商名清掉，不能留在日志里冒充签到。
-            if (state != null && !isCapable(state, provider, by)) {
-                purgeNames.add(displayProvider(q));
+            if (!isCapable(state, provider, by)) {
+                // state 读不到时 isCapable 只认内置/壳子代签，插件行
+                // 一律不记（等下次 state 可读再补），不能因为读不到
+                // state 就绕过能力门控把没签到能力供应商记进日志。
+                if (state != null) {
+                    purgeNames.add(displayProvider(q));
+                }
                 continue;
             }
             JSONObject c = q.optJSONObject("checkin");

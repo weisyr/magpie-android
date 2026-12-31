@@ -730,8 +730,10 @@ final class SignCenter {
             if ("inactive".equals(outcome)) {
                 boolean keepClaimed = false;
                 for (JSONObject e : mine) {
-                    if ("claimed".equals(e.optString("outcome", ""))
-                            && e.optDouble("credit", 0) > 0) {
+                    String eo = e.optString("outcome", "");
+                    if (CheckinMerge.isDoneGroup(eo)
+                            && CheckinMerge.trustedCredit(eo,
+                            e.optDouble("credit", 0)) > 0) {
                         keepClaimed = true;
                         break;
                     }
@@ -962,6 +964,18 @@ final class SignCenter {
                 && ((identity.length() >= 3 && et.contains(identity))
                         || et.contains(" · " + who + " · ")
                         || et.contains(" · " + who + "  "));
+    }
+
+    /** 条目是否属于壳子代签的供应商（豆包/小浣熊），看日志键的 vendor 段。 */
+    private static boolean shellVendorEntry(JSONObject e) {
+        String k = e.optString("key", "");
+        String[] parts = k.split("\\|", -1);
+        if (parts.length < 3) {
+            return false;
+        }
+        String v = parts[1].toLowerCase(Locale.US);
+        return v.contains("doubao") || v.contains("raccoon")
+                || v.contains("sensenova") || v.contains("xiaohuanxiong");
     }
 
     /** 旧条目没存 outcome 时从文本反推（只用于归并旧分桶条目）。 */
@@ -1207,11 +1221,16 @@ final class SignCenter {
                         f.format(new java.util.Date(e.optLong("ts"))));
                 String et = e.optString("text", "");
                 boolean drop = false;
-                // 真签到带到账数的条目永不 purge：能力门控误判
-                // （id 写法对不上）也不能把 +N 抹成「已签到」。
+                // 壳子代签（豆包/小浣熊）真签到带到账数的条目
+                // 永不 purge：能力门控误判（id 写法对不上）也不能
+                // 把 +N 抹成「已签到」。普通插件没签到能力时，
+                // 误记的「+N」该删就删（如旧版 CloudBase +100）。
                 boolean keepClaimed = CheckinMerge.isDoneGroup(
                         e.optString("outcome", ""))
-                        && e.optDouble("credit", 0) > 0;
+                        && CheckinMerge.trustedCredit(
+                        e.optString("outcome", ""),
+                        e.optDouble("credit", 0)) > 0
+                        && shellVendorEntry(e);
                 if (isToday && !keepClaimed) {
                     for (String name : provNames) {
                         if (!name.isEmpty()

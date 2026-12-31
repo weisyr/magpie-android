@@ -153,20 +153,30 @@ final class DoubaoClaim {
             return;
         }
         busy = true;
-        final List<Acct> accts = loadVaultAccounts(act);
-        if (accts.isEmpty()) {
-            Acct fallback = webviewAcct(act, "", "", "");
-            claimAcct(act, fallback, true, (outcome, msg) -> {
-                busy = false;
-                done.onDone(outcome, msg);
+        new Thread(() -> {
+            final List<Acct> accts = loadVaultAccounts(act);
+            act.runOnUiThread(() -> {
+                try {
+                    if (accts.isEmpty()) {
+                        Acct fallback = webviewAcct(act, "", "", "");
+                        claimAcct(act, fallback, (outcome, msg) -> {
+                            busy = false;
+                            done.onDone(outcome, msg);
+                        });
+                        return;
+                    }
+                    for (Acct a : accts) {
+                        resolveNames(act, a, "", "", "");
+                    }
+                    claimAllAt(act, accts, 0,
+                            new ArrayList<String>(),
+                            new ArrayList<String>(), done);
+                } catch (Throwable t) {
+                    busy = false;
+                    done.onDone("failed", String.valueOf(t));
+                }
             });
-            return;
-        }
-        for (Acct a : accts) {
-            resolveNames(act, a, "", "", "");
-        }
-        claimAllAt(act, accts, 0, new ArrayList<String>(),
-                new ArrayList<String>(), done);
+        }, "magpie-doubao-vault").start();
     }
 
     private static void claimAllAt(final Activity act,
@@ -188,7 +198,7 @@ final class DoubaoClaim {
             }
             return;
         }
-        claimAcct(act, accts.get(idx), true, (outcome, msg) -> {
+        claimAcct(act, accts.get(idx), (outcome, msg) -> {
             if ("claimed".equals(outcome) || "done".equals(outcome)) {
                 oks.add(accts.get(idx).who);
             } else {
@@ -198,13 +208,39 @@ final class DoubaoClaim {
         });
     }
 
-    private static boolean claimOne(final Activity act, String identity,
-                                    String who, String provName,
-                                    boolean manual, final Done done) {
+    private static boolean claimOne(final Activity act, final String identity,
+                                    final String who, final String provName,
+                                    final boolean manual, final Done done) {
         if (busy) {
             return false;
         }
-        List<Acct> accts = loadVaultAccounts(act);
+        busy = true;
+        final String id = identity == null ? "" : identity;
+        final String user = who == null ? "" : who;
+        final String prov = provName == null ? "" : provName;
+        // 保管库定位/解密/兜底扫描是文件 IO，放后台线程，别卡 UI。
+        new Thread(() -> {
+            final List<Acct> accts = loadVaultAccounts(act);
+            final int coreRows = accts.size() <= 1
+                    ? doubaoAccountCount(act) : 0;
+            act.runOnUiThread(() -> {
+                try {
+                    claimOneUi(act, accts, coreRows, id, user, prov,
+                            manual, done);
+                } catch (Throwable t) {
+                    busy = false;
+                    done.onDone("failed", String.valueOf(t));
+                }
+            });
+        }, "magpie-doubao-vault").start();
+        return true;
+    }
+
+    private static void claimOneUi(final Activity act,
+                                   final List<Acct> accts, int coreRows,
+                                   final String identity, final String who,
+                                   final String provName, boolean manual,
+                                   final Done done) {
         Acct target = null;
         for (Acct a : accts) {
             if ((!identity.isEmpty() && identity.equals(a.loginKey))
@@ -214,23 +250,33 @@ final class DoubaoClaim {
                 break;
             }
         }
-        if (target == null && accts.size() == 1) {
+        if (target == null && accts.size() == 1 && coreRows <= 1) {
             target = accts.get(0);
         }
-        if (target == null && accts.size() > 1) {
+        if (target == null && (accts.size() > 1 || coreRows > 1)) {
             // 多账号又对不上 uid：宁可不签，也不能拿 A 的 cookie
             // 给 B 记成功。手动「补签」走 claimManualAll 逐个签。
-            String msg = "保管库有 " + accts.size()
-                    + " 个豆包账号，但对不上这个账号的 uid，"
-                    + "为免签错账号已停手；请在签到状态检查里手动补签";
+            String msg;
+            if (accts.isEmpty()) {
+                msg = "保管库没有豆包账号，核心有 " + coreRows
+                        + " 个豆包账号，无法对号，为免签错账号已停手；"
+                        + "请在插件里粘贴 Cookie 登录或手动补签";
+            } else if (accts.size() > 1) {
+                msg = "保管库有 " + accts.size()
+                        + " 个豆包账号，但对不上这个账号的 uid，"
+                        + "为免签错账号已停手；请在签到状态检查里手动补签";
+            } else {
+                msg = "保管库只有 1 个豆包账号，但核心有 " + coreRows
+                        + " 个豆包账号，对不上这个账号的 uid，"
+                        + "为免签错账号已停手；请在签到状态检查里手动补签";
+            }
+            busy = false;
             SignCenter.account(act, "plugin:doubao",
-                    provName == null || provName.isEmpty()
-                            ? "豆包工作" : provName,
-                    identity, who == null || who.isEmpty()
-                            ? identity : who,
+                    provName.isEmpty() ? "豆包工作" : provName,
+                    identity, who.isEmpty() ? identity : who,
                     "action_required", 0, msg);
             done.onDone("action_required", msg);
-            return true;
+            return;
         }
         if (target == null) {
             target = webviewAcct(act, identity, who, provName);
@@ -240,17 +286,50 @@ final class DoubaoClaim {
         if (!manual) {
             String throttled = throttledOutcome(act, target);
             if (throttled != null) {
+                busy = false;
                 done.onDone(throttled,
                         "30 分钟内已试过，本轮不再重试");
-                return true;
+                return;
             }
         }
-        busy = true;
-        claimAcct(act, target, manual, (outcome, msg) -> {
+        claimAcct(act, target, (outcome, msg) -> {
             busy = false;
             done.onDone(outcome, msg);
         });
-        return true;
+    }
+
+    /** 缓存 quotas 里豆包账号个数（防止保管库只剩 1 个时签错账号）。 */
+    private static int doubaoAccountCount(Activity act) {
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (String path : new String[]{"/api/usage/quotas?asked=1",
+                "/api/usage/quotas"}) {
+            MagpieApi.Result r = MagpieApi.cached(act, path);
+            if (r == null || r.array() == null) {
+                continue;
+            }
+            JSONArray arr = r.array();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject q = NativeData.at(arr, i);
+                if (q == null) {
+                    continue;
+                }
+                String p = NativeData.str(q, "provider", "");
+                String by = NativeData.str(q, "checkinBy", "");
+                if (!Checkins.isDoubao(p) && !Checkins.isDoubao(by)) {
+                    continue;
+                }
+                String id = Checkins.identityOf(
+                        NativeData.str(q, "checkinKey", ""),
+                        NativeData.str(q, "user", ""));
+                if (!id.isEmpty()) {
+                    ids.add(id.toLowerCase(java.util.Locale.US));
+                }
+            }
+            if (!ids.isEmpty()) {
+                break;
+            }
+        }
+        return ids.size();
     }
 
     /** 打开壳内可见登录页兜底（保管库读不到/cookie 失效时）。 */
@@ -674,7 +753,6 @@ final class DoubaoClaim {
 
     /** 单个账号的静默签到（一个隐藏 WebView，跑完销毁）。 */
     private static void claimAcct(final Activity act, final Acct acct,
-                                  final boolean manual,
                                   final Done done) {
         final Handler handler = new Handler(Looper.getMainLooper());
         // 灌 cookie（保管库账号）或用现有登录态（兜底账号）
@@ -887,8 +965,9 @@ final class DoubaoClaim {
                     try {
                         JSONObject j = new JSONObject(body);
                         JSONObject data = j.optJSONObject("data");
-                        if (j.optInt("code", Integer.MIN_VALUE) == 0
-                                && data != null
+                        int code = j.optInt("code",
+                                Integer.MIN_VALUE);
+                        if (code == 0 && data != null
                                 && data.optBoolean("checked_in", false)) {
                             double credit = data.optDouble(
                                     "reward_amount", 0);
@@ -897,6 +976,17 @@ final class DoubaoClaim {
                                             ? "签到成功，获得 "
                                             + (long) credit + " 额度"
                                             : "签到成功",
+                                    once);
+                            return;
+                        }
+                        if (code != Integer.MIN_VALUE && code != 0) {
+                            String em = j.optString("msg",
+                                    j.optString("message", ""));
+                            finish(act, acct, "failed", 0,
+                                    "签到回执：" + (em.isEmpty()
+                                            ? "code " + code : em)
+                                            + "（" + code
+                                            + "），不会重复点",
                                     once);
                             return;
                         }
@@ -1015,15 +1105,24 @@ final class DoubaoClaim {
      *
      * @return 结果文案（只进日志，不含 cookie 值）
      */
-    static String writeBackFromWebView(Activity act) {
+    static void writeBackFromWebView(final Activity act) {
+        // CookieManager 读取放调用线程（UI），文件 IO 放后台。
+        final Map<String, String> web = readWebViewCookies();
+        if (web.isEmpty()) {
+            AppTrace.add("checkin", "WebView 里没读到豆包 cookie，未回写");
+            return;
+        }
+        new Thread(() -> AppTrace.add("checkin",
+                writeBackWithWeb(act, web)),
+                "magpie-doubao-vault").start();
+    }
+
+    private static String writeBackWithWeb(Activity act,
+                                           Map<String, String> web) {
         try {
             List<Acct> accts = loadVaultAccounts(act);
             if (accts.isEmpty()) {
                 return "保管库没有账号，壳内登录态只留 WebView";
-            }
-            Map<String, String> web = readWebViewCookies();
-            if (web.isEmpty()) {
-                return "WebView 里没读到豆包 cookie，未回写";
             }
             Acct target = null;
             if (accts.size() == 1) {

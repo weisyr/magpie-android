@@ -361,7 +361,8 @@ final class CheckinPanel {
                     latch.countDown();
                 }));
         try {
-            latch.await(240, java.util.concurrent.TimeUnit.SECONDS);
+            // 保管库多账号逐个签，每账号最长约 75 秒
+            latch.await(600, java.util.concurrent.TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
             return false;
         }

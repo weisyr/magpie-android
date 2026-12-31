@@ -478,8 +478,7 @@ public final class WebLoginActivity extends Activity {
         ui.removeCallbacks(poll);
         try {
             CookieManager.getInstance().flush();
-            AppTrace.add("checkin",
-                    DoubaoClaim.writeBackFromWebView(this));
+            DoubaoClaim.writeBackFromWebView(this);
         } catch (Throwable ignored) {
         }
         Toast.makeText(this, "豆包已登录，之后会自动静默签到",
