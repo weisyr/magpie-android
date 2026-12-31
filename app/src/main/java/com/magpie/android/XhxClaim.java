@@ -771,12 +771,12 @@ final class XhxClaim {
         }
         if ("already".equals(stage) || bodyCode == 1000204) {
             SignCenter.account(act, "plugin:raccoon", provName, identity,
-                    who, "done", claimedCredit(body), "");
+                    who, "done", claimedCredit(body), "", 0, "积分");
             return;
         }
         if (ok) {
             SignCenter.account(act, "plugin:raccoon", provName, identity,
-                    who, "claimed", claimedCredit(body), "");
+                    who, "claimed", claimedCredit(body), "", 0, "积分");
             return;
         }
         String why = (stage == null ? "" : stage)

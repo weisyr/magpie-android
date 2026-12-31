@@ -494,8 +494,10 @@ final class SignCenter {
             // 已签到，+N 积分）也按同一格式拆开上色。失败等其它记录
             // 保持原来的整行配色（失败整行淡红）。
             boolean creditEntry = "credit".equals(kind)
-                    || entryText.matches("(?s).*\\+\\s*\\d.*积分.*");
-            String[] creditParts = creditEntry ? splitCredit(entryText) : null;
+                    || entryText.matches("(?s).*\\+\\s*\\d.*(?:积分|token).*");
+            String[] creditParts = creditEntry
+                    ? splitCredit(entryText, e.optString("msg", ""),
+                            e.optString("unit", "")) : null;
             TextView text;
             if (creditParts != null) {
                 SpannableString ss = new SpannableString(
@@ -633,6 +635,20 @@ final class SignCenter {
                         String accountKey, String user,
                         String outcome, double credit, String msg,
                         long atMs) {
+        account(ctx, vendorKey, providerName, accountKey, user,
+                outcome, credit, msg, atMs, "");
+    }
+
+    /**
+     * unit 是到账单位的真实来源：核心记录的 unit 字段（插件在领取时
+     * 读站点响应就知道 quota_awarded 是 token、points 是积分），
+     * 没有就传空，显示时再从 msg 文案里读；都读不到就不标单位，
+     * 绝不按供应商名或量级猜。
+     */
+    static void account(Context ctx, String vendorKey, String providerName,
+                        String accountKey, String user,
+                        String outcome, double credit, String msg,
+                        long atMs, String unit) {
         if (ctx == null || outcome == null || outcome.isEmpty()) {
             return;
         }
@@ -692,11 +708,31 @@ final class SignCenter {
                     rest.put(e);
                 }
             }
+            // 今日无活动（inactive）的账号直接不计入日志：不写新条目，
+            // 今天已有的条目（含误记的「签到成功/+N」）一并删掉。
+            // 活动哪天恢复、真签到了，claimed 记录会正常记进来。
+            if ("inactive".equals(outcome)) {
+                if (!mine.isEmpty()) {
+                    long cutoff = now - p.getInt(KEY_KEEP_DAYS, 7)
+                            * 24L * 3600 * 1000;
+                    JSONArray out = new JSONArray();
+                    for (int i = 0; i < rest.length()
+                            && out.length() < MAX_KEEP; i++) {
+                        JSONObject o = rest.optJSONObject(i);
+                        if (o != null && o.optLong("ts") >= cutoff) {
+                            out.put(o);
+                        }
+                    }
+                    p.edit().putString(KEY_LOG, out.toString()).apply();
+                }
+                return;
+            }
             mine.sort((a, b) -> Long.compare(a.optLong("ts"),
                     b.optLong("ts")));
             String curOutcome = null;
             double curCredit = 0;
             String curMsg = "";
+            String curUnit = "";
             long curTs = inTs;
             for (JSONObject e : mine) {
                 String eo = e.optString("outcome", "");
@@ -713,6 +749,10 @@ final class SignCenter {
                         curOutcome, curCredit, eo, ec);
                 if (r.useNewMsg) {
                     curMsg = e.optString("msg", "");
+                    String eu = e.optString("unit", "");
+                    if (!eu.isEmpty()) {
+                        curUnit = eu;
+                    }
                 }
                 if (r.updateTime) {
                     curTs = e.optLong("ts", inTs);
@@ -724,6 +764,9 @@ final class SignCenter {
                     curOutcome, curCredit, outcome, credit);
             if (r.useNewMsg) {
                 curMsg = msg == null ? "" : msg;
+                if (unit != null && !unit.trim().isEmpty()) {
+                    curUnit = unit.trim();
+                }
             }
             if (r.updateTime) {
                 curTs = inTs;
@@ -738,12 +781,13 @@ final class SignCenter {
             entry.put("ts", curTs);
             entry.put("kind", CheckinMerge.kindOf(r.outcome, r.credit));
             entry.put("text", prefix + outcomeText(r.outcome, r.credit,
-                    curMsg));
+                    curMsg, curUnit));
             entry.put("ms", -1);
             entry.put("key", key);
             entry.put("outcome", r.outcome);
             entry.put("credit", r.credit);
             entry.put("msg", curMsg);
+            entry.put("unit", curUnit);
             JSONArray out = new JSONArray();
             long cutoff = now - p.getInt(KEY_KEEP_DAYS, 7)
                     * 24L * 3600 * 1000;
@@ -921,11 +965,17 @@ final class SignCenter {
 
     private static double inferCredit(String text) {
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*积分")
+                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*(亿token|万token|token|积分)")
                 .matcher(text);
         if (m.find()) {
             try {
-                return Double.parseDouble(m.group(1));
+                double v = Double.parseDouble(m.group(1));
+                if ("亿token".equals(m.group(2))) {
+                    v *= 100000000;
+                } else if ("万token".equals(m.group(2))) {
+                    v *= 10000;
+                }
+                return v;
             } catch (Exception ignored) {
             }
         }
@@ -940,9 +990,70 @@ final class SignCenter {
         return lum < 128;
     }
 
-    /** 有积分明细就直接显示「+N积分」，不再带「成功」二字。 */
-    private static String successTag(double credit) {
-        return "+" + numPoints(credit) + "积分";
+    /**
+     * 到账单位，只认真实来源，不猜：先看核心记录的 unit 字段，
+     * 再看插件领取文案 msg 里明写的单位（「获得 1亿token」/
+     * 「+100积分」/「获得 50 额度」）。都读不到返回空，显示时
+     * 只写数字不标单位——按供应商名或量级猜单位迟早猜错。
+     */
+    private static String unitOf(String msg, String unit) {
+        String u = unit == null ? "" : unit.trim().toLowerCase(Locale.US);
+        if (u.contains("token")) {
+            return "token";
+        }
+        if (u.contains("积分") || u.equals("points") || u.equals("point")
+                || u.equals("credits") || u.equals("credit")) {
+            return "积分";
+        }
+        if (u.contains("额度") || u.equals("usd") || u.equals("$")
+                || u.contains("美元")) {
+            return "额度";
+        }
+        if (!u.isEmpty()) {
+            return unit.trim();
+        }
+        String m = msg == null ? "" : msg.toLowerCase(Locale.US);
+        if (m.contains("token")) {
+            return "token";
+        }
+        if (m.contains("积分") || m.contains("points")
+                || m.contains("credits")) {
+            return "积分";
+        }
+        if (m.contains("额度") || m.contains("美元") || m.contains("usd")
+                || m.contains("$")) {
+            return "额度";
+        }
+        return "";
+    }
+
+    /** token 数按中文量级显示：100000000 → 1亿token，1000000 → 100万token。 */
+    private static String tokenText(double credit) {
+        if (credit >= 100000000) {
+            return trimNum(credit / 100000000) + "亿token";
+        }
+        if (credit >= 10000) {
+            return trimNum(credit / 10000) + "万token";
+        }
+        return numPoints(credit) + "token";
+    }
+
+    private static String trimNum(double v) {
+        double r = Math.round(v * 100) / 100.0;
+        if (r == Math.rint(r)) {
+            return String.valueOf((long) r);
+        }
+        return String.valueOf(r);
+    }
+
+    /** 有到账明细就直接显示「+N积分」/「+1亿token」，不再带「成功」二字。 */
+    private static String successTag(double credit, String msg,
+                                     String unit) {
+        String u = unitOf(msg, unit);
+        if ("token".equals(u)) {
+            return "+" + tokenText(credit);
+        }
+        return "+" + numPoints(credit) + u;
     }
 
     /**
@@ -950,7 +1061,8 @@ final class SignCenter {
      * 新格式「X · Y · 成功+N积分」、旧格式「X · Y · 签到成功，+N 积分 /
      * 已签到，+N 积分」及带方括号的过渡格式都归一。认不出返回 null。
      */
-    private static String[] splitCredit(String text) {
+    private static String[] splitCredit(String text, String msg,
+                                        String unit) {
         if (text == null) {
             return null;
         }
@@ -970,23 +1082,40 @@ final class SignCenter {
         // 账号名跟绿色积分之间的「·」分隔换成两个空格
         prefix = prefix.replaceAll("\\s*·\\s*$", "");
         prefix = prefix + "  ";
-        return new String[]{prefix, "+" + numPoints(n) + "积分"};
+        String shownUnit = m.group(2);
+        if (shownUnit.contains("token") && !shownUnit.equals("token")) {
+            // 新文案已是「+1亿token」量级格式，原样显示
+            return new String[]{prefix, "+" + numPoints(n) + shownUnit};
+        }
+        // 存量条目单位以记录里存的 msg/unit 为准：旧版本无条件拼
+        // 「积分」，但条目 msg 里插件文案写了 token 的，渲染时纠正
+        // 成「+1亿token」；msg 也没写单位的，按原文显示，不猜。
+        String realUnit = unitOf(msg, unit);
+        if ("token".equals(realUnit)) {
+            return new String[]{prefix, "+" + tokenText(n)};
+        }
+        if (!realUnit.isEmpty()) {
+            return new String[]{prefix, "+" + numPoints(n) + realUnit};
+        }
+        return new String[]{prefix, "+" + numPoints(n) + shownUnit};
     }
 
-    // 关键词可有可无：新文案只有「+N积分」，旧文案带「签到成功/已签到/已签过/成功」
+    // 关键词可有可无：新文案只有「+N积分」/「+1亿token」，旧文案带
+    // 「签到成功/已签到/已签过/成功」；token 量级文案（亿/万）原样保留
     private static final java.util.regex.Pattern CREDIT_RE =
             java.util.regex.Pattern.compile(
                     "(?:签到成功|已签到|已签过|成功)?\\s*[，,]?\\s*"
-                            + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*积分\\s*"
+                            + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*"
+                            + "(亿token|万token|token|积分)\\s*"
                             + "(?:\\]|】)?\\s*$");
 
     private static String outcomeText(String outcome, double credit,
-                                      String msg) {
+                                      String msg, String unit) {
         switch (outcome) {
             case "claimed":
-                return credit > 0 ? successTag(credit) : "签到成功";
+                return credit > 0 ? successTag(credit, msg, unit) : "签到成功";
             case "done":
-                return credit > 0 ? successTag(credit) : "已签到";
+                return credit > 0 ? successTag(credit, msg, unit) : "已签到";
             case "captcha":
                 return "需要验证码，未领取";
             case "action_required":

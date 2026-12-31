@@ -350,6 +350,7 @@ final class SignAuto {
                                     JSONObject row) {
         String outcome = "failed";
         String msg = "";
+        String unit = "";
         double credit = 0;
         long atMs = 0;
         try {
@@ -369,6 +370,7 @@ final class SignAuto {
                     msg = NativeData.str(rec, "msg", "");
                 }
                 credit = Checkins.creditOf(rec);
+                unit = Checkins.unitOf(rec);
                 atMs = Checkins.atMs(rec);
             } else {
                 msg = r.detail();
@@ -382,7 +384,7 @@ final class SignAuto {
         String who = row != null
                 ? Checkins.displayAccount(row) : item.identity;
         SignCenter.account(act, vendorKeyOf(item), provName,
-                item.identity, who, outcome, credit, msg, atMs);
+                item.identity, who, outcome, credit, msg, atMs, unit);
         return outcome;
     }
 

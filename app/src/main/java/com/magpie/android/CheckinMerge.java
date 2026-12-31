@@ -7,8 +7,8 @@ package com.magpie.android;
  * <p>以前去重键带 outcome 分桶：同一账号「需要验证码」和「签到成功
  * +300」是两条并存，后同步到的 done（credit=0）还会把 +300 的条目
  * 原地覆盖成黑字「已签到」。现在按最终状态归并：一个账号一天只留
- * 一条，等级高的胜出，低等级永远不降级高等级，积分取见过的最大值
- * 不丢失。
+ * 一条，等级高的胜出，低等级永远不降级高等级，可信积分取最大值
+ * 不丢失（非成功记录带的数不算，见 trustedCredit）。
  *
  * <p>等级：claimed/done（真签到了）&gt; captcha/action_required/
  * own-app（等用户处理）&gt; failed（跑了没成）&gt; inactive/
@@ -45,6 +45,23 @@ final class CheckinMerge {
         return "claimed".equals(outcome) || "done".equals(outcome);
     }
 
+    /**
+     * 一条记录真正可信的到账数：只有 claimed/done 的 credit 算数，
+     * inactive/failed 等状态上挂的 amount/credit 是活动配置，
+     * 不是到账，绝不能并进成功记录（2026-12-31 实测：官方签到
+     * 已关闭、卡片「今日无活动」，日志却挂着 +100000000）。
+     *
+     * <p>数值本身不做换算也不设上限：各家单位不同——WorkBuddy 是
+     * 积分、美元额度站是美元、明珠Ai 是 token（一亿 token 是真
+     * 到账），单位由 SignCenter 读记录 unit/msg 显示，数值原样保留。
+     */
+    static double trustedCredit(String outcome, double credit) {
+        if (!isDoneGroup(outcome) || !(credit > 0)) {
+            return 0;
+        }
+        return credit;
+    }
+
     /** 归并结果：胜出的 outcome/credit，以及文本/时间要不要跟着新记录走。 */
     static final class Result {
         final String outcome;
@@ -68,11 +85,25 @@ final class CheckinMerge {
 
     /**
      * 把新记录并进已有条目。oldOutcome 为 null/空表示还没有条目。
-     * 积分永远取最大值：done 同步不带积分时不许把 claimed 的 +N 抹掉。
+     * 积分取可信值里的最大值：done 同步不带积分时不许把 claimed
+     * 的 +N 抹掉；inactive 等非成功记录带的数不算积分（见
+     * trustedCredit），不许污染成功记录。
+     *
+     * <p>例外：最新状态是 inactive/ineligible（今日无活动/不满足
+     * 条件）时，outcome 一并降为 inactive/ineligible 并清掉到账
+     * 数——卡片已标记今日无活动，日志就该记「今日无签到活动」，
+     * 不能还挂「签到成功」或一笔入账（2026-12-31 OmniAi：卡片
+     * 今日无活动，日志先是 +100000000，清数后还剩「签到成功」）。
+     * 之后真有 claimed 记录同步进来，等级更高会重新胜出。
      */
     static Result merge(String oldOutcome, double oldCredit,
                         String newOutcome, double newCredit) {
         String nw = newOutcome == null ? "" : newOutcome;
+        if ("inactive".equals(nw) || "ineligible".equals(nw)) {
+            return new Result(nw, 0, true, true, true);
+        }
+        oldCredit = trustedCredit(oldOutcome, oldCredit);
+        newCredit = trustedCredit(nw, newCredit);
         double credit = Math.max(oldCredit, newCredit);
         if (oldOutcome == null || oldOutcome.isEmpty()) {
             return new Result(nw, credit, true, true, true);

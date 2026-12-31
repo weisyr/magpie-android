@@ -385,28 +385,70 @@ final class Checkins {
         }
     }
 
-    /** 从签到对象里读真实到账积分：credit/points/granted_points，或 msg 里的「+100」。 */
+    /**
+     * 从签到对象里读真实到账积分：credit/points/granted_points，
+     * 或 msg 里的「+100积分」。
+     *
+     * <p>三条防误记（2026-12-31 实测 +100000000积分）：
+     * <ul>
+     *   <li>对象带 outcome 且不是 claimed/done 时一律 0——签到已
+     *       关闭（inactive）的记录上挂的数不是到账；没带 outcome
+     *       的是小浣熊领取响应原文，调用方已确认领取成功才读。</li>
+     *   <li>reward/amount 只在 claimed/done 时读：关闭状态下那是
+     *       活动配置金额；真领取时它可能是到账数（如明珠Ai 的
+     *       一亿 token，数值是真的，只是单位不是积分）。</li>
+     *   <li>msg 只认带单位的「+N积分/token/额度/credits/points」。</li>
+     * </ul>
+     * 数值原样保留，单位读 unit 字段/msg 文案，见 SignCenter。
+     */
     static double creditOf(JSONObject c) {
         if (c == null) {
+            return 0;
+        }
+        String outcome = NativeData.str(c, "outcome", "");
+        if (!outcome.isEmpty() && !CheckinMerge.isDoneGroup(outcome)) {
             return 0;
         }
         for (String k : new String[]{"credit", "points", "granted_points",
                 "grantedPoints", "reward", "amount"}) {
             double v = c.optDouble(k, Double.NaN);
             if (!Double.isNaN(v) && v > 0) {
-                return v;
+                return CheckinMerge.trustedCredit("claimed", v);
             }
         }
         String msg = NativeData.str(c, "msg", "");
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)").matcher(msg);
+                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*(?:积分|credits?|points?)",
+                        java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(msg);
         if (m.find()) {
             try {
-                return Double.parseDouble(m.group(1));
+                return CheckinMerge.trustedCredit("claimed",
+                        Double.parseDouble(m.group(1)));
             } catch (Exception ignored) {
             }
         }
         return 0;
+    }
+
+    /**
+     * 核心签到记录里的到账单位（unit/creditUnit/credit_unit）。
+     * 插件领取时读站点响应就知道单位（quota_awarded 是 token、
+     * points 是积分、amount 是额度），核心协议带上这个字段后
+     * 壳子直接读；现在核心还没带时返回空，SignCenter 再从
+     * msg 文案里读明写的单位，都没有就不标单位，不猜。
+     */
+    static String unitOf(JSONObject c) {
+        if (c == null) {
+            return "";
+        }
+        for (String k : new String[]{"unit", "creditUnit", "credit_unit"}) {
+            String u = NativeData.str(c, k, "");
+            if (!u.trim().isEmpty()) {
+                return u.trim();
+            }
+        }
+        return "";
     }
 
     /**
@@ -547,7 +589,7 @@ final class Checkins {
             SignCenter.account(ctx, vendorKey, displayProvider(q),
                     harvestQuota(ctx, q),
                     who, outcome, creditOf(c),
-                    NativeData.str(c, "msg", ""), atMs(c));
+                    NativeData.str(c, "msg", ""), atMs(c), unitOf(c));
         }
         if (!purgeNames.isEmpty()) {
             SignCenter.purgeTodayByProvider(ctx, purgeNames);
@@ -716,7 +758,7 @@ final class Checkins {
             }
             SignCenter.account(ctx, vendorKey, provName, dedupeId,
                     who, outcome, credit,
-                    NativeData.str(r, "msg", ""), at);
+                    NativeData.str(r, "msg", ""), at, unitOf(r));
         }
     }
 
@@ -972,7 +1014,7 @@ final class Checkins {
                     identity, who,
                     NativeData.str(r, "outcome", ""),
                     creditOf(r),
-                    NativeData.str(r, "msg", ""), atMs(r));
+                    NativeData.str(r, "msg", ""), atMs(r), unitOf(r));
         }
     }
 
