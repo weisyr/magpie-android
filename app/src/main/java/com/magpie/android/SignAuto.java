@@ -518,6 +518,15 @@ final class SignAuto {
             Activity act, JSONObject state, JSONArray quotas) {
         String today = Checkins.todayBeijing();
         JSONObject disk = Checkins.diskRecords(act);
+        // 供应商开/关状态：已关闭的供应商不自动签到
+        JSONObject providers = null;
+        try {
+            MagpieApi.Result pr = MagpieApi.providersLast(act);
+            if (pr != null && pr.ok()) {
+                providers = pr.json();
+            }
+        } catch (Throwable ignored) {
+        }
         Map<String, Boolean> switches = Checkins.switches(state);
         // checkinAccounts：key → on（账号级开关，含额度失败关停）
         Map<String, Boolean> accountOn = new HashMap<>();
@@ -562,6 +571,11 @@ final class SignAuto {
                     || Checkins.isRaccoon(by);
             boolean doubao = Checkins.isDoubao(provider)
                     || Checkins.isDoubao(by);
+            if (Checkins.providerOff(providers, provider)
+                    || Checkins.providerOff(providers, by)) {
+                // 用户关掉的供应商（已关闭）不自动签到
+                continue;
+            }
             if (!Checkins.isCapable(state, provider, by)) {
                 continue;
             }

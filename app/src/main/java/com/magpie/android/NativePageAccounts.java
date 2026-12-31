@@ -888,6 +888,8 @@ final class NativePageAccounts extends NativePage {
         order.addAll(pluginOnly);
         // 只显示具备自动签到且有有效账号登录的供应商
         order.removeIf(v -> !checkinHasLoggedAccount(v));
+        // 用户在网页关掉的供应商（已关闭）不进自动签到名单
+        order.removeIf(this::checkinProviderOff);
         // 全部账号额度读取失败的供应商不进自动签到名单
         java.util.Set<String> failedOnly =
                 Checkins.quotaFailedOnlyVendors(lastQuotas);
@@ -896,6 +898,22 @@ final class NativePageAccounts extends NativePage {
                     Checkins.normalizeCheckinId(v))));
         }
         return order;
+    }
+
+    /** 核心供应商列表里这家是否已关闭（off）：关掉的不进签到名单。 */
+    private boolean checkinProviderOff(String vendor) {
+        boolean any = false;
+        for (String id : Checkins.providerIdsOf(vendor)) {
+            JSONObject p = providersById.get(id);
+            if (p == null) {
+                continue;
+            }
+            any = true;
+            if (!NativeData.flag(p, "off")) {
+                return false;
+            }
+        }
+        return any;
     }
 
     /** 这家有没有有效已登录账号（checkinAccounts 或 quotas 签到行）。 */

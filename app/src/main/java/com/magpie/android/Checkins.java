@@ -287,6 +287,62 @@ final class Checkins {
     }
 
     /**
+     * 签到供应商 id → 核心供应商 id 的候选列表：插件/中转直接用归一 id；
+     * 内置四家要带上对应插件层 id（trae → trae-cn 等）。
+     */
+    static String[] providerIdsOf(String vendor) {
+        String id = normalizeCheckinId(vendor);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (!id.isEmpty()) {
+            out.add(id);
+        }
+        for (String v : inheritedIdsOf(vendorOf(id))) {
+            if (!out.contains(v)) {
+                out.add(v);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /**
+     * 这个签到供应商在核心供应商列表里是否已被用户关闭（off）。
+     * 已关闭的供应商不显示在签到列表里，也不自动签到。
+     */
+    static boolean providerOff(JSONObject prov, String vendor) {
+        if (prov == null) {
+            return false;
+        }
+        JSONArray arr = NativeData.arr(prov, "providers");
+        if (arr == null || arr.length() == 0) {
+            return false;
+        }
+        String[] want = providerIdsOf(vendor);
+        boolean any = false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject p = NativeData.at(arr, i);
+            if (p == null) {
+                continue;
+            }
+            String pid = NativeData.str(p, "id", "");
+            boolean hit = false;
+            for (String w : want) {
+                if (w.equals(pid)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) {
+                continue;
+            }
+            any = true;
+            if (!NativeData.flag(p, "off")) {
+                return false;
+            }
+        }
+        return any;
+    }
+
+    /**
      * 豆包工作：插件声明了 auth.checkin，但它的代签要开无头
      * Chrome/Edge，手机上起不来；壳子读保管库 cookie 用隐藏
      * WebView 点活动页卡片代签（DoubaoClaim），不走核心单签。

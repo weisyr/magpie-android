@@ -416,6 +416,10 @@ final class CheckinPanel {
                 if (failedOnly.contains(Checkins.vendorOf(pid))) {
                     continue;
                 }
+                if (Checkins.providerOff(prov, pid)) {
+                    // 用户已关闭的供应商不进签到名单
+                    continue;
+                }
                 if (Checkins.isCheckinVendor(state, pid)) {
                     out.add(pid);
                 }
