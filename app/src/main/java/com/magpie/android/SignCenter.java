@@ -775,8 +775,9 @@ final class SignCenter {
             boolean dupWho = who.equalsIgnoreCase(prov)
                     || who.equalsIgnoreCase(vendorId)
                     || who.equalsIgnoreCase(Checkins.vendorOf(vendorId));
-            String prefix = dupWho ? prov + " · "
-                    : prov + " · " + who + " · ";
+            // 账号名后面用两个空格接状态，不再显示「·」
+            String prefix = dupWho ? prov + "  "
+                    : prov + " · " + who + "  ";
             JSONObject entry = new JSONObject();
             entry.put("ts", curTs);
             entry.put("kind", CheckinMerge.kindOf(r.outcome, r.credit));
@@ -931,7 +932,8 @@ final class SignCenter {
         String et = e.optString("text", "");
         return et.startsWith(prov + " · ")
                 && ((identity.length() >= 3 && et.contains(identity))
-                        || et.contains(" · " + who + " · "));
+                        || et.contains(" · " + who + " · ")
+                        || et.contains(" · " + who + "  "));
     }
 
     /** 旧条目没存 outcome 时从文本反推（只用于归并旧分桶条目）。 */
@@ -1053,6 +1055,9 @@ final class SignCenter {
         if ("token".equals(u)) {
             return "+" + tokenText(credit);
         }
+        if (u.isEmpty()) {
+            u = "积分";
+        }
         return "+" + numPoints(credit) + u;
     }
 
@@ -1079,10 +1084,11 @@ final class SignCenter {
         String prefix = text.substring(0, m.start());
         // 过渡格式在「成功」前有 '[', 把它从前缀里去掉
         prefix = prefix.replaceAll("\\s*[\\[【]\\s*$", "");
-        // 账号名跟绿色积分之间的「·」分隔换成两个空格
+        // 账号名跟绿色数额之间统一留两个空格（兼容旧的「·」分隔）
         prefix = prefix.replaceAll("\\s*·\\s*$", "");
+        prefix = prefix.replaceAll("\\s+$", "");
         prefix = prefix + "  ";
-        String shownUnit = m.group(2);
+        String shownUnit = m.group(2) == null ? "" : m.group(2);
         if (shownUnit.contains("token") && !shownUnit.equals("token")) {
             // 新文案已是「+1亿token」量级格式，原样显示
             return new String[]{prefix, "+" + numPoints(n) + shownUnit};
@@ -1097,6 +1103,9 @@ final class SignCenter {
         if (!realUnit.isEmpty()) {
             return new String[]{prefix, "+" + numPoints(n) + realUnit};
         }
+        if (shownUnit.isEmpty()) {
+            shownUnit = "积分";
+        }
         return new String[]{prefix, "+" + numPoints(n) + shownUnit};
     }
 
@@ -1105,8 +1114,8 @@ final class SignCenter {
     private static final java.util.regex.Pattern CREDIT_RE =
             java.util.regex.Pattern.compile(
                     "(?:签到成功|已签到|已签过|成功)?\\s*[，,]?\\s*"
-                            + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*"
-                            + "(亿token|万token|token|积分)\\s*"
+                            + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)"
+                            + "(?:\\s*(亿token|万token|token|积分))?\\s*"
                             + "(?:\\]|】)?\\s*$");
 
     private static String outcomeText(String outcome, double credit,
@@ -1166,7 +1175,8 @@ final class SignCenter {
                 if (isToday) {
                     for (String name : provNames) {
                         if (!name.isEmpty()
-                                && et.startsWith(name + " · ")) {
+                                && (et.startsWith(name + " · ")
+                                        || et.startsWith(name + "  "))) {
                             drop = true;
                             break;
                         }
