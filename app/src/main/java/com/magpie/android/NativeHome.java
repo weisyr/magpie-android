@@ -260,9 +260,8 @@ public class NativeHome extends Activity {
         applyHideFromRecents(this, Prefs.hideFromRecents(this));
         startGateway();
         pollGateway();
-        // WorkBuddy 登录保活：token 剩不到 20 天时主动续期。
-        // 放在 startGateway 之后：先让网关起来，保活走后台线程不挡启动。
-        WbKeepalive.maybeRun(this);
+        // WorkBuddy 续期已交给插件宿主自己处理（WbKeepalive 停用）：
+        // 壳再并发刷新会和插件抢轮换的 refresh token，把账号判成掉线。
         if (savedInstanceState != null) {
             tab = savedInstanceState.getInt("tab", TAB_OVERVIEW);
         } else {
@@ -285,12 +284,11 @@ public class NativeHome extends Activity {
                 }
             }
         }, 4200);
-        // 签到站自动执行：启动后检查一遍，缺什么补什么（仅在「自动」模式）
+        // 自动签到队列：启动后检查一遍，缺什么补什么
         try {
             uiHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    WbAuto.onLaunch(NativeHome.this);
                     SignAuto.onLaunch(NativeHome.this);
                 }
             }, 6000);
@@ -459,9 +457,8 @@ public class NativeHome extends Activity {
             // 前台打开就要所见即所得：不走 30s TTL，强制拉一次
             p.forceRefreshOnReturn();
         }
-        // 自动模式：回前台补一次检查（30 分钟内不重复）
+        // 自动模式：回前台补一次检查
         try {
-            WbAuto.onResume(this);
             SignAuto.onResume(this);
         } catch (Throwable ignored) {
         }

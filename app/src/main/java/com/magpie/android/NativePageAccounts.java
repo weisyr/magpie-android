@@ -693,13 +693,6 @@ final class NativePageAccounts extends NativePage {
         autoPill.addView(sub, slp);
         bar.addView(new View(host), new LinearLayout.LayoutParams(0, ui.dp(1), 1f));
 
-        // 「WB签到站」入口顶到最右（原来「设置」的位置），右内边距交给 bar 自己的 13dp
-        TextView wbEntry = ui.text("WB签到站", 13, M3.ON_SURFACE, false);
-        wbEntry.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGH), 999));
-        ui.noWrap(wbEntry);
-        wbEntry.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
-        wbEntry.setOnClickListener(v -> WbCenter.show(host, ui));
-        bar.addView(wbEntry);
         // ☰ 日志入口（账号日志：积分使用/签到记录）
         TextView logEntry = ui.text("日志", 13, M3.ON_SURFACE, false);
         logEntry.setBackground(ui.round(ui.col(M3.SURFACE_CONTAINER_HIGH), 999));
