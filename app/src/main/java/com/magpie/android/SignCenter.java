@@ -413,6 +413,10 @@ final class SignCenter {
                     sum.addView(row);
                 }
                 body.addView(sum);
+                if (rows.length() == 0) {
+                    // 没记录时明细白卡片不显示（只剩一条空卡片很难看）
+                    return;
+                }
                 // 明细
                 LinearLayout card = SheetKit.whiteCard(act, ui);
                 card.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
@@ -476,11 +480,21 @@ final class SignCenter {
                     12.5f, M3.ON_SURFACE_VARIANT, false));
             return;
         }
+        // 按时间倒序（最新的在最上面）
+        java.util.List<JSONObject> sorted = new java.util.ArrayList<>();
+        for (int i = 0; i < log.length(); i++) {
+            JSONObject e = log.optJSONObject(i);
+            if (e != null) {
+                sorted.add(e);
+            }
+        }
+        java.util.Collections.sort(sorted, (a, b) ->
+                Long.compare(b.optLong("ts"), a.optLong("ts")));
         LinearLayout card = SheetKit.whiteCard(act, ui);
         card.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
-        int show = Math.min(log.length(), MAX_SHOW);
+        int show = Math.min(sorted.size(), MAX_SHOW);
         for (int i = 0; i < show; i++) {
-            JSONObject e = log.optJSONObject(i);
+            JSONObject e = sorted.get(i);
             if (e == null) {
                 continue;
             }
@@ -511,8 +525,16 @@ final class SignCenter {
                 ss.setSpan(new ForegroundColorSpan(
                                 Pastel.fg(act, Pastel.MINT)), cut, ss.length(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ss.setSpan(new StyleSpan(Typeface.BOLD), cut, ss.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                // 「+」不加粗，后面的数额保持原样加粗
+                int boldFrom = cut;
+                if (boldFrom < ss.length()
+                        && ss.charAt(boldFrom) == '+') {
+                    boldFrom++;
+                }
+                if (boldFrom < ss.length()) {
+                    ss.setSpan(new StyleSpan(Typeface.BOLD), boldFrom,
+                            ss.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
                 text = ui.text("", 13, M3.ON_SURFACE, false);
                 text.setText(ss);
             } else {
