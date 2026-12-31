@@ -3564,7 +3564,10 @@ final class NativePageAccounts extends NativePage {
         String unit = Zh.of(NativeData.str(win, "unit", ""));
 
         LinearLayout head = ui.row();
-        head.addView(ui.text(name, 14.5f, M3.ON_SURFACE, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 名字里带（）/() 时，括号和里面的内容不加粗、用常规小描述字号
+        TextView nameView = ui.text("", 14.5f, M3.ON_SURFACE, false);
+        nameView.setText(quotaNameSpan(name, 14.5f, 12f));
+        head.addView(nameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         String right;
         int color;
@@ -3620,6 +3623,41 @@ final class NativePageAccounts extends NativePage {
             box.addView(s);
         }
         return box;
+    }
+
+    /**
+     * 额度窗口名：常规部分加粗；带（）/() 时括号和里面内容不加粗、
+     * 字号缩小到小描述字号。
+     */
+    private static CharSequence quotaNameSpan(String name,
+                                                            float baseSp,
+                                                            float smallSp) {
+        if (name == null) {
+            return "";
+        }
+        int open = name.indexOf('（');
+        int half = name.indexOf('(');
+        if (half >= 0 && (open < 0 || half < open)) {
+            open = half;
+        }
+        android.text.SpannableString ss =
+                new android.text.SpannableString(name);
+        if (open < 0) {
+            // 没括号：整段保持原来的加粗
+            ss.setSpan(new android.text.style.StyleSpan(
+                            android.graphics.Typeface.BOLD), 0, name.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            return ss;
+        }
+        if (open > 0) {
+            ss.setSpan(new android.text.style.StyleSpan(
+                            android.graphics.Typeface.BOLD), 0, open,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        ss.setSpan(new android.text.style.RelativeSizeSpan(
+                        smallSp / baseSp), open, name.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
     }
 
     /** 大数缩写：200000000 → 200M（窄卡里必须缩，否则数字把标题顶没）。 */
