@@ -269,9 +269,17 @@ final class NativePageAccounts extends NativePage {
                 // 刷新，providers 只用来标开关状态。以前强刷时改走 providersFull
                 // （全量模型表，可能十几秒），导致整页要等它，明显变慢。
                 MagpieApi.Result pr = MagpieApi.providersLast(host, psTimeout);
-                if ((pr == null || !pr.ok()) && forcedVisible) {
-                    // 没有 last 快照（从没打开过网页供应商页）才退回全量
-                    pr = MagpieApi.providersFull(host);
+                // ?last=1 没快照时核心返回 HTTP 200 + "null"（全新启动，或
+                // 内核升级后缓存里有旧版本的 providers-state.json），pr.ok()
+                // 仍是 true。以前只在 !ok() 时回退全量，导致 providersById
+                // 一直为空：账号卡片拿不到 logins/keyList，展开里的
+                // 「设为首选」、首选角标、停用/启用、掉线提醒全部消失。
+                // 快照为空就回退全量，不再依赖 forcedVisible。
+                if (pr == null || !pr.ok() || pr.json() == null) {
+                    MagpieApi.Result full = MagpieApi.providersFull(host);
+                    if (full != null && full.ok() && full.json() != null) {
+                        pr = full;
+                    }
                 }
                 provRef[0] = pr;
                 // 现算状态：?last=1 的签到结果是旧快照，签到后看不到今天的结果
