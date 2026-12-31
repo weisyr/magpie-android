@@ -100,6 +100,16 @@ final class CheckinMerge {
                         String newOutcome, double newCredit) {
         String nw = newOutcome == null ? "" : newOutcome;
         if ("inactive".equals(nw) || "ineligible".equals(nw)) {
+            // 例外的例外：已经真签到并带到账数（claimed+credit，
+            // 如壳子点卡片抓到回执 +200）时，后同步进来的
+            // inactive/ineligible（核心在手机上跑插件代签失败
+            // 记的）绝不降级、绝不抹金额。
+            if ("claimed".equals(oldOutcome)
+                    && trustedCredit(oldOutcome, oldCredit) > 0) {
+                return new Result(oldOutcome,
+                        trustedCredit(oldOutcome, oldCredit),
+                        false, false, false);
+            }
             return new Result(nw, 0, true, true, true);
         }
         oldCredit = trustedCredit(oldOutcome, oldCredit);

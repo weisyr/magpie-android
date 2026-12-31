@@ -247,6 +247,8 @@ final class SignAuto {
             }
             String outcome = item.raccoon
                     ? claimRaccoon(act, item, row)
+                    : item.doubao
+                    ? claimDoubao(act, item, row)
                     : pressCore(act, item, row);
             run.report(outcome);
             disk = Checkins.diskRecords(act);
@@ -434,6 +436,50 @@ final class SignAuto {
     }
 
     /**
+     * 豆包单账号静默签到，在 UI 线程跑、队列线程等结果。
+     * 壳子读插件保管库 cookie 灌隐藏 WebView 点活动页卡片
+     * （DoubaoClaim）；不走核心单签——插件代签要开无头
+     * Chrome/Edge，手机上起不来，核心调了只会失败。结果日志
+     * 由 DoubaoClaim 逐账号记；没启动起来（正忙）由这里记
+     * 一条 failed。失败 30 分钟节流在 DoubaoClaim 里。
+     */
+    private static String claimDoubao(final Activity act,
+                                      CheckinQueue.Item item,
+                                      JSONObject row) {
+        final String who = row == null ? item.identity
+                : Checkins.displayAccount(row);
+        final String provName = row == null ? "豆包工作"
+                : Checkins.displayProvider(row);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] outcome = {"failed"};
+        final boolean[] started = {false};
+        act.runOnUiThread(() -> {
+            started[0] = DoubaoClaim.claimAuto(act, item.identity,
+                    who, provName, (o, m) -> {
+                        outcome[0] = o == null || o.isEmpty()
+                                ? "failed" : o;
+                        latch.countDown();
+                    });
+            if (!started[0]) {
+                latch.countDown();
+            }
+        });
+        boolean finished;
+        try {
+            finished = latch.await(120, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            finished = false;
+        }
+        if (finished && started[0]) {
+            return outcome[0];
+        }
+        String why = !finished ? "timeout" : "豆包签到没启动（正忙）";
+        SignCenter.account(act, "plugin:doubao", provName,
+                item.identity, who, "failed", 0, why);
+        return "failed";
+    }
+
+    /**
      * 组装队列候选：quotas 行（正主）+ checkinAccounts 里没
      * quotas 行的账号 + plugin-auth 里没对上 quotas 行的小浣熊
      * 账号。筛选/排序/去重在 CheckinQueue.plan。
@@ -484,10 +530,12 @@ final class SignAuto {
             String user = NativeData.str(row, "user", "");
             boolean raccoon = Checkins.isRaccoon(provider)
                     || Checkins.isRaccoon(by);
+            boolean doubao = Checkins.isDoubao(provider)
+                    || Checkins.isDoubao(by);
             if (!Checkins.isCapable(state, provider, by)) {
                 continue;
             }
-            if (key.isEmpty() && !raccoon) {
+            if (key.isEmpty() && !raccoon && !doubao) {
                 // 没账号键就没法单签这个账号，不入队
                 continue;
             }
@@ -497,6 +545,7 @@ final class SignAuto {
             c.by = by;
             c.key = key;
             c.raccoon = raccoon;
+            c.doubao = doubao;
             c.capable = true;
             c.quotaFailed = Checkins.quotaFailed(row);
             c.switchOn = switchOn(switches, accountOn, provider, by,

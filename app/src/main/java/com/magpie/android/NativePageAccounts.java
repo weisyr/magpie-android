@@ -2375,6 +2375,27 @@ final class NativePageAccounts extends NativePage {
             if (checkinBusy.contains(providerId)) {
                 return;
             }
+            if (Checkins.isDoubao(providerId)) {
+                // 手动也静默签：读保管库 cookie 灌隐藏 WebView 点
+                // 活动页卡片；保管库读不到/cookie 失效才开壳内登录。
+                checkinBusy.add(providerId);
+                refresh(true);
+                DoubaoClaim.claimManualAll(host, (outcome, msg) -> {
+                    checkinBusy.remove(providerId);
+                    if ("claimed".equals(outcome)
+                            || "done".equals(outcome)) {
+                        host.toastPublic("豆包签到成功");
+                    } else if ("action_required".equals(outcome)) {
+                        host.toastPublic(msg);
+                        DoubaoClaim.openLogin(host);
+                    } else {
+                        host.toastPublic("签到未成功：" + msg);
+                    }
+                    invalidate();
+                    refresh(true);
+                });
+                return;
+            }
             if (Checkins.isRaccoon(providerId)) {
                 // 手动也静默领取（不弹网页界面）：隐藏 WebView 跑完直接把
                 // 每个账号的结果记进签到日志；核心状态由 XhxClaim 刷新。

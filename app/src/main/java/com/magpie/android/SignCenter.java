@@ -44,6 +44,8 @@ final class SignCenter {
     private static final String KEY_LOG = "log_v2";
     private static final String KEY_KEEP_DAYS = "keep_days";
     private static final int MAX_KEEP = 5000;
+    /** 日志读-归并-写全程串行：同步线程与签到回调并发时防丢更新。 */
+    private static final Object LOG_LOCK = new Object();
     private static final int MAX_SHOW = 200;
 
     private static Activity act;
@@ -595,6 +597,8 @@ final class SignCenter {
             case "xiaohuanxiong":
             case "sensenova":
                 return "商汤小浣熊";
+            case "doubao":
+                return "豆包工作";
             default:
                 return NativeData.pretty(v);
         }
@@ -649,6 +653,18 @@ final class SignCenter {
                         String accountKey, String user,
                         String outcome, double credit, String msg,
                         long atMs, String unit) {
+        synchronized (LOG_LOCK) {
+            accountLocked(ctx, vendorKey, providerName, accountKey,
+                    user, outcome, credit, msg, atMs, unit);
+        }
+    }
+
+    private static void accountLocked(Context ctx, String vendorKey,
+                                      String providerName,
+                                      String accountKey, String user,
+                                      String outcome, double credit,
+                                      String msg, long atMs,
+                                      String unit) {
         if (ctx == null || outcome == null || outcome.isEmpty()) {
             return;
         }
@@ -712,6 +728,18 @@ final class SignCenter {
             // 今天已有的条目（含误记的「签到成功/+N」）一并删掉。
             // 活动哪天恢复、真签到了，claimed 记录会正常记进来。
             if ("inactive".equals(outcome)) {
+                boolean keepClaimed = false;
+                for (JSONObject e : mine) {
+                    if ("claimed".equals(e.optString("outcome", ""))
+                            && e.optDouble("credit", 0) > 0) {
+                        keepClaimed = true;
+                        break;
+                    }
+                }
+                if (keepClaimed) {
+                    // 已真签到带到账数：inactive 同步不许删条目
+                    return;
+                }
                 if (!mine.isEmpty()) {
                     long cutoff = now - p.getInt(KEY_KEEP_DAYS, 7)
                             * 24L * 3600 * 1000;
@@ -967,7 +995,7 @@ final class SignCenter {
 
     private static double inferCredit(String text) {
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*(亿token|万token|token|积分)")
+                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*(亿token|万token|token|积分|额度)")
                 .matcher(text);
         if (m.find()) {
             try {
@@ -1115,7 +1143,7 @@ final class SignCenter {
             java.util.regex.Pattern.compile(
                     "(?:签到成功|已签到|已签过|成功)?\\s*[，,]?\\s*"
                             + "(?:\\[|【)?\\s*\\+\\s*([0-9]+(?:\\.[0-9]+)?)"
-                            + "(?:\\s*(亿token|万token|token|积分))?\\s*"
+                            + "(?:\\s*(亿token|万token|token|积分|额度))?\\s*"
                             + "(?:\\]|】)?\\s*$");
 
     private static String outcomeText(String outcome, double credit,
@@ -1150,6 +1178,13 @@ final class SignCenter {
      */
     static void purgeTodayByProvider(Context ctx,
                                      java.util.Set<String> provNames) {
+        synchronized (LOG_LOCK) {
+            purgeTodayByProviderLocked(ctx, provNames);
+        }
+    }
+
+    private static void purgeTodayByProviderLocked(
+            Context ctx, java.util.Set<String> provNames) {
         if (ctx == null || provNames == null || provNames.isEmpty()) {
             return;
         }
@@ -1172,7 +1207,12 @@ final class SignCenter {
                         f.format(new java.util.Date(e.optLong("ts"))));
                 String et = e.optString("text", "");
                 boolean drop = false;
-                if (isToday) {
+                // 真签到带到账数的条目永不 purge：能力门控误判
+                // （id 写法对不上）也不能把 +N 抹成「已签到」。
+                boolean keepClaimed = CheckinMerge.isDoneGroup(
+                        e.optString("outcome", ""))
+                        && e.optDouble("credit", 0) > 0;
+                if (isToday && !keepClaimed) {
                     for (String name : provNames) {
                         if (!name.isEmpty()
                                 && (et.startsWith(name + " · ")
@@ -1208,6 +1248,13 @@ final class SignCenter {
     /** 记一条日志。kind: ok/fail/info/credit，key 为签到去重键（可空）。 */
     static void log(Context ctx, String kind, String text, long ms,
                     String key) {
+        synchronized (LOG_LOCK) {
+            logLocked(ctx, kind, text, ms, key);
+        }
+    }
+
+    private static void logLocked(Context ctx, String kind, String text,
+                                  long ms, String key) {
         try {
             SharedPreferences p = ctx.getSharedPreferences(PREF,
                     Context.MODE_PRIVATE);

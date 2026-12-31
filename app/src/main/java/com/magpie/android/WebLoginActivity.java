@@ -81,7 +81,33 @@ public final class WebLoginActivity extends Activity {
             if (grabbed) {
                 return;
             }
-            if ("mclaw".equals(provider)) {
+            if ("doubao".equals(provider)) {
+                // 豆包兜底登录：活动页签到卡片出现 = 已登录，
+                // cookie 回写插件保管库供静默签用，不写 token
+                // 文件。卡片只对带 SamanthaDoubao 标记的
+                // 电脑版 UA 渲染（见 DoubaoClaim）。
+                WebView w = web;
+                if (w != null) {
+                    w.evaluateJavascript(
+                            "(function(){try{"
+                            + "if(location.hostname.indexOf('accounts.')===0)"
+                            + "return false;"
+                            + "var c=document.querySelector("
+                            + "'[data-reward-code=\"daily_signin\"]');"
+                            + "if(!c)return false;"
+                            + "var b=c.querySelector('button');"
+                            + "if(!b)return true;"
+                            + "var t=String(b.innerText||b.textContent||'');"
+                            + "return /签到|领取|已完成|明日/.test(t);"
+                            + "}catch(e){return false;}})()",
+                            value -> {
+                                if (!grabbed
+                                        && "true".equals(value)) {
+                                    doubaoLoggedIn();
+                                }
+                            });
+                }
+            } else if ("mclaw".equals(provider)) {
                 String cookie = readMclawCookie(url);
                 if (cookie != null && !cookie.isEmpty()) {
                     success(cookie, mclawExpiresMs);
@@ -185,7 +211,11 @@ public final class WebLoginActivity extends Activity {
                 Pastel.hueFor("登录"), 30, 15);
         hintCard.addView(iconBox, new LinearLayout.LayoutParams(uiKit.dp(30), uiKit.dp(30)));
         TextView hint = new TextView(this);
-        hint.setText("登录完成后会自动完成授权，窗口随即关闭。\n"
+        hint.setText("doubao".equals(provider)
+                ? "在壳内登录一次豆包，登录态会留给静默签到用。\n"
+                + "看到活动页的签到卡片后窗口自动关闭；也可以直接返回，"
+                + "之后点『补签』。"
+                : "登录完成后会自动完成授权，窗口随即关闭。\n"
                 + "请先在供应商页点『登录』（插件开始等待），再回到这里在 App 内登录。");
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -196,7 +226,7 @@ public final class WebLoginActivity extends Activity {
         hintCard.addView(hint);
         root.addView(hintCard);
 
-        if ("mclaw".equals(provider)) {
+        if ("mclaw".equals(provider) || "doubao".equals(provider)) {
             CookieManager.getInstance().setAcceptCookie(true);
         }
         web = new WebView(this);
@@ -211,7 +241,16 @@ public final class WebLoginActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         // 所有 provider 一律桌面 Chrome UA（登录页嗅探手机 UA 会去拉 App，桌面 UA 才走网页登录）
-        s.setUserAgentString(UA_DESKTOP_CHROME);
+        // 豆包还要带电脑版标记，活动页才渲染签到卡片
+        s.setUserAgentString("doubao".equals(provider)
+                ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.33.3"
+                : UA_DESKTOP_CHROME);
+        if ("doubao".equals(provider)) {
+            CookieManager.getInstance()
+                    .setAcceptThirdPartyCookies(web, true);
+        }
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
@@ -424,6 +463,29 @@ public final class WebLoginActivity extends Activity {
             }
         }
         return null;
+    }
+
+    /**
+     * 豆包兜底登录完成：把新 cookie 回写插件保管库（壳内登录
+     * 直接修复保管库，插件下次重启也受益），刷盘后关窗，
+     * 不写 token 文件。回写结果只记日志，不挡关窗。
+     */
+    private void doubaoLoggedIn() {
+        if (grabbed) {
+            return;
+        }
+        grabbed = true;
+        ui.removeCallbacks(poll);
+        try {
+            CookieManager.getInstance().flush();
+            AppTrace.add("checkin",
+                    DoubaoClaim.writeBackFromWebView(this));
+        } catch (Throwable ignored) {
+        }
+        Toast.makeText(this, "豆包已登录，之后会自动静默签到",
+                Toast.LENGTH_SHORT).show();
+        destroyWeb();
+        finish();
     }
 
     private void success(String tok, long expiresMs) {

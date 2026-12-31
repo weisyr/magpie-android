@@ -98,6 +98,18 @@ final class CheckinPanel {
                             }
                         }
                         for (String pid : duePids) {
+                            if (Checkins.isDoubao(pid)) {
+                                // 豆包走壳的隐藏 WebView 点卡片
+                                // （读保管库 cookie，不弹网页）
+                                if (claimDoubaoBlocking(host)) {
+                                    ok++;
+                                    errs.remove(pid);
+                                } else {
+                                    bad++;
+                                    errs.put(pid, "豆包签到未成功，详见签到记录");
+                                }
+                                continue;
+                            }
                             if (Checkins.isRaccoon(pid)) {
                                 // 小浣熊走壳的隐藏 WebView 领取（不弹网页）
                                 if (claimRaccoonBlocking(host)) {
@@ -244,6 +256,35 @@ final class CheckinPanel {
             final LinearLayout btn = ui.actionButton(0, "补签", 0, true);
             btn.setOnClickListener(v -> {
                 ui.setActionEnabled(btn, false);
+                if (Checkins.isDoubao(pid)) {
+                    // 壳自己用隐藏 WebView 签（读保管库 cookie）；
+                    // 保管库读不到/cookie 失效时打开壳内登录兜底
+                    DoubaoClaim.claimManualAll(host, (outcome, msg) ->
+                            host.bg(() -> {
+                        JSONObject stNow = Checkins.fetchState(host);
+                        host.post(() -> {
+                            if (stNow != null) {
+                                stateRef[0] = stNow;
+                            }
+                            if ("claimed".equals(outcome)
+                                    || "done".equals(outcome)) {
+                                errs.remove(pid);
+                                android.widget.Toast.makeText(host,
+                                        "已签到",
+                                        android.widget.Toast
+                                                .LENGTH_SHORT).show();
+                            } else if ("action_required"
+                                    .equals(outcome)) {
+                                errs.put(pid, msg);
+                                DoubaoClaim.openLogin(host);
+                            } else {
+                                errs.put(pid, "签到未成功：" + msg);
+                            }
+                            renderRef[0].run();
+                        });
+                    }));
+                    return;
+                }
                 if (Checkins.isRaccoon(pid)) {
                     // 壳自己用隐藏 WebView 领，不弹网页界面
                     XhxClaim.claimSilent(host, (ok, msg) -> host.bg(() -> {
@@ -284,6 +325,21 @@ final class CheckinPanel {
             row.addView(btn);
         }
 
+        if (Checkins.isDoubao(pid) && !noAcct) {
+            // 兜底入口：保管库 cookie 失效/读不到时在壳内登录一次。
+            // 平时静默签读保管库，这个按钮不用点。
+            final LinearLayout loginBtn =
+                    ui.actionButton(0, "登录", 1, true);
+            LinearLayout.LayoutParams lbp = new LinearLayout
+                    .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lbp.leftMargin = ui.dp(6);
+            loginBtn.setLayoutParams(lbp);
+            loginBtn.setOnClickListener(v ->
+                    DoubaoClaim.openLogin(host));
+            row.addView(loginBtn);
+        }
+
         String err = errs.get(pid);
         if (err != null && !err.isEmpty()) {
             TextView e = ui.text(err, 12, M3.ERROR, false);
@@ -291,6 +347,25 @@ final class CheckinPanel {
             item.addView(e);
         }
         return item;
+    }
+
+    /** 在后台线程等豆包静默签到的结果（DoubaoClaim 要在主线程跑 WebView）。 */
+    private static boolean claimDoubaoBlocking(final NativeHome host) {
+        final boolean[] ok = {false};
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        host.post(() -> DoubaoClaim.claimManualAll(host,
+                (outcome, msg) -> {
+                    ok[0] = "claimed".equals(outcome)
+                            || "done".equals(outcome);
+                    latch.countDown();
+                }));
+        try {
+            latch.await(240, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            return false;
+        }
+        return ok[0];
     }
 
     /** 在后台线程等小浣熊静默领取的结果（XhxClaim 要在主线程跑 WebView）。 */

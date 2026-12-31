@@ -50,6 +50,9 @@ final class CheckinQueue {
         String key;
         /** 小浣熊走壳子滑块领取，不走核心单账号接口。 */
         boolean raccoon;
+        /** 豆包走壳子隐藏 WebView 点卡片，不走核心单账号接口
+         *  （插件代签要无头浏览器，手机上起不来）。 */
+        boolean doubao;
         boolean capable;
         boolean switchOn;
         boolean quotaFailed;
@@ -65,6 +68,7 @@ final class CheckinQueue {
         final String by;
         final String key;
         final boolean raccoon;
+        final boolean doubao;
 
         Item(Candidate c) {
             this.providerId = c.providerId;
@@ -73,6 +77,7 @@ final class CheckinQueue {
             this.by = c.by;
             this.key = c.key;
             this.raccoon = c.raccoon;
+            this.doubao = c.doubao;
         }
     }
 
@@ -103,9 +108,14 @@ final class CheckinQueue {
                 continue;
             }
             // 核心账号要人处理的终局当天不再执行；小浣熊的
-            // captcha 正是壳子滑块领取要解决的，照常入队。
-            if (!c.raccoon && ("captcha".equals(o)
-                    || "action_required".equals(o)
+            // captcha 正是壳子滑块领取要解决的，照常入队。豆包
+            // 同理照常入队（核心记的 captcha/失败正是壳子代签
+            // 要解决的），但 action_required（cookie 失效/需
+            // 手动登录）当天终局，手动补签入口还在。
+            if ("action_required".equals(o) && !c.raccoon) {
+                continue;
+            }
+            if (!c.raccoon && !c.doubao && ("captcha".equals(o)
                     || "own-app".equals(o))) {
                 continue;
             }
@@ -131,6 +141,15 @@ final class CheckinQueue {
      * 壳子滑块领取就是执行本身，失败了下一遍继续领。
      */
     static int classify(String outcome, boolean raccoon) {
+        return classify(outcome, raccoon, false);
+    }
+
+    /**
+     * 豆包：captcha/own-app 不是终局（壳子代签就是执行本身），
+     * action_required（cookie 失效/对不上账号）当天终局等手动。
+     */
+    static int classify(String outcome, boolean raccoon,
+                        boolean doubao) {
         if (outcome == null) {
             return DEFER;
         }
@@ -139,8 +158,9 @@ final class CheckinQueue {
             case "done":
                 return DONE;
             case "captcha":
-            case "action_required":
             case "own-app":
+                return (raccoon || doubao) ? DEFER : TERMINAL;
+            case "action_required":
                 return raccoon ? DEFER : TERMINAL;
             case "inactive":
             case "ineligible":
@@ -196,7 +216,8 @@ final class CheckinQueue {
             }
             String o = outcome == null || outcome.isEmpty()
                     ? "failed" : outcome;
-            if (classify(o, current.raccoon) == DEFER) {
+            if (classify(o, current.raccoon, current.doubao)
+                    == DEFER) {
                 deferred.add(current);
             } else {
                 finals.put(current.queueId, o);

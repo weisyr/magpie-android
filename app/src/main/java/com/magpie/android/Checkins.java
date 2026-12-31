@@ -232,6 +232,13 @@ final class Checkins {
 
     /** 这家供应商有没有签到能力（内置四家，或核心声明数组里有它）。 */
     static boolean isCheckinVendor(JSONObject state, String providerId) {
+        // 豆包与小浣熊同理：壳子代签，核心声明数组里 id 写法
+        // （插件包名/provider id）对不上时也不能判成没签到能力，
+        // 否则 logQuotas 会把壳子记的 claimed+额度条目 purge 掉，
+        // 再由核心 done 记录以原时间戳补回黑字「已签到」。
+        if (isDoubao(providerId) || isRaccoon(providerId)) {
+            return true;
+        }
         if (builtinApi(vendorOf(providerId)) != null) {
             return true;
         }
@@ -245,7 +252,8 @@ final class Checkins {
     /** 这家到底有没有签到能力（内置四家/小浣熊壳领/核心声明）。 */
     static boolean isCapable(JSONObject state, String providerId,
                              String by) {
-        if (isRaccoon(providerId) || isRaccoon(by)) {
+        if (isRaccoon(providerId) || isRaccoon(by)
+                || isDoubao(providerId) || isDoubao(by)) {
             return true;
         }
         if (builtinApi(vendorOf(normalizeCheckinId(providerId))) != null
@@ -278,6 +286,17 @@ final class Checkins {
                 || p.contains("sensenova");
     }
 
+    /**
+     * 豆包工作：插件声明了 auth.checkin，但它的代签要开无头
+     * Chrome/Edge，手机上起不来；壳子读保管库 cookie 用隐藏
+     * WebView 点活动页卡片代签（DoubaoClaim），不走核心单签。
+     */
+    static boolean isDoubao(String providerId) {
+        String p = normalizeCheckinId(providerId);
+        return p.equals("doubao") || p.startsWith("doubao#")
+                || p.contains("doubao-work");
+    }
+
     /** 账号身份键：checkinKey 的后半段（形如 workbuddy#gms2eq），没有就用 user。 */
     static String identityOf(String checkinKey, String user) {
         String ck = checkinKey == null ? "" : checkinKey.trim();
@@ -300,6 +319,9 @@ final class Checkins {
         String id = normalizeCheckinId(providerOrBy);
         if (isRaccoon(id)) {
             return "raccoon";
+        }
+        if (isDoubao(id)) {
+            return "plugin:doubao";
         }
         return vendorOf(id).toLowerCase(Locale.US);
     }
@@ -1167,6 +1189,13 @@ final class Checkins {
      */
     static void markPluginCheckinDone(Context ctx, String pluginId,
                                       java.util.List<String> authKeys) {
+        markPluginCheckinDone(ctx, pluginId, authKeys,
+                "今日每日积分已领取");
+    }
+
+    static void markPluginCheckinDone(Context ctx, String pluginId,
+                                      java.util.List<String> authKeys,
+                                      String msg) {
         if (pluginId == null || pluginId.isEmpty()
                 || authKeys == null || authKeys.isEmpty()) {
             return;
@@ -1202,7 +1231,7 @@ final class Checkins {
                 rec.put("day", day);
                 rec.put("at", now);
                 rec.put("outcome", "done");
-                rec.put("msg", "今日每日积分已领取");
+                rec.put("msg", msg);
                 rec.put("claimed", now);
                 rec.remove("until");
                 rec.remove("offline");
