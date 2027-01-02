@@ -268,6 +268,18 @@ final class SignAuto {
                 }
             }
             JSONObject row = rowByQueueId.get(item.queueId);
+            // 按下前按最新 state 复核一次能力：组队后状态可能已变，或某行的 by
+            // 在组队时误借了别家能力。没声明签到能力的账号绝不签、也不记 failed。
+            if (!item.raccoon && !item.doubao) {
+                JSONObject stNow = state != null ? state : Checkins.fetchStateLast(act);
+                String rowProv = row != null ? NativeData.str(row, "provider", "") : item.providerId;
+                if (stNow == null
+                        || !Checkins.isCapable(stNow, item.providerId, "")
+                        || !Checkins.isCapable(stNow, rowProv, "")) {
+                    run.report("ineligible");
+                    continue;
+                }
+            }
             // 执行前再查：核心每日循环可能刚把这个账号签了。
             // 落盘记录/本地日志任一是 claimed/done 就跳过，
             // 当天成功过的永不重触发。

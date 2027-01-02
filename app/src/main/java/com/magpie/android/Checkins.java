@@ -669,6 +669,14 @@ final class Checkins {
                 continue;
             }
             String vendorKey = !by.isEmpty() ? by : vendorOf(provider);
+            // 小浣熊壳子用 XhxClaim 隐藏 WebView 领取，它的失败已经直接写日志、
+            // 从不会写进核心 checkin 存储。核心 checkin 里的 raccoon failed
+            // 全部来自核心自己又跑了一遍插件浏览器签到（Android 上必败，
+            // 如 Unsupported platform: android），不记进壳的签到日志。
+            if ((isRaccoon(provider) || isRaccoon(by))
+                    && "failed".equals(outcome)) {
+                continue;
+            }
             SignCenter.account(ctx, vendorKey, displayProvider(q),
                     harvestQuota(ctx, q),
                     who, outcome, creditOf(c),
@@ -786,6 +794,9 @@ final class Checkins {
             }
             int bar = k.indexOf('|');
             String prefix = bar > 0 ? k.substring(0, bar) : k;
+            if (isRaccoon(prefix) && "failed".equals(outcome)) {
+                continue;
+            }
             String identity = identityOf(k, "");
             if (!isCapable(state, prefix, identity)
                     && !isCapable(state, identity, prefix)) {
@@ -1044,11 +1055,21 @@ final class Checkins {
 
     /** 把核心返回的 WorkBuddyCheckin[] 逐账号记进签到日志。 */
     static void logResults(Context ctx, String vendorKey, JSONArray rs) {
-        logResults(ctx, vendorKey, null, rs);
+        logResults(ctx, vendorKey, null, rs, null);
     }
 
     static void logResults(Context ctx, String vendorKey, String providerName,
                            JSONArray rs) {
+        logResults(ctx, vendorKey, providerName, rs, null);
+    }
+
+    /**
+     * 记核心签到结果——按被记录供应商自身的 vendorKey 过能力门控。
+     * state 为 null 时只有内置四家/豆包/小浣熊能过（isCapable 本身兜底）；
+     * 插件/中转必须有核心 checkinPlugins/checkinRelays 声明才记。
+     */
+    static void logResults(Context ctx, String vendorKey, String providerName,
+                           JSONArray rs, JSONObject state) {
         if (rs == null) {
             return;
         }
@@ -1056,6 +1077,13 @@ final class Checkins {
         for (int i = 0; i < rs.length(); i++) {
             JSONObject r = NativeData.at(rs, i);
             if (r == null) {
+                continue;
+            }
+            if (!isCapable(state, vendorKey, "")) {
+                continue;
+            }
+            if (isRaccoon(vendorKey)
+                    && "failed".equals(NativeData.str(r, "outcome", ""))) {
                 continue;
             }
             String day = NativeData.str(r, "day", "");
@@ -1176,6 +1204,47 @@ final class Checkins {
             }
             logState(ctx, st);
             logDisk(ctx, diskRecords(ctx), quotas, st);
+            purgeNonCapableToday(ctx, st);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 清掉今天日志键里属于「没有签到能力的供应商」的误记条目（如 Muse AI）。
+     * state 读不到时绝不清（防止把真记录误删）；豆包/小浣熊壳代签永不删。
+     * 按条目 key 的 vendor 段判，不依赖显示名（重命名/同名都不会误伤）。
+     */
+    private static void purgeNonCapableToday(Context ctx, JSONObject st) {
+        if (ctx == null || st == null) {
+            return;
+        }
+        // 声明数组本身没读到时（例如 /api/settings 超时没合并进 state），
+        // 分不清「没声明」和「没拿到」，绝不清历史记录。
+        if (st.optJSONArray("checkinPlugins") == null
+                && st.optJSONArray("checkinRelays") == null) {
+            return;
+        }
+        try {
+            SignCenter.purgeTodayByFilter(ctx, (vp, e) -> {
+                if (vp == null || vp.isEmpty()) {
+                    return true; // 无 key 的旧条目交给按供应商名的清理处理
+                }
+                if (isRaccoon(vp)) {
+                    // 只删核心插件浏览器签到失败后误吞进来的条目（带插件失败模板
+                    // 或 Unsupported platform 特征）；壳 XhxClaim 自己记的领取失败保留。
+                    String o = e.optString("outcome", "");
+                    String m = e.optString("msg", "") + " " + e.optString("text", "");
+                    if ("failed".equals(o) && (m.contains("领取每日积分失败")
+                            || m.contains("Unsupported platform"))) {
+                        return false;
+                    }
+                    return true;
+                }
+                if (isDoubao(vp)) {
+                    return true;
+                }
+                return isCapable(st, vp, "");
+            });
         } catch (Throwable ignored) {
         }
     }
@@ -1187,11 +1256,11 @@ final class Checkins {
         }
         try {
             for (String[] b : BUILTIN) {
-                logResults(ctx, b[0], st.optJSONArray(b[1]));
+                logResults(ctx, b[0], null, st.optJSONArray(b[1]), st);
             }
             // 插件与中转都是核心声明的签到能力，两路都记；
             // 小浣熊也记：XhxClaim 记的是领取动作，这里补的是核心
-            // 记录，归并后同一账号一天只留最终状态一条。
+            // 记录，归并后同一账号一天只留最终状态一条。统一过 isCapable 门控。
             for (String[] src : new String[][]{
                     {"checkinPlugins", "plugin:"},
                     {"checkinRelays", "relay:"}}) {
@@ -1210,11 +1279,13 @@ final class Checkins {
                     }
                     logResults(ctx, src[1] + id,
                             NativeData.str(p, "name", ""),
-                            p.optJSONArray("checkins"));
+                            p.optJSONArray("checkins"), st);
                 }
             }
         } catch (Throwable ignored) {
         }
+        // 顺手清理历史已误写进来的非能力供应商条目：进账号页/同步时都会调到这里
+        purgeNonCapableToday(ctx, st);
     }
 
     /**
@@ -1385,6 +1456,15 @@ final class Checkins {
     static String checkinNow(Context ctx, String providerId, JSONObject[] stateOut) {
         String vendor = vendorOf(providerId);
         String api = builtinApi(vendor);
+        // 没声明签到能力的插件/中转绝不发签到请求（补签按钮/手动入口以前不判能力，
+        // 直接打给核心，失败后还被下面 logResults 记成「签到失败」）。
+        JSONObject before = (stateOut != null && stateOut.length > 0 && stateOut[0] != null)
+                ? stateOut[0] : fetchStateLast(ctx);
+        if (!isCapable(before, providerId, "")
+                || (before == null && api == null && !isDoubao(providerId)
+                        && !isRaccoon(providerId))) {
+            return "这家没有签到能力";
+        }
         String path;
         String body = null;
         if (api != null) {
@@ -1403,9 +1483,10 @@ final class Checkins {
             return r.why();
         }
         // 逐账号记签到日志（所有供应商通用；同结果一天只记一次）
-        logResults(ctx, vendorOf(providerId), r.array());
         // 签完重读 state（?last=1 是旧快照，要用现算的）
         JSONObject fresh = fetchState(ctx);
+        logResults(ctx, vendorOf(providerId), null, r.array(),
+                fresh != null ? fresh : before);
         if (fresh != null) {
             stateOut[0] = fresh;
             logState(ctx, fresh);
