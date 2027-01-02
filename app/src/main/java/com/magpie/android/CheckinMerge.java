@@ -130,17 +130,51 @@ final class CheckinMerge {
         }
         if (isDoneGroup(oldOutcome)) {
             // claimed 与 done 是同一件事：任一是 claimed 就显示 claimed，
-            // 积分取最大；时间保留先签到的那次（claimed 胜出时刻）
+            // 积分取最大；时间保留先签到的那次（claimed 胜出时刻）。
+            // 新记录带来更大真实积分时连 msg/unit 一起换，保证单位对得上。
             String merged = ("claimed".equals(oldOutcome)
                     || "claimed".equals(nw)) ? "claimed" : "done";
             boolean outcomeChanged = !merged.equals(oldOutcome);
+            boolean betterCredit = credit > oldCredit && newCredit > 0;
             return new Result(merged, credit,
-                    outcomeChanged || credit > oldCredit,
-                    outcomeChanged, false);
+                    outcomeChanged || betterCredit || credit > 0,
+                    outcomeChanged, betterCredit);
         }
         // 同等级非 done：最新一条说了算（failed 换失败原因、
         // captcha 换 own-app 等），时间跟着走
         return new Result(nw, credit, true, true, true);
+    }
+
+    private static final java.util.regex.Pattern AMOUNT_RE =
+            java.util.regex.Pattern.compile(
+                    "\\+\\s*([0-9]+(?:\\.[0-9]+)?)\\s*"
+                            + "(亿token|万token|token|积分|额度|credits?|points?)",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 从文本（msg 或已渲染的日志 text）解析「+N积分 / +1亿token / +100credits」
+     * 的真实数额；亿/万 token 折成基础 token 数值。解析不到返回 0。
+     */
+    static double parseAmount(String s) {
+        if (s == null || s.isEmpty()) {
+            return 0;
+        }
+        java.util.regex.Matcher m = AMOUNT_RE.matcher(s);
+        if (!m.find()) {
+            return 0;
+        }
+        try {
+            double v = Double.parseDouble(m.group(1));
+            String u = m.group(2).toLowerCase(java.util.Locale.US);
+            if (u.startsWith("亿")) {
+                v *= 100000000d;
+            } else if (u.startsWith("万")) {
+                v *= 10000d;
+            }
+            return v > 0 ? v : 0;
+        } catch (Exception ignored) {
+            return 0;
+        }
     }
 
     /** outcome + credit → 日志 kind（credit 绿 / ok / fail / info）。 */

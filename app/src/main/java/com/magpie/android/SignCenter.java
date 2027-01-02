@@ -187,6 +187,10 @@ final class SignCenter {
             } catch (Throwable ignored) {
             }
         }
+        try {
+            normalizeCheckinLogs(act);
+        } catch (Throwable ignored) {
+        }
         dlg.show();
         renderAll();
         // 打开日志页先扫一遍核心状态，把核心自己签的其它供应商也补进签到记录
@@ -681,6 +685,155 @@ final class SignCenter {
         }
     }
 
+    private static void addLower(java.util.Set<String> out, String v) {
+        if (v != null && !v.trim().isEmpty()) {
+            out.add(v.trim().toLowerCase(Locale.US));
+        }
+    }
+
+    private static void collectIds(Context ctx, String fam,
+                                   java.util.Set<String> out,
+                                   String... vals) {
+        if (vals == null) {
+            return;
+        }
+        for (String v : vals) {
+            addLower(out, v);
+        }
+        if (ctx == null) {
+            return;
+        }
+        try {
+            for (String v : vals) {
+                if (v == null || v.trim().isEmpty()) {
+                    continue;
+                }
+                java.util.List<String> one = new java.util.ArrayList<>();
+                one.add(v);
+                String canon = AccountRename.lookupNames(ctx, fam, one);
+                if (canon != null) {
+                    addLower(out, canon);
+                    java.util.Set<String> nv =
+                            AccountRename.nameVariants(ctx, fam, canon);
+                    if (nv != null) {
+                        for (String x : nv) {
+                            addLower(out, x);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** key 的 vendor 段归一（兼容 plugin:/relay: 前缀与内置名，大小写不敏感）。 */
+    private static String vendorSegNorm(String seg) {
+        if (seg == null) {
+            return "";
+        }
+        String s = seg.trim();
+        if (s.startsWith("plugin:") || s.startsWith("relay:")) {
+            s = s.substring(s.indexOf(':') + 1);
+        }
+        return Checkins.vendorOf(s).toLowerCase(Locale.US);
+    }
+
+    private static boolean sameAccountToday(JSONObject e,
+                                            String vendorNorm,
+                                            java.util.Set<String> idsLower,
+                                            String today) {
+        if (e == null) {
+            return false;
+        }
+        String[] parts = e.optString("key", "").split("\\|", -1);
+        if (parts.length >= 3) {
+            if (!today.equals(parts[0])
+                    || !vendorNorm.equals(vendorSegNorm(parts[1]))) {
+                return false;
+            }
+            if (idsLower.contains(parts[2].toLowerCase(Locale.US))) {
+                return true;
+            }
+            String eid = e.optString("id", "").trim();
+            return !eid.isEmpty()
+                    && idsLower.contains(eid.toLowerCase(Locale.US));
+        }
+        String eid = e.optString("id", "").trim();
+        return !eid.isEmpty()
+                && idsLower.contains(eid.toLowerCase(Locale.US));
+    }
+
+    private static double entryCredit(JSONObject e, String outcome) {
+        double c = e.optDouble("credit", 0);
+        double a = Math.max(CheckinMerge.parseAmount(e.optString("text", "")),
+                CheckinMerge.parseAmount(e.optString("msg", "")));
+        c = Math.max(c, a);
+        return CheckinMerge.isDoneGroup(outcome)
+                ? CheckinMerge.trustedCredit("claimed", c) : 0;
+    }
+
+    private static String unitHint(String unit, String msg, String text) {
+        if (unit != null && !unit.trim().isEmpty()) {
+            return unit.trim();
+        }
+        String s = (msg == null ? "" : msg) + " "
+                + (text == null ? "" : text);
+        if (s.toLowerCase(Locale.US).contains("token")) {
+            return "token";
+        }
+        if (s.contains("额度")) {
+            return "额度";
+        }
+        if (s.contains("积分")) {
+            return "积分";
+        }
+        return "";
+    }
+
+    private static String prefixFor(String prov, String who, String oldText) {
+        if (prov != null && !prov.trim().isEmpty()) {
+            String p = prov.trim();
+            String w = who == null ? "" : who.trim();
+            boolean dupWho = w.isEmpty() || w.equalsIgnoreCase(p);
+            return dupWho ? p + "  " : p + " · " + w + "  ";
+        }
+        String t = oldText == null ? "" : oldText;
+        String[] marks = {"签到失败", "签到成功", "已签到", "需要验证码",
+                "需要手动处理", "需在官方", "不满足签到条件", "今日无签到活动", "+"};
+        int at = -1;
+        for (String m : marks) {
+            int i = t.indexOf(m);
+            if (i >= 0 && (at < 0 || i < at)) {
+                at = i;
+            }
+        }
+        if (at > 0) {
+            return t.substring(0, at).replaceAll("[\\s·，,]+$", "") + "  ";
+        }
+        return null;
+    }
+
+    private static String buildLogText(String prov, String who, String oldText,
+                                       String outcome, double credit,
+                                       String msg, String unit) {
+        // 旧失败记录 msg 为空、原因只在 text 里：保留原文本只补后缀，不吞原因
+        if ("failed".equals(outcome)
+                && (msg == null || msg.isEmpty()) && oldText != null
+                && oldText.contains("签到失败")) {
+            String t = oldText;
+            int cut = t.indexOf("(等待重试)");
+            String base = (cut >= 0 ? t.substring(0, cut) : t)
+                    .replaceAll("\\s+$", "");
+            return base + "(等待重试)";
+        }
+        String prefix = prefixFor(prov, who, oldText);
+        String body = outcomeText(outcome, credit, msg, unit);
+        if (prefix == null) {
+            return body;
+        }
+        return prefix + body;
+    }
+
     private static void accountLocked(Context ctx, String vendorKey,
                                       String providerName,
                                       String accountKey, String user,
@@ -698,25 +851,25 @@ final class SignCenter {
                 ? providerTitle(vendorKey) : providerName.trim();
         String identity = accountKey == null || accountKey.trim().isEmpty()
                 ? who : accountKey.trim();
-        // 名字变体全部登记并统一 canonical：哪边读到 alias、
-        // hash、手机号，日志都归到同一个账号一条。
+        String fam = Checkins.familyOf(vendorKey);
         java.util.List<String> nameVars = new java.util.ArrayList<>();
         nameVars.add(identity);
         nameVars.add(who);
-        identity = AccountRename.harvestNames(ctx,
-                Checkins.familyOf(vendorKey), identity, nameVars,
-                accountKey != null && !accountKey.trim().isEmpty());
-        // 一天一账号一条：键不带 outcome。大小写不敏感，
-        // ZCode/zcode 两种写法同一账号只记一条。
+        identity = AccountRename.harvestNames(ctx, fam, identity,
+                nameVars, accountKey != null && !accountKey.trim().isEmpty());
         String vendorId = vendorKey == null ? ""
                 : (vendorKey.startsWith("plugin:")
                         ? vendorKey.substring("plugin:".length())
                         : vendorKey.startsWith("relay:")
                                 ? vendorKey.substring("relay:".length())
                                 : vendorKey);
+        String vendorNorm = vendorSegNorm(vendorId);
         String key = Checkins.todayBeijing() + "|"
                 + Checkins.vendorOf(vendorId).toLowerCase(Locale.US)
                 + "|" + identity.toLowerCase(Locale.US);
+        java.util.Set<String> idsLower = new java.util.HashSet<>();
+        collectIds(ctx, fam, idsLower, identity, who, accountKey);
+
         long now = System.currentTimeMillis();
         long inTs = atMs > 0 && atMs <= now + 5 * 60 * 1000L ? atMs : now;
         try {
@@ -724,8 +877,6 @@ final class SignCenter {
                     Context.MODE_PRIVATE);
             JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
             String today = Checkins.todayBeijing();
-            // 收集这个账号今天已有的全部条目（含旧版分桶键、没存键的
-            // 旧条目），按时间顺序归并成最终状态后只留一条。
             java.util.List<JSONObject> mine =
                     new java.util.ArrayList<>();
             JSONArray rest = new JSONArray();
@@ -736,8 +887,8 @@ final class SignCenter {
                     continue;
                 }
                 if (isEntryOf(e, key, prov, identity, who, today)
-                        || isVariantEntryOf(ctx, e, vendorKey, identity,
-                                today)) {
+                        || isVariantEntryOf(ctx, e, vendorKey, identity, today)
+                        || sameAccountToday(e, vendorNorm, idsLower, today)) {
                     if (insertAt < 0) {
                         insertAt = rest.length();
                     }
@@ -746,22 +897,17 @@ final class SignCenter {
                     rest.put(e);
                 }
             }
-            // 今日无活动（inactive）的账号直接不计入日志：不写新条目，
-            // 今天已有的条目（含误记的「签到成功/+N」）一并删掉。
-            // 活动哪天恢复、真签到了，claimed 记录会正常记进来。
             if ("inactive".equals(outcome)) {
                 boolean keepClaimed = false;
                 for (JSONObject e : mine) {
                     String eo = e.optString("outcome", "");
                     if (CheckinMerge.isDoneGroup(eo)
-                            && CheckinMerge.trustedCredit(eo,
-                            e.optDouble("credit", 0)) > 0) {
+                            && entryCredit(e, eo) > 0) {
                         keepClaimed = true;
                         break;
                     }
                 }
                 if (keepClaimed) {
-                    // 已真签到带到账数：inactive 同步不许删条目
                     return;
                 }
                 if (!mine.isEmpty()) {
@@ -788,23 +934,25 @@ final class SignCenter {
             long curTs = inTs;
             for (JSONObject e : mine) {
                 String eo = e.optString("outcome", "");
-                double ec = e.optDouble("credit", 0);
                 if (eo.isEmpty()) {
                     eo = inferOutcome(e.optString("text", ""));
-                    ec = Math.max(ec, inferCredit(
-                            e.optString("text", "")));
                 }
                 if (eo.isEmpty()) {
                     continue;
                 }
+                double ec = entryCredit(e, eo);
                 CheckinMerge.Result r = CheckinMerge.merge(
                         curOutcome, curCredit, eo, ec);
+                String eu = e.optString("unit", "");
                 if (r.useNewMsg) {
-                    curMsg = e.optString("msg", "");
-                    String eu = e.optString("unit", "");
-                    if (!eu.isEmpty()) {
-                        curUnit = eu;
+                    String em = e.optString("msg", "");
+                    if (!em.isEmpty() || !curMsg.isEmpty()) {
+                        curMsg = em;
                     }
+                    curUnit = unitHint(eu, em, e.optString("text", ""));
+                } else if (curUnit.isEmpty()) {
+                    curUnit = unitHint(eu, e.optString("msg", ""),
+                            e.optString("text", ""));
                 }
                 if (r.updateTime) {
                     curTs = e.optLong("ts", inTs);
@@ -812,53 +960,82 @@ final class SignCenter {
                 curOutcome = r.outcome;
                 curCredit = r.credit;
             }
+            double inCredit = credit;
+            if (CheckinMerge.isDoneGroup(outcome) && inCredit <= 0) {
+                inCredit = CheckinMerge.parseAmount(msg);
+            }
             CheckinMerge.Result r = CheckinMerge.merge(
-                    curOutcome, curCredit, outcome, credit);
+                    curOutcome, curCredit, outcome, inCredit);
             if (r.useNewMsg) {
-                curMsg = msg == null ? "" : msg;
-                if (unit != null && !unit.trim().isEmpty()) {
-                    curUnit = unit.trim();
+                if (msg != null) {
+                    curMsg = msg;
                 }
+                curUnit = unitHint(unit, msg, null);
+            } else if (curUnit.isEmpty()) {
+                curUnit = unitHint(unit, msg, null);
             }
             if (r.updateTime) {
                 curTs = inTs;
             }
-            // 账号名与供应商名/供应商 id 重复时不写两遍（omniai · omniai）
-            boolean dupWho = who.equalsIgnoreCase(prov)
-                    || who.equalsIgnoreCase(vendorId)
-                    || who.equalsIgnoreCase(Checkins.vendorOf(vendorId));
-            // 账号名后面用两个空格接状态，不再显示「·」
-            String prefix = dupWho ? prov + "  "
-                    : prov + " · " + who + "  ";
+            // 成功记录若这次没带到账数但以前记到过，保底显示真实到账数
+            if (CheckinMerge.isDoneGroup(r.outcome) && r.credit <= 0) {
+                double known = knownTodayCreditLocked(ctx, vendorNorm, idsLower,
+                        today, p);
+                if (known > 0) {
+                    r = new CheckinMerge.Result(r.outcome, known,
+                            true, false, false);
+                }
+            }
             JSONObject entry = new JSONObject();
             entry.put("ts", curTs);
             entry.put("kind", CheckinMerge.kindOf(r.outcome, r.credit));
-            entry.put("text", prefix + outcomeText(r.outcome, r.credit,
-                    curMsg, curUnit));
+            entry.put("text", buildLogText(prov, who, null, r.outcome,
+                    r.credit, curMsg, curUnit));
             entry.put("ms", -1);
             entry.put("key", key);
             entry.put("outcome", r.outcome);
             entry.put("credit", r.credit);
             entry.put("msg", curMsg);
             entry.put("unit", curUnit);
+            entry.put("prov", prov);
+            entry.put("id", identity);
+            entry.put("who", who);
+
             JSONArray out = new JSONArray();
             long cutoff = now - p.getInt(KEY_KEEP_DAYS, 7)
                     * 24L * 3600 * 1000;
+            boolean isSuccess = CheckinMerge.isDoneGroup(r.outcome);
             boolean inserted = false;
             for (int i = 0; i < rest.length()
                     && out.length() < MAX_KEEP; i++) {
-                if (!inserted && i == insertAt) {
+                JSONObject o = rest.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                // 签到成功后，同账号的任何失败过程条目一律清掉；
+                // 其它残余的重复成功条目也一并收掉，只留这一条。
+                if (sameAccountToday(o, vendorNorm, idsLower, today)) {
+                    if (insertAt <= i) {
+                        // 位置已在 mine 合并时记录，不重复插
+                    }
+                    continue;
+                }
+                if (isSuccess && !CheckinMerge.isDoneGroup(
+                        o.optString("outcome", ""))
+                        && sameAccountTextHint(o, prov, who, today)) {
+                    continue;
+                }
+                if (!inserted && insertAt >= 0 && i == insertAt
+                        && out.length() < MAX_KEEP) {
                     out.put(entry);
                     inserted = true;
                 }
-                JSONObject o = rest.optJSONObject(i);
-                if (o != null && o.optLong("ts") >= cutoff) {
+                if (o.optLong("ts") >= cutoff) {
                     out.put(o);
                 }
             }
-            if (!inserted && out.length() < MAX_KEEP) {
-                // 新条目或旧条目全在尾部：按时间插到合适位置，
-                // 日志保持新→旧顺序，记录时间是真实签到时间。
+            if (!inserted) {
+                // 保持按时间倒序（新→旧），与列表渲染一致
                 JSONArray sorted = new JSONArray();
                 boolean placed = false;
                 for (int i = 0; i < out.length(); i++) {
@@ -872,13 +1049,225 @@ final class SignCenter {
                         sorted.put(o);
                     }
                 }
-                if (!placed) {
+                if (!placed && sorted.length() < MAX_KEEP) {
                     sorted.put(entry);
                 }
                 out = sorted;
             }
             p.edit().putString(KEY_LOG, out.toString()).apply();
         } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean sameAccountTextHint(JSONObject e, String prov,
+                                               String who, String today) {
+        if (e == null || prov == null || prov.isEmpty()
+                || who == null || who.length() < 2) {
+            return false;
+        }
+        String t = e.optString("text", "");
+        return t.startsWith(prov + " · " + who)
+                || t.startsWith(prov + "  " + who);
+    }
+
+    private static double knownTodayCreditLocked(Context ctx,
+                                                 String vendorNorm,
+                                                 java.util.Set<String> idsLower,
+                                                 String today,
+                                                 SharedPreferences p) {
+        double best = 0;
+        try {
+            JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+            for (int i = 0; i < log.length(); i++) {
+                JSONObject e = log.optJSONObject(i);
+                if (e == null || !sameAccountToday(e, vendorNorm, idsLower, today)) {
+                    continue;
+                }
+                String eo = e.optString("outcome", "");
+                if (eo.isEmpty()) {
+                    eo = inferOutcome(e.optString("text", ""));
+                }
+                best = Math.max(best, entryCredit(e, eo));
+            }
+        } catch (Exception ignored) {
+        }
+        return best;
+    }
+
+    /** 查询该账号今天在本地日志里已知的最大真实到账数（供 already 领取复用）。 */
+    static double knownTodayCredit(Context ctx, String vendorKey,
+                                   String identity, String who) {
+        if (ctx == null) {
+            return 0;
+        }
+        synchronized (LOG_LOCK) {
+            try {
+                String fam = Checkins.familyOf(vendorKey);
+                java.util.Set<String> idsLower = new java.util.HashSet<>();
+                collectIds(ctx, fam, idsLower, identity, who);
+                String vendorNorm = vendorSegNorm(vendorKey);
+                SharedPreferences p = ctx.getSharedPreferences(PREF,
+                        Context.MODE_PRIVATE);
+                return knownTodayCreditLocked(ctx, vendorNorm, idsLower,
+                        Checkins.todayBeijing(), p);
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 打开日志页 / 每次同步后幂等整理今日日志：
+     * - 成功记录补上从 text/msg 漏存的 credit，保证金额文案不丢；
+     * - failed 记录统一带 (等待重试)；
+     * - 同一账号今天多条记录归并为一条：已有成功（done 组）时只留成功，
+     *   失败过程记录全部删除；同组多次失败也只留最新一条。
+     */
+    static void normalizeCheckinLogs(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        synchronized (LOG_LOCK) {
+            try {
+                SharedPreferences p = ctx.getSharedPreferences(PREF,
+                        Context.MODE_PRIVATE);
+                String before = p.getString(KEY_LOG, "[]");
+                JSONArray log = new JSONArray(before);
+                String today = Checkins.todayBeijing();
+                java.util.List<JSONObject> outList =
+                        new java.util.ArrayList<>();
+                java.util.Map<String, Integer> idxByGroup =
+                        new java.util.HashMap<>();
+                for (int i = 0; i < log.length(); i++) {
+                    JSONObject e = log.optJSONObject(i);
+                    if (e == null) {
+                        continue;
+                    }
+                    JSONObject u = normalizeStoredEntry(e);
+                    String[] parts = u.optString("key", "").split("\\|", -1);
+                    boolean isToday = parts.length >= 3
+                            && today.equals(parts[0]);
+                    String gkey = null;
+                    if (isToday) {
+                        String fam = Checkins.familyOf(parts[1]);
+                        String idPart = parts[2];
+                        try {
+                            String canon = AccountRename.lookupNames(ctx,
+                                    fam, java.util.Collections.singleton(idPart));
+                            if (canon != null) {
+                                idPart = canon;
+                            } else if (!u.optString("id", "").isEmpty()) {
+                                idPart = u.optString("id", "");
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        gkey = vendorSegNorm(parts[1]) + "|"
+                                + idPart.toLowerCase(Locale.US);
+                    }
+                    Integer oldIdx = gkey == null ? null : idxByGroup.get(gkey);
+                    if (oldIdx == null) {
+                        if (gkey != null) {
+                            idxByGroup.put(gkey, outList.size());
+                        }
+                        outList.add(u);
+                    } else {
+                        outList.set(oldIdx, mergeTwoStored(outList.get(oldIdx), u));
+                    }
+                }
+                JSONArray arr = new JSONArray();
+                for (JSONObject o : outList) {
+                    arr.put(o);
+                }
+                String after = arr.toString();
+                if (!after.equals(before)) {
+                    p.edit().putString(KEY_LOG, after).apply();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static JSONObject normalizeStoredEntry(JSONObject e) throws Exception {
+        JSONObject u = new JSONObject(e.toString());
+        String eo = u.optString("outcome", "");
+        if (eo.isEmpty()) {
+            eo = inferOutcome(u.optString("text", ""));
+        }
+        if (eo.isEmpty()) {
+            return u;
+        }
+        double ec = entryCredit(u, eo);
+        String msg = u.optString("msg", "");
+        String unit = unitHint(u.optString("unit", ""), msg,
+                u.optString("text", ""));
+        u.put("outcome", eo);
+        u.put("credit", ec);
+        u.put("unit", unit);
+        u.put("kind", CheckinMerge.kindOf(eo, ec));
+        String prov = u.optString("prov", "");
+        String who = u.optString("who", "");
+        if (!prov.isEmpty() || !u.optString("text", "").isEmpty()) {
+            u.put("text", buildLogText(prov, who, u.optString("text", ""),
+                    eo, ec, msg, unit));
+        }
+        return u;
+    }
+
+    private static JSONObject mergeTwoStored(JSONObject a, JSONObject b) {
+        try {
+            String oa = a.optString("outcome", "");
+            if (oa.isEmpty()) {
+                oa = inferOutcome(a.optString("text", ""));
+            }
+            String ob = b.optString("outcome", "");
+            if (ob.isEmpty()) {
+                ob = inferOutcome(b.optString("text", ""));
+            }
+            double ca = entryCredit(a, oa), cb = entryCredit(b, ob);
+            CheckinMerge.Result r = CheckinMerge.merge(oa, ca, ob, cb);
+            JSONObject src = r.useNewMsg ? b : a;
+            String msg = r.useNewMsg ? b.optString("msg", "")
+                    : a.optString("msg", "");
+            if (msg.isEmpty()) {
+                msg = src.optString("msg", "");
+            }
+            String unit = unitHint(r.useNewMsg
+                            ? b.optString("unit", "") : a.optString("unit", ""),
+                    msg, src.optString("text", ""));
+            String prov = !src.optString("prov", "").isEmpty()
+                    ? src.optString("prov", "") : b.optString("prov", "");
+            String who = !src.optString("who", "").isEmpty()
+                    ? src.optString("who", "") : b.optString("who", "");
+            JSONObject out = new JSONObject(b.toString());
+            long ts = r.updateTime ? b.optLong("ts") : a.optLong("ts");
+            if (CheckinMerge.isDoneGroup(r.outcome)
+                    && a.optLong("ts") > 0 && b.optLong("ts") > 0) {
+                // 成功时间取当天最早一次，不被后续同步覆盖
+                ts = Math.min(a.optLong("ts"), b.optLong("ts"));
+            }
+            out.put("ts", ts > 0 ? ts : b.optLong("ts"));
+            out.put("outcome", r.outcome);
+            out.put("credit", r.credit);
+            out.put("msg", msg);
+            out.put("unit", unit);
+            out.put("kind", CheckinMerge.kindOf(r.outcome, r.credit));
+            out.put("text", buildLogText(prov, who,
+                    src.optString("text", ""), r.outcome, r.credit, msg, unit));
+            if (!prov.isEmpty()) {
+                out.put("prov", prov);
+            }
+            if (!who.isEmpty()) {
+                out.put("who", who);
+            }
+            if (!out.has("id") || out.optString("id").isEmpty()) {
+                String id = b.optString("id", "");
+                if (!id.isEmpty()) {
+                    out.put("id", id);
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            return b;
         }
     }
 
@@ -1198,7 +1587,7 @@ final class SignCenter {
                 return "需在官方 App 签到";
             case "failed":
                 return "签到失败" + (msg == null || msg.isEmpty()
-                        ? "" : "：" + brief(msg));
+                        ? "" : "：" + brief(msg)) + "(等待重试)";
             case "inactive":
                 return "今日无签到活动";
             case "ineligible":

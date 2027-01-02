@@ -50,6 +50,8 @@ final class NativePageAccounts extends NativePage {
     private final Map<String, String> offProviders = new LinkedHashMap<>();
     /** 最近一份 /api/providers 的 provider 对象（accountRests / logins / keyList 要用）。 */
     private final Map<String, JSONObject> providersById = new LinkedHashMap<>();
+    private JSONObject checkinProvSnapshot;
+    private boolean checkinSheetLoading;
     /** 最近一次渲染用的额度卡数组（设置首选后要立即按新顺序重画）。 */
     private JSONArray lastQuotas;
 
@@ -727,11 +729,63 @@ final class NativePageAccounts extends NativePage {
             host.toastPublic("读不到签到状态，稍后再试");
             return;
         }
+        if (checkinSheetLoading) {
+            return;
+        }
+        checkinSheetLoading = true;
+        // 打开抽屉前重读一次 state 与供应商列表：确保用户在核心网页刚关掉的
+        // 供应商绝不会因旧 providers 快照混进名单；开关显示也读核心最新值。
+        host.bg(() -> {
+            JSONObject st = Checkins.fetchState(host, 8000);
+            JSONObject provRoot = null;
+            try {
+                MagpieApi.Result pr = MagpieApi.providersLast(host, 6000);
+                if (pr != null && pr.ok() && pr.json() != null
+                        && pr.json().optJSONArray("providers") != null) {
+                    provRoot = pr.json();
+                }
+                if (provRoot == null) {
+                    MagpieApi.Result full = MagpieApi.providersFull(host);
+                    if (full != null && full.ok() && full.json() != null) {
+                        provRoot = full.json();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            final JSONObject fst = st;
+            final JSONObject fpr = provRoot;
+            host.post(() -> {
+                checkinSheetLoading = false;
+                if (fst != null) {
+                    checkinState = fst;
+                }
+                if (fpr != null) {
+                    checkinProvSnapshot = fpr;
+                    JSONArray arr = fpr.optJSONArray("providers");
+                    if (arr != null) {
+                        Map<String, JSONObject> fresh = new LinkedHashMap<>();
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject p = NativeData.at(arr, i);
+                            if (p != null) {
+                                fresh.put(NativeData.str(p, "id", ""), p);
+                            }
+                        }
+                        providersById.clear();
+                        providersById.putAll(fresh);
+                    }
+                }
+                openCheckinSheetDialog();
+            });
+        });
+    }
 
+    private void openCheckinSheetDialog() {
+        if (checkinState == null) {
+            host.toastPublic("读不到签到状态，稍后再试");
+            return;
+        }
         Map<String, Boolean> sw = Checkins.switches(checkinState);
         java.util.List<String> order = checkinSheetVendors(sw);
-        // 掉线（额度读失败）被壳自动关掉的账号：账号页已用淡红卡片提醒，
-        // 这里不再算进「已单独关闭」（手动关闭的照旧提示）。
         final java.util.Set<String> autoOff = shellAutoOffKeys();
         final Map<String, ToggleSwitch> live = new LinkedHashMap<>();
         SheetPanel.show(host, ui, "自动签到",
@@ -739,13 +793,7 @@ final class NativePageAccounts extends NativePage {
                     LinearLayout card = SheetKit.whiteCard(host, ui);
                     boolean first = true;
                     for (String vendor : order) {
-                        Boolean on = sw.get(vendor);
-                        if (on == null) {
-                            // 内置四家从 switches 一定有值；插件型没值就当关
-                            on = false;
-                        }
-                        String name = checkinDisplayName(vendor);
-                        // 账号级单独关掉的个数（网页每个账号自己那行开关）
+                        Boolean on = switchOf(sw, vendor);
                         final String vendorKey = vendor;
                         int offN = Checkins.offAccountCount(checkinState, vendorKey,
                                 quotasFor(vendorKey), autoOff);
@@ -754,17 +802,20 @@ final class NativePageAccounts extends NativePage {
                             card.addView(SheetKit.divider(host, ui));
                         }
                         first = false;
-                        final ToggleSwitch swv = SheetKit.tintedSwitch(host, ui, on);
+                        final ToggleSwitch swv = SheetKit.tintedSwitch(host, ui,
+                                on != null && on);
                         swv.setTag(offN);
                         live.put(vendor, swv);
                         LinearLayout row = SheetKit.iconRow(host, ui,
-                                checkinIcon(vendor, name),
-                                name, null, swv);
+                                checkinIcon(vendor, checkinDisplayName(vendor)),
+                                checkinDisplayName(vendor), null, swv);
                         row.setOnClickListener(v -> swv.setChecked(!swv.isChecked()));
                         swv.setOnCheckedChangeListener((b, checked) -> {
                             swv.setEnabled(false);
                             host.bg(() -> {
                                 JSONObject[] out = {checkinState};
+                                // setSwitch 直接写核心 settings.pluginCheckins（或内置两层开关），
+                                // 写的就是核心 KeepPluginsCheckedIn 循环查的那个键。
                                 String err = Checkins.setSwitch(host, vendor, checked, out);
                                 host.post(() -> {
                                     swv.setEnabled(true);
@@ -773,8 +824,8 @@ final class NativePageAccounts extends NativePage {
                                         host.toastPublic("设不上：" + err);
                                     } else {
                                         checkinState = out[0];
-                                        host.toastPublic(name + " 自动签到已" + (checked ? "开启" : "关闭"));
-                                        // 头部状态点跟这口开关联动：立即重读本页
+                                        host.toastPublic(nameOfVendor(vendor)
+                                                + " 自动签到已" + (checked ? "开启" : "关闭"));
                                         refresh(true);
                                     }
                                 });
@@ -782,7 +833,6 @@ final class NativePageAccounts extends NativePage {
                         });
                         card.addView(row);
                         if (offN > 0) {
-                            // 账号级单独关掉的提示
                             TextView offTip = ui.text(offN + " 个账号已单独关闭（在网页供应商详情里改）",
                                     12, M3.TERTIARY, false);
                             offTip.setPadding(ui.dp(53), 0, ui.dp(12), ui.dp(8));
@@ -791,6 +841,25 @@ final class NativePageAccounts extends NativePage {
                     }
                     list.addView(card);
                 }, SheetPanel.Opts.responsive());
+    }
+
+    private static Boolean switchOf(Map<String, Boolean> sw, String vendor) {
+        if (sw == null || vendor == null) {
+            return null;
+        }
+        if (sw.containsKey(vendor)) {
+            return sw.get(vendor);
+        }
+        for (Map.Entry<String, Boolean> e : sw.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(vendor)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    private String nameOfVendor(String vendor) {
+        return checkinDisplayName(vendor);
     }
 
     /**
@@ -887,6 +956,10 @@ final class NativePageAccounts extends NativePage {
             }
         }
         order.addAll(pluginOnly);
+        // 大小写归一去重：OmniAi / plugin:omniai 不重复成行
+        java.util.Set<String> seenOrder = new java.util.HashSet<>();
+        order.removeIf(v -> !seenOrder.add(
+                Checkins.normalizeCheckinId(v).toLowerCase(java.util.Locale.US)));
         // 只显示具备自动签到且有有效账号登录的供应商
         order.removeIf(v -> !checkinHasLoggedAccount(v));
         // 用户在网页关掉的供应商（已关闭）不进自动签到名单
@@ -903,10 +976,24 @@ final class NativePageAccounts extends NativePage {
 
     /** 核心供应商列表里这家是否已关闭（off）：关掉的不进签到名单。 */
     private boolean checkinProviderOff(String vendor) {
+        if (checkinProvSnapshot != null) {
+            return Checkins.providerOff(checkinProvSnapshot, vendor);
+        }
         boolean any = false;
-        for (String id : Checkins.providerIdsOf(vendor)) {
-            JSONObject p = providersById.get(id);
+        String[] want = Checkins.providerIdsOf(vendor);
+        for (JSONObject p : providersById.values()) {
             if (p == null) {
+                continue;
+            }
+            String pid = Checkins.normalizeCheckinId(NativeData.str(p, "id", ""));
+            boolean hit = false;
+            for (String w : want) {
+                if (w.equalsIgnoreCase(pid)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) {
                 continue;
             }
             any = true;
@@ -961,10 +1048,8 @@ final class NativePageAccounts extends NativePage {
                 if (by.isEmpty() || "workbuddy".equals(by)) {
                     return true;
                 }
-            } else if (vendor.equals(by)
-                    || ("plugin:" + vendor).equals(by)
-                    || Checkins.vendorOf(by).equals(vendor)
-                    || Checkins.vendorOf(vendor).equals(by)) {
+            } else if (vendor.equalsIgnoreCase(
+                    Checkins.normalizeCheckinId(by))) {
                 return true;
             }
         }

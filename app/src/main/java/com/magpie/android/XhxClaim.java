@@ -769,14 +769,22 @@ final class XhxClaim {
                 who = local;
             }
         }
+        double credit = claimedCredit(body);
+        if (credit <= 0) {
+            // 已领过（1000204）或响应没带积分字段时，沿用本地今天已知到账数，
+            // 绝不把已经记下的 +N 退成 0 分的「已签到」。
+            credit = SignCenter.knownTodayCredit(act, "plugin:raccoon",
+                    identity, who);
+        }
         if ("already".equals(stage) || bodyCode == 1000204) {
             SignCenter.account(act, "plugin:raccoon", provName, identity,
-                    who, "done", claimedCredit(body), "", 0, "积分");
+                    who, credit > 0 ? "claimed" : "done", credit,
+                    "", 0, "积分");
             return;
         }
         if (ok) {
             SignCenter.account(act, "plugin:raccoon", provName, identity,
-                    who, "claimed", claimedCredit(body), "", 0, "积分");
+                    who, "claimed", credit, "", 0, "积分");
             return;
         }
         String why = (stage == null ? "" : stage)

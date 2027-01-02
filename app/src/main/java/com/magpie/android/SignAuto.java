@@ -211,6 +211,10 @@ final class SignAuto {
             state = st2;
         }
         List<CheckinQueue.Item> queue = buildQueue(act, state, quotas);
+        if (queue == null) {
+            AppTrace.add("checkin", "自动签到队列跳过：供应商开关状态没读到");
+            return DAY_UNREADABLE;
+        }
         AppTrace.add("checkin", "自动签到队列 " + queue.size()
                 + " 个账号");
         Map<String, JSONObject> rowByQueueId = rowMap(act, quotas);
@@ -268,6 +272,30 @@ final class SignAuto {
                 }
             }
             JSONObject row = rowByQueueId.get(item.queueId);
+            // 每签一项前复核供应商总开关 off：核心的单签接口
+            // （/api/usage/checkin-account）是手动按下语义，soon=true 会跳过
+            // leftAlone，故意无视供应商 off；自动队列只能由壳自己拦死。
+            JSONObject gateProv = loadGateProviders(act, false);
+            if (gateProv == null) {
+                // 瞬时读不到快照：不写日志、不记终局，只退到下一遍重试
+                AppTrace.add("checkin", "执行前供应商开关状态没读到，暂缓 "
+                        + item.providerId);
+                run.report("failed");
+                continue;
+            }
+            String rowProvOff = row != null
+                    ? NativeData.str(row, "provider", "") : "";
+            String rowByOff = row != null
+                    ? NativeData.str(row, "checkinBy", "") : "";
+            if (Checkins.providerOff(gateProv, item.providerId)
+                    || Checkins.providerOff(gateProv, item.by)
+                    || Checkins.providerOff(gateProv, rowProvOff)
+                    || Checkins.providerOff(gateProv, rowByOff)) {
+                AppTrace.add("checkin", "供应商已关闭，跳过自动签到 "
+                        + item.providerId);
+                run.report("ineligible");
+                continue;
+            }
             // 按下前按最新 state 复核一次能力：组队后状态可能已变，或某行的 by
             // 在组队时误借了别家能力。没声明签到能力的账号绝不签、也不记 failed。
             if (!item.raccoon && !item.doubao) {
@@ -324,6 +352,9 @@ final class SignAuto {
         }
         List<CheckinQueue.Item> planned =
                 buildQueue(act, state, quotas);
+        if (planned == null) {
+            return null;
+        }
         Set<String> plannedIds = new HashSet<>();
         for (CheckinQueue.Item it : planned) {
             plannedIds.add(it.queueId);
@@ -526,18 +557,44 @@ final class SignAuto {
      * quotas 行的账号 + plugin-auth 里没对上 quotas 行的小浣熊
      * 账号。筛选/排序/去重在 CheckinQueue.plan。
      */
+    /**
+     * 读供应商开/关状态用于自动签到门控。?last=1 可能返回 HTTP 200 + null
+     * （核心版本号变了、缓存还没建），必要时回退全量 /api/providers。
+     * fullFallback=false 只做轻量缓存读（核心在开关切换时会刷新它），
+     * 供逐项执行前快速复核。
+     */
+    private static JSONObject loadGateProviders(Activity act,
+                                                 boolean fullFallback) {
+        try {
+            MagpieApi.Result pr = MagpieApi.providersLast(act);
+            if (pr != null && pr.ok() && pr.json() != null
+                    && pr.json().optJSONArray("providers") != null) {
+                return pr.json();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (fullFallback) {
+            try {
+                MagpieApi.Result full = MagpieApi.providersFull(act);
+                if (full != null && full.ok() && full.json() != null
+                        && full.json().optJSONArray("providers") != null) {
+                    return full.json();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** @return null 表示供应商开关状态没读到（调用方不得按空队列处理） */
     private static List<CheckinQueue.Item> buildQueue(
             Activity act, JSONObject state, JSONArray quotas) {
         String today = Checkins.todayBeijing();
         JSONObject disk = Checkins.diskRecords(act);
-        // 供应商开/关状态：已关闭的供应商不自动签到
-        JSONObject providers = null;
-        try {
-            MagpieApi.Result pr = MagpieApi.providersLast(act);
-            if (pr != null && pr.ok()) {
-                providers = pr.json();
-            }
-        } catch (Throwable ignored) {
+        // 供应商开/关状态：已关闭的供应商不自动签到；读不到状态也不放行
+        JSONObject providers = loadGateProviders(act, true);
+        if (providers == null) {
+            return null;
         }
         Map<String, Boolean> switches = Checkins.switches(state);
         // checkinAccounts：key → on（账号级开关，含额度失败关停）
@@ -623,7 +680,7 @@ final class SignAuto {
                                     String provider, String by,
                                     String key, boolean raccoon) {
         Boolean acct = key == null || key.isEmpty()
-                ? null : accountOn.get(key);
+                ? null : lookupSwitch(accountOn, key);
         if (acct != null && !acct) {
             return false;
         }
@@ -631,7 +688,23 @@ final class SignAuto {
             return false;
         }
         return acct != null || raccoon
-                || switches.containsKey(switchKey(provider, by));
+                || lookupSwitch(switches, switchKey(provider, by)) != null;
+    }
+
+    /** 大小写不敏感的开关查表（switches 存原始 id 大小写，switchKey 有归一小写）。 */
+    private static Boolean lookupSwitch(Map<String, Boolean> map, String key) {
+        if (map == null || key == null) {
+            return null;
+        }
+        if (map.containsKey(key)) {
+            return map.get(key);
+        }
+        for (Map.Entry<String, Boolean> e : map.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(key)) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     private static String switchKey(String provider, String by) {
@@ -650,7 +723,7 @@ final class SignAuto {
     private static boolean vendorSwitchOn(
             Map<String, Boolean> switches, String provider,
             String by, boolean raccoon) {
-        Boolean on = switches.get(switchKey(provider, by));
+        Boolean on = lookupSwitch(switches, switchKey(provider, by));
         if (on != null) {
             return on;
         }

@@ -323,10 +323,12 @@ final class Checkins {
             if (p == null) {
                 continue;
             }
-            String pid = NativeData.str(p, "id", "");
+            // p.id 保留原始大小写，而 want 已经小写归一（如 OmniAi）：
+            // 不归一 pid 会让带大写字母的插件 id 永远匹配不上 off。
+            String pid = normalizeCheckinId(NativeData.str(p, "id", ""));
             boolean hit = false;
             for (String w : want) {
-                if (w.equals(pid)) {
+                if (w.equalsIgnoreCase(pid)) {
                     hit = true;
                     break;
                 }
@@ -495,18 +497,11 @@ final class Checkins {
             }
         }
         String msg = NativeData.str(c, "msg", "");
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\+\\s*(\\d+(?:\\.\\d+)?)\\s*(?:积分|credits?|points?)",
-                        java.util.regex.Pattern.CASE_INSENSITIVE)
-                .matcher(msg);
-        if (m.find()) {
-            try {
-                return CheckinMerge.trustedCredit("claimed",
-                        Double.parseDouble(m.group(1)));
-            } catch (Exception ignored) {
-            }
+        double v = CheckinMerge.parseAmount(msg);
+        if (v <= 0) {
+            v = CheckinMerge.parseAmount(NativeData.str(c, "text", ""));
         }
-        return 0;
+        return v > 0 ? CheckinMerge.trustedCredit("claimed", v) : 0;
     }
 
     /**
@@ -1205,6 +1200,7 @@ final class Checkins {
             logState(ctx, st);
             logDisk(ctx, diskRecords(ctx), quotas, st);
             purgeNonCapableToday(ctx, st);
+            SignCenter.normalizeCheckinLogs(ctx);
         } catch (Throwable ignored) {
         }
     }
@@ -1364,6 +1360,12 @@ final class Checkins {
                 rec.put("at", now);
                 rec.put("outcome", "done");
                 rec.put("msg", msg);
+                // 不抹掉已写入的 credit/unit：核心落盘同步 logDisk 也会读到它，
+                // 避免壳写过 done 后把「+N积分」冲成「已签到」。
+                if (!rec.has("credit")) {
+                    double oldC = rec.optDouble("points", 0);
+                    if (oldC > 0) rec.put("credit", oldC);
+                }
                 rec.put("claimed", now);
                 rec.remove("until");
                 rec.remove("offline");
