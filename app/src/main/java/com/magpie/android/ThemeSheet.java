@@ -54,6 +54,11 @@ final class ThemeSheet {
                                     MenuSheet.traceMenu("ThemeSheet callback");
                                         MenuSheet.rebuildInPlace(act);
                                         ((NativeHome) act).applyThemeLive();
+                                } else if (act instanceof MainActivity) {
+                                    // 网页容器里只原地换壳底色/状态栏并重铺菜单，
+                                    // 绝不 recreate 网页容器（会销毁 WebView）。
+                                    MenuSheet.rebuildInPlace(act);
+                                    ((MainActivity) act).refreshThemeFromSheet();
                                 }
                                 if (dlgHolder[0] != null) {
                                     SheetPanel.rebuild(dlgHolder[0]);
@@ -82,6 +87,9 @@ final class ThemeSheet {
                                         MenuSheet.traceMenu("ThemeSheet callback");
                                         MenuSheet.rebuildInPlace(act);
                                         ((NativeHome) act).applyThemeLive();
+                                    } else if (act instanceof MainActivity) {
+                                        MenuSheet.rebuildInPlace(act);
+                                        ((MainActivity) act).refreshThemeFromSheet();
                                     }
                                     if (dlgHolder[0] != null) {
                                         SheetPanel.rebuild(dlgHolder[0]);

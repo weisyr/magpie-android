@@ -849,7 +849,7 @@ public class NativeHome extends Activity {
         });
         // 长按喜鹊图标：自定义顶栏显示哪些胶囊
         avatar.setClickable(true);
-        avatar.setOnClickListener(v -> openWebUi());
+        avatar.setOnClickListener(v -> openWebView("providers"));
         avatar.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
@@ -879,7 +879,7 @@ public class NativeHome extends Activity {
             title.setMaxWidth(Math.round(sw * 0.42f));
         } catch (Throwable ignored) {
         }
-        title.setOnClickListener(v -> openWebUi());
+        title.setOnClickListener(v -> openWebView("providers"));
         titles.addView(title);
 
         LinearLayout stateRow = ui.row();

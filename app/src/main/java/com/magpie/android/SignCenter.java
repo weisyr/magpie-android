@@ -1219,6 +1219,55 @@ final class SignCenter {
         }
     }
 
+    /** 判定一条今日日志是否保留：vendorPart 为条目 key 里的供应商段（如 plugin:muse-ai / workbuddy）。 */
+    interface EntryKeeper {
+        boolean keep(String vendorPart, JSONObject e);
+    }
+
+    /**
+     * 按条目 key 的 vendor 段清掉今天不该有的条目。返回不保留才删；过滤条件由
+     * 调用方（Checkins）按能力表判定，Shell 原生存储只负责安全读写。
+     */
+    static void purgeTodayByFilter(Context ctx, EntryKeeper keeper) {
+        if (ctx == null || keeper == null) {
+            return;
+        }
+        synchronized (LOG_LOCK) {
+            try {
+                SharedPreferences p = ctx.getSharedPreferences(PREF,
+                        Context.MODE_PRIVATE);
+                JSONArray log = new JSONArray(p.getString(KEY_LOG, "[]"));
+                JSONArray out = new JSONArray();
+                String today = Checkins.todayBeijing();
+                java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd", Locale.US);
+                f.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
+                boolean changed = false;
+                for (int i = 0; i < log.length(); i++) {
+                    JSONObject e = log.optJSONObject(i);
+                    if (e == null) {
+                        continue;
+                    }
+                    boolean isToday = today.equals(
+                            f.format(new java.util.Date(e.optLong("ts"))));
+                    if (isToday) {
+                        String[] parts = e.optString("key", "").split("\\|", -1);
+                        String vp = parts.length >= 2 ? parts[1] : "";
+                        if (!keeper.keep(vp, e)) {
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    out.put(e);
+                }
+                if (changed) {
+                    p.edit().putString(KEY_LOG, out.toString()).apply();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private static void purgeTodayByProviderLocked(
             Context ctx, java.util.Set<String> provNames) {
         if (ctx == null || provNames == null || provNames.isEmpty()) {

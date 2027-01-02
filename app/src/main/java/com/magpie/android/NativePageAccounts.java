@@ -2743,10 +2743,15 @@ final class NativePageAccounts extends NativePage {
         // ---- 展开的明细：顶部先放 kind 标签 + 设为首选 + 刷新额度 ----
         LinearLayout detail = ui.column();
         TextView firstBtn = null;
-        if (accountEntry != null && !preferred && accountIsOn(q) && multiAccount) {
+        // 已是首选但核心仍是默认额度优先（routing 为空）时，也给一键切按顺序入口
+        boolean switchPreferredToOrder = preferred && !entryIsKey
+                && NativeData.str(providerObj, "routing", "").isEmpty();
+        if (accountEntry != null && (!preferred || switchPreferredToOrder)
+                && accountIsOn(q) && multiAccount) {
             final JSONObject fe = accountEntry;
             final boolean fKey = entryIsKey;
-            firstBtn = ui.pill("设为首选", M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
+            firstBtn = ui.pill(switchPreferredToOrder ? "切到按顺序" : "设为首选",
+                    M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
             firstBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
             firstBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
             firstBtn.setOnClickListener(v -> makeAccountFirst(providerId, user, fKey, fe));
@@ -3220,7 +3225,7 @@ final class NativePageAccounts extends NativePage {
         return false;
     }
 
-    /** 设为首选：登录账号走 provider/arrange，Key 走 keys/use（同管理页）。 */
+    /** 设为首选：登录账号走 provider/arrange（带 first:true），Key 走 keys/use（同管理页）。 */
     private void makeAccountFirst(final String provider, final String user,
                                   final boolean isKey, final JSONObject entry) {
         JSONObject providerObj = providersById.get(provider);
@@ -3253,12 +3258,18 @@ final class NativePageAccounts extends NativePage {
                     }
                 }
                 body.put("accountOrder", order);
+                // 只发 accountOrder 时核心不改默认「额度优先」路由，账号仍按窗口
+                // 重置时间被重排；first:true 才会触发 MadeFirst 切到按顺序。
+                body.put("first", true);
             }
         } catch (Throwable t) {
             return;
         }
         final String fpath = path;
         final String fbody = body.toString();
+        JSONObject provBefore = providersById.get(provider);
+        final boolean fromDefaultRouting = !isKey && provBefore != null
+                && NativeData.str(provBefore, "routing", "").isEmpty();
         host.bg(() -> {
             MagpieApi.Result r = MagpieApi.post(host, fpath, fbody, 30_000);
             host.post(() -> {
@@ -3266,7 +3277,7 @@ final class NativePageAccounts extends NativePage {
                     toast("设置首选失败：" + r.detail());
                     return;
                 }
-                toast("已设为首选");
+                toast(fromDefaultRouting ? "已设为首选并切到按顺序" : "已设为首选");
                 // ?last=1 快照在 arrange 之后还是旧顺序，拉一份完整 providers
                 // 立刻重画当前额度卡，账号顺序马上跟供应商管理页一致；
                 // 之后再静默刷新额度数字。

@@ -15,8 +15,7 @@ final class ChromeLoginSheet {
     private ChromeLoginSheet() {
     }
 
-    static void show(final NativeHome host, final Ui ui) {
-        final Activity act = host;
+    static void show(final Activity act, final Ui ui) {
         SheetPanel.show(act, ui, "插件 Chrome 登录",
                 new SheetPanel.Body() {
                     @Override
@@ -47,11 +46,20 @@ final class ChromeLoginSheet {
                                 dlg.dismiss();
                                 try {
                                     if (idx == 0) {
-                                        host.chromeLoginMarvis();
+                                        PluginTools.promptMarvisCallback(act, ui,
+                                                ShellUpdateFlow.m3(act, ui));
                                     } else if (idx == 1) {
-                                        host.chromeLoginE2Sci();
+                                        act.startActivity(new android.content.Intent(
+                                                act, WebLoginActivity.class)
+                                                .putExtra(WebLoginActivity.EXTRA_URL,
+                                                        WebLoginActivity.URL_E2SCI)
+                                                .putExtra(WebLoginActivity.EXTRA_PROVIDER, "e2sci"));
                                     } else {
-                                        host.chromeLoginChatExcel();
+                                        act.startActivity(new android.content.Intent(
+                                                act, WebLoginActivity.class)
+                                                .putExtra(WebLoginActivity.EXTRA_URL,
+                                                        WebLoginActivity.URL_CHATEXCEL)
+                                                .putExtra(WebLoginActivity.EXTRA_PROVIDER, "chatexcel"));
                                     }
                                 } catch (Throwable t) {
                                     AppTrace.add("ui", "chromelogin !! " + t.getClass().getSimpleName());

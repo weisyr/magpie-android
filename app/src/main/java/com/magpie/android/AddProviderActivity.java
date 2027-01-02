@@ -2541,7 +2541,9 @@ public class AddProviderActivity extends Activity {
         LinearLayout detail = ui.column();
         detail.setVisibility(View.GONE);
         detail.setPadding(ui.dp(22), ui.dp(4), 0, 0);
-        boolean showFirst = !preferred && on && !onlyAccount;
+        boolean switchPreferredToOrder = preferred && !isKey
+                && str(p, "routing").isEmpty();
+        boolean showFirst = (!preferred || switchPreferredToOrder) && on && !onlyAccount;
         if (!hideToggle) {
             LinearLayout bar = ui.row();
             bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -2557,7 +2559,8 @@ public class AddProviderActivity extends Activity {
             // 「设为首选」和「刷新额度」同行，在刷新额度左边，间隔 5dp
             if (showFirst) {
                 // 和主页账号卡片同一套标签按钮样式
-                TextView first = ui.pill("设为首选", M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
+                TextView first = ui.pill(switchPreferredToOrder ? "切到按顺序" : "设为首选",
+                        M3.SURFACE_CONTAINER_HIGH, M3.PRIMARY);
                 first.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, ui.spPx(12f));
                 first.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
                 first.setOnClickListener(v -> makeAccountFirst(p, l, isKey, accounts));
@@ -2803,7 +2806,7 @@ public class AddProviderActivity extends Activity {
         });
     }
 
-    /** 首选：登录账号走 provider/arrange 把它排第一，Key 走 keys/use。 */
+    /** 首选：登录账号走 provider/arrange（带 first:true）把它排第一并切到按顺序，Key 走 keys/use。 */
     private void makeAccountFirst(JSONObject p, JSONObject l, boolean isKey,
                                   List<JSONObject[]> accounts) {
         JSONObject body = new JSONObject();
@@ -2827,6 +2830,8 @@ public class AddProviderActivity extends Activity {
                     }
                 }
                 body.put("accountOrder", order);
+                // 不带 first:true 时核心保留默认额度优先路由，首选顺序不决定调用顺序。
+                body.put("first", true);
             }
         } catch (Exception ignored) { return; }
         final String fpath = path;
