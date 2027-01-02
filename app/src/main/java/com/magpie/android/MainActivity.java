@@ -815,6 +815,17 @@ public class MainActivity extends Activity implements MenuSheet.Host {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        // 从菜单在本页发起的导入/备份选择器：结果交给对应模块自己收
+        if (BackupImport.onResult(this, requestCode, resultCode, data)) {
+            return;
+        }
+        if (requestCode == FileManager.REQ_IMPORT_FILE) {
+            if (resultCode == RESULT_OK && data != null) {
+                FileManager.onFilePicked(this, new Ui(this), data.getData());
+            }
+            return;
+        }
+        FloatingBallSheet.onActivityResult(this, requestCode, resultCode, data);
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_SETTINGS) {
             if (resultCode == RESULT_OK) {
@@ -841,8 +852,26 @@ public class MainActivity extends Activity implements MenuSheet.Host {
             }
         } else if (requestCode == PluginTools.REQ_PLUGIN_DIR) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                PluginTools.onFolderPicked(this, data.getData(), this::styleDialog);
+                // 不管是网页「导入」按钮还是菜单「导入本地插件」进来的，导入成功后
+                // 调核心网页自己的 loadPlugins() 重读 /api/plugins 并重画已安装列表，
+                // 不重载整个 WebView（保留当前页面与滚动位置）。
+                PluginTools.onFolderPicked(this, data.getData(), this::styleDialog,
+                        this::refreshPluginsWeb);
             }
+        }
+    }
+
+    private void refreshPluginsWeb() {
+        if (web == null || isFinishing() || isDestroyed() || !isInternal(web.getUrl())) {
+            return;
+        }
+        try {
+            web.evaluateJavascript(
+                    "(function(){try{"
+                            + "if(typeof window.loadPlugins==='function'){window.loadPlugins();return 'ok';}"
+                            + "return 'missing';}catch(e){return 'err';}})()",
+                    null);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -854,24 +883,31 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        // 网页里的「原生菜单」按钮 → 打开原生菜单（仅内部页可用，见 openNativeMenuFromWeb 二次校验）
         web.addJavascriptInterface(new Object() {
-            @android.webkit.JavascriptInterface
-            public void openNativeMenu() {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        openNativeMenuFromWeb();
-                    }
-                });
-            }
-
             @android.webkit.JavascriptInterface
             public void openE2SciLogin() {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         openE2SciLoginFromWeb();
+                    }
+                });
+            }
+
+            /** 插件页「导入」按钮 → 调菜单同一个「导入本地插件」（选文件夹里的 zip/tgz）。 */
+            @android.webkit.JavascriptInterface
+            public void importPlugins() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!lastInternal || web == null || !isInternal(web.getUrl())) {
+                            return;
+                        }
+                        try {
+                            PluginTools.pickFolder(MainActivity.this);
+                        } catch (Throwable t) {
+                            toast("打不开导入选择器：" + t.getMessage());
+                        }
                     }
                 });
             }
@@ -1495,6 +1531,8 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         }
         try {
             web.evaluateJavascript(WebLayout.script(), null);
+            // 固定「警告标签」提示行的位置与节点：核心异步插/删提示导致整列表上下跳闪。
+            web.evaluateJavascript(WebLayout.scanHintStableScript(), null);
         } catch (Throwable ignored) {
         }
     }
@@ -1585,40 +1623,293 @@ public class MainActivity extends Activity implements MenuSheet.Host {
         return name;
     }
 
-    /** JS 桥回调：只有当前是内部页时才打开原生菜单，否则忽略（安全二次校验）。 */
-    private void openNativeMenuFromWeb() {
-        try {
-            if (!lastInternal || web == null || !isInternal(web.getUrl())) {
-                return;
-            }
-            // 直接在网页上盖原生菜单，不跳回 NativeHome
-            MenuSheet.show(this, new Ui(this), this);
-        } catch (Throwable ignored) {
-        }
-    }
-
     /**
-     * MenuSheet.Host：优先把动作交给存活的 NativeHome 实例；没有就带 extra 拉起它执行。
+     * MenuSheet.Host：菜单动作一律在网页容器自己身上执行。
      *
-     * <p>返回值沿用 {@link NativeHome#runMenuAction} 的约定：打开页面的动作
-     * 返回 true，网页宿主上的菜单留着（从那页回来直接回到菜单）；即时动作
-     * 返回 false，菜单关掉。拉起 NativeHome 时也返回 true。
+     * <p>以前这里是把动作交给底下压着的 {@code NativeHome.runMenuAction}，
+     * 没有 NativeHome 就用 {@code FLAG_ACTIVITY_REORDER_TO_FRONT} 把它拉上来。
+     * 结果是抽屉/弹窗挂在后台的 NativeHome 窗口上、子页也从 NativeHome 发起，
+     * 系统把壳子主页拉到前台盖住 MainActivity：网页容器的窗口（连同开着的
+     * 菜单抽屉）一起退到后台，用户看到的就是「网页被销毁、回到壳子主页」。
+     *
+     * <p>现在所有抽屉/弹窗/子页 Activity 都以 MainActivity 为宿主：它们叠在
+     * 菜单和网页容器上面，关掉后底下的菜单和网页原样露出来，WebView 不动。
+     *
+     * <p>返回值约定同 {@link NativeHome#runMenuAction}：打开页面的动作返回 true，
+     * 菜单留着（从那页回来直接回到菜单）；即时动作返回 false，菜单关掉。
      */
     @Override
     public boolean onMenuAction(int group, int index, String title) {
         try {
-            NativeHome cur = NativeHome.CURRENT == null ? null : NativeHome.CURRENT.get();
-            if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
-                return cur.runMenuAction(group, index, title);
-            }
-            Intent i = new Intent(this, NativeHome.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            i.putExtra(NativeHome.EXTRA_RUN_MENU_ACTION, group * 1000 + index);
-            startActivity(i);
-            return true;
+            return runMenuActionOnWeb(group, index);
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    private boolean runMenuActionOnWeb(int group, int index) {
+        final Ui hui = new Ui(this);
+        boolean keepMenu = true;
+        switch (group) {
+            case 0: // 控制台
+                switch (index) {
+                    case 0:
+                        // 已经在网页容器里了：不重新拉 MainActivity，也不重载 WebView。
+                        break;
+                    case 1:
+                        ThemeSheet.show(this, hui);
+                        break;
+                    case 2:
+                        confirmAndDiagnoseOnWeb(hui);
+                        break;
+                    case 3:
+                        showDiagPortOnWeb(hui);
+                        break;
+                    case 4:
+                        LayoutScaleSheet.show(this, hui);
+                        break;
+                    default:
+                        showDiagPortOnWeb(hui);
+                        break;
+                }
+                break;
+            case 1: // 网关
+                switch (index) {
+                    case 0:
+                        keepMenu = false;
+                        GatewayService.restart(this);
+                        toast("正在重启网关…");
+                        break;
+                    case 1:
+                        FloatingBallSheet.show(this, hui);
+                        break;
+                    case 2:
+                        PowerLab.show(this, hui);
+                        break;
+                    case 3:
+                        showLog();
+                        break;
+                    case 4:
+                        installAntigravityOnWeb(hui);
+                        break;
+                    case 5:
+                        pinWebKeyOnWeb(hui);
+                        break;
+                    case 6:
+                        boolean hide = !Prefs.hideFromRecents(this);
+                        Prefs.setHideFromRecents(this, hide);
+                        NativeHome.applyHideFromRecents(this, hide);
+                        toast(hide ? "已隐藏，最近任务里看不到 magpie 了" : "已恢复显示在最近任务");
+                        break;
+                    case 7:
+                        TopBarSheet.show(this, hui);
+                        break;
+                    default:
+                        PowerLab.show(this, hui);
+                        break;
+                }
+                break;
+            case 2: // 数据管理 / 插件工具
+                switch (index) {
+                    case 0:
+                        PluginTools.pickFolder(this);
+                        break;
+                    case 1:
+                        ChromeLoginSheet.show(this, hui);
+                        break;
+                    case 2:
+                        FileManager.open(this, hui, FileManager.root(this));
+                        break;
+                    case 3:
+                        startActivity(new Intent(this, StorageActivity.class));
+                        break;
+                    case 4:
+                        BackupImport.start(this, hui);
+                        break;
+                    case 5:
+                        BackupImport.startExport(this, hui);
+                        break;
+                    case 6:
+                        WbAccountExport.start(this);
+                        break;
+                    default:
+                        startActivity(new Intent(this, StorageActivity.class));
+                        break;
+                }
+                break;
+            case 3: // 更新
+                switch (index) {
+                    case 0:
+                        openUpdate();
+                        break;
+                    case 1:
+                        ShellUpdateFlow.checkNow(this, this::styleDialog);
+                        break;
+                    default:
+                        startActivity(new Intent(this, UpdateSettingsActivity.class));
+                        break;
+                }
+                break;
+            default: // 链接诊断 / 系统设置 / 关于
+                switch (index) {
+                    case 0:
+                        String link = GatewayService.webUrl(this);
+                        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("magpie", link));
+                        }
+                        toast("已复制网页登录链接");
+                        break;
+                    case 1:
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW,
+                                    Uri.parse(GatewayService.webUrl(this))));
+                        } catch (Exception e) {
+                            toast("打不开浏览器：" + e.getMessage());
+                        }
+                        break;
+                    case 2:
+                        openSettings();
+                        break;
+                    case 3:
+                        showAboutOnWeb(hui);
+                        break;
+                    default:
+                        showAboutOnWeb(hui);
+                        break;
+                }
+                break;
+        }
+        return keepMenu;
+    }
+
+    /** 主题抽屉在网页容器上换色：只重画壳背景与系统栏，不重建 Activity/WebView。 */
+    void refreshThemeFromSheet() {
+        applyTheme();
+    }
+
+    private void pinWebKeyOnWeb(final Ui hui) {
+        final String k = Prefs.webKey(this);
+        if (Prefs.isWebKeyLocked(this)) {
+            Dlg.show(this, hui, "固定访问密钥", "当前 K 值已固定为 " + k,
+                    null, "知道了", null, null, null);
+            return;
+        }
+        Dlg.show(this, hui, "固定访问密钥",
+                "将把当前 K 值固定为：\n" + k
+                        + "\n\n之后重启网关/App 都不会变（清除 App 数据才会重置）。确定？",
+                null, getString(android.R.string.ok), () -> {
+                    Prefs.lockWebKey(this);
+                    GatewayService.restart(this);
+                    toast("已固定，网关重启中…");
+                },
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    private void installAntigravityOnWeb(final Ui hui) {
+        Dlg.show(this, hui, "安装 Antigravity CLI",
+                "给 Antigravity 供应商装 CLI。将从官方源下载 android arm64 包：\n"
+                        + "下载约 65MB，约 200MB 磁盘占用。\n\n现在开始？",
+                null, "开始安装", () -> runAntigravityInstallOnWeb(hui),
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    private void runAntigravityInstallOnWeb(final Ui hui) {
+        final TextView msgView = hui.text("正在下载安装…（约 65MB，请保持前台）",
+                13, M3.ON_SURFACE_VARIANT, false);
+        final android.app.Dialog busy = Dlg.show(this, hui, "安装 Antigravity CLI", null,
+                body -> body.addView(msgView), null, null, null, null);
+        busy.setCancelable(false);
+        AntigravityCli.install(this, new AntigravityCli.Progress() {
+            @Override
+            public void onProgress(int percent) {
+                if (percent >= 0 && busy.isShowing()) {
+                    msgView.setText("正在下载… " + percent + "%（约 65MB）");
+                }
+            }
+
+            @Override
+            public void onDone(String version, String path, long size) {
+                if (busy.isShowing()) {
+                    busy.dismiss();
+                }
+                toast("已安装 Antigravity CLI " + version + "，去供应商页点“重试”登录");
+            }
+
+            @Override
+            public void onError(String reason) {
+                if (busy.isShowing()) {
+                    busy.dismiss();
+                }
+                toast("安装失败：" + reason);
+            }
+        });
+    }
+
+    private void showDiagPortOnWeb(final Ui hui) {
+        DiagServer.ensure(this);
+        int port = DiagServer.runningPort();
+        String lanIp = LanInfo.localIp();
+        String host = (Prefs.lan(this) && !lanIp.isEmpty()) ? lanIp : "127.0.0.1";
+        final String addr = (port > 0 ? "http://" + host + ":" + port
+                : "http://127.0.0.1:" + DiagServer.PORT)
+                + "/pack?key=" + Prefs.webKey(this);
+        Dlg.show(this, hui, "AI 排查端口",
+                "把下面这个地址发给支持自定义地址的 AI 软件，它就能直接读 magpie 的现场信息：\n\n"
+                        + addr + (Prefs.lan(this) ? "" : "\n\n（已含本机回环地址；开「允许局域网访问」可跨设备访问）"),
+                null, "复制地址", () -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("magpie", addr));
+                    }
+                    toast("已复制，粘给 AI 软件就能开始排查");
+                },
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    private void confirmAndDiagnoseOnWeb(final Ui hui) {
+        Dlg.show(this, hui, "错误诊断",
+                "将收集网关日志、崩溃记录、插件与供应商配置（自动脱敏）生成诊断包。"
+                        + "可能耗时几十秒，是否开始？",
+                null, "开始诊断", () -> runDiagnoseOnWeb(hui),
+                new String[]{getString(android.R.string.cancel)}, new Runnable[]{null});
+    }
+
+    private void runDiagnoseOnWeb(final Ui hui) {
+        final android.app.Dialog dlg = Dlg.show(this, hui, "正在诊断…",
+                "正在收集现场信息，请稍候…", null, null, null, null, null);
+        dlg.setCancelable(false);
+        new Thread(() -> {
+            try {
+                final DiagnosticsPack.DiagResult r = DiagnosticsPack.export(this, (percent, what) -> {});
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    dlg.dismiss();
+                    Dlg.show(this, hui, "诊断包已生成",
+                            r.file.getName() + " · 大小 " + NativeData.bytes(r.file.length())
+                                    + "\n位置：" + r.location + "\n" + r.absolutePath,
+                            null, getString(android.R.string.ok), null, null, null);
+                });
+            } catch (final Exception e) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    dlg.dismiss();
+                    toast("诊断失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+                });
+            }
+        }, "magpie-web-diag").start();
+    }
+
+    private void showAboutOnWeb(final Ui hui) {
+        String ver = "?";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        Dlg.show(this, hui, "关于",
+                "Magpie for Android " + ver + "\n本外壳源码：github.com/weisyr/magpie-android\n"
+                        + "分支修改版（非 yetone 官方包）",
+                null, getString(android.R.string.ok), null, null, null);
     }
 
     /** JS 桥回调：内部页时直接打开 E2Sci 网页登录（MainActivity 不 finish，回来还在网页）。 */
@@ -2112,6 +2403,10 @@ public class MainActivity extends Activity implements MenuSheet.Host {
     /** 给系统 AlertDialog 换上 M3 的容器色，并把标题/正文/按钮刷成对应前景。 */
     private void styleDialog(AlertDialog dlg) {
         Dlg.styleLegacy(this, dlg);
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
     }
 
     /**

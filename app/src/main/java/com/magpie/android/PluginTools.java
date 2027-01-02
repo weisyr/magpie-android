@@ -79,6 +79,16 @@ final class PluginTools {
      * @param style 对话框配色回调，可为 null
      */
     static void onFolderPicked(final Activity act, final Uri tree, final ShellUpdateFlow.Style style) {
+        onFolderPicked(act, tree, style, null);
+    }
+
+    /**
+     * 同 {@link #onFolderPicked(Activity, Uri, ShellUpdateFlow.Style)}，
+     * 导入至少一个插件成功后在 UI 线程回调 {@code onImported}（网页注入按钮用来刷新已安装列表）。
+     */
+    static void onFolderPicked(final Activity act, final Uri tree,
+                               final ShellUpdateFlow.Style style,
+                               final Runnable onImported) {
         String rootId = DocumentsContract.getTreeDocumentId(tree);
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId);
         final List<String> names = new ArrayList<>();
@@ -164,7 +174,7 @@ final class PluginTools {
                         Toast.makeText(act, R.string.plugin_none_selected, Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    importSelected(act, tree, si, sn, sd);
+                    importSelected(act, tree, si, sn, sd, onImported);
                 },
                 new String[]{act.getString(android.R.string.cancel)},
                 new Runnable[]{null});
@@ -172,14 +182,15 @@ final class PluginTools {
 
     private static void confirmSingle(final Activity act, final Uri tree, final String childId,
                                       final String name, final boolean dir,
-                                      final ShellUpdateFlow.Style style) {
+                                      final ShellUpdateFlow.Style style,
+                                      final Runnable onImported) {
         Dlg.show(act, new Ui(act), act.getString(R.string.plugin_confirm_title),
                 act.getString(R.string.plugin_confirm_msg, name),
                 null, act.getString(R.string.plugin_confirm_ok),
                 () -> importSelected(act, tree,
                         new ArrayList<>(java.util.Collections.singletonList(childId)),
                         new ArrayList<>(java.util.Collections.singletonList(name)),
-                        new ArrayList<>(java.util.Collections.singletonList(dir))),
+                        new ArrayList<>(java.util.Collections.singletonList(dir)), onImported),
                 new String[]{act.getString(android.R.string.cancel)},
                 new Runnable[]{null});
     }
@@ -187,7 +198,7 @@ final class PluginTools {
     /** 批量导入勾选的插件（文件或目录），后台线程跑。 */
     private static void importSelected(final Activity act, final Uri tree,
                                        final List<String> ids, final List<String> names,
-                                       final List<Boolean> dirs) {
+                                       final List<Boolean> dirs, final Runnable onImported) {
         // 并发保护：连点只跑一个
         if (!importing.compareAndSet(false, true)) {
             Toast.makeText(act, "正在导入，请稍候", Toast.LENGTH_SHORT).show();
@@ -246,6 +257,11 @@ final class PluginTools {
                         Toast.makeText(act,
                                 act.getString(R.string.plugin_import_partial, fok, ferrs),
                                 Toast.LENGTH_LONG).show();
+                    }
+                    // 至少成功导入一个（含覆盖更新）：通知调用方刷新列表。
+                    // 失败/0 个成功不刷，免得白拉一次全量。
+                    if (fok > 0 && onImported != null) {
+                        onImported.run();
                     }
                 });
             } catch (Exception e) {
